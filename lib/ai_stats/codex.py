@@ -184,7 +184,7 @@ def read_sessions():
     return sorted(result, key=lambda s: s["start"])
 
 
-def print_windows(sessions, windows):
+def window_data(sessions, windows):
     groups = {}
     details = {}
     for session, row in enumerate(sessions):
@@ -205,6 +205,11 @@ def print_windows(sessions, windows):
 
     sums = {key: (len(ids), requests, round(weighted) if weighted is not None else None, weighted / requests if weighted is not None else None)
             for key, (ids, requests, weighted) in groups.items()}
+    return sums, details
+
+
+def print_windows(sessions, windows):
+    sums, details = window_data(sessions, windows)
     previous_groups = windows.previous(sums)
     print("Token details: input includes cache read/write; reasoning is part of output.")
     print("Context uses input tokens as a proxy, not a measured live context size; cost is unknown.")

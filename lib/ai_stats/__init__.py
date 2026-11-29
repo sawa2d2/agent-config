@@ -107,7 +107,7 @@ def arguments():
 --since/--until select sessions by start time (Bob: budget-owning task).
 TIME is an ISO 8601 date or date-time; without an offset it is local time.
 --project matches Claude's transcript directory, Codex's cwd or Bob's directory.
---json emits JSON Lines per session; --window/-w and splits affect text only.
+--json emits JSON Lines per session; --window/-w and splits affect text and graphs only.
 
 examples:
   {example}                                  last 10 calendar days
@@ -142,6 +142,8 @@ examples:
                         help="windows shown without a split, including the current one "
                              "(0: all; default: 30, or 0 with --since/--until)")
     parser.add_argument("--json", action="store_true", help="print per-session rows as JSON")
+    parser.add_argument("--graph", action="store_true",
+                        help="open an interactive matplotlib window (optional dependency)")
     args = parser.parse_args()
     if args.windows is not None and args.windows < 0:
         parser.error("--windows must be nonnegative")
@@ -211,6 +213,9 @@ def main():
                       key=lambda row: row["start"])
     if args.json:
         print_json(sessions)
+    elif args.graph:
+        from .graph import show_graph
+        show_graph(sessions, args, backend)
     elif args.cut:
         print_split(sessions, args.cut, backend.SPLIT_ROWS, backend.SPLIT_LEGEND)
     else:

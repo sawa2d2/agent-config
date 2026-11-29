@@ -9,6 +9,7 @@ aistats bob --project agent-config --min-requests 3 --json
 aistats claude --split-commit HEAD~3 --repo .
 aistats codex --split 2026-11-01T00:00Z
 aistats bob --window 5h -w 6
+aistats codex --since 2026-11-23T00:00:00+09:00 --split 2026-11-28T05:18:00+09:00 --graph
 ```
 
 Select any agent with `aistats claude|bob|codex`; all options in these
@@ -54,14 +55,28 @@ examples work with all three agents.
   today and the previous 29 dates, without extending the range for omitted
   days. The previous retained day (or adjacent window for other window lengths)
   remains available for ratios even when it is hidden.
+- `--graph` opens an interactive matplotlib window and waits until it closes;
+  it writes no image files. Install matplotlib and a supported GUI toolkit
+  in the Python environment running `aistats`. A desktop display and interactive
+  backend (for example `MPLBACKEND=TkAgg` or `QtAgg`) are required; a headless
+  backend such as Agg produces an error. The window toolbar supports pan and zoom.
+  Three line plots show requests, weighted tokens (Bob: recorded cost),
+  and weighted tokens/cost per request, using the same retained windows as text
+  (daily by default). Missing values appear as gaps. `--split` or `--split-commit`
+  adds a vertical line at the cutoff without changing the window aggregates.
+  Graphs honor `--window` and `-w` even with a split. A day containing the cutoff
+  remains one daily aggregate; it is not divided into before/after groups.
+  Session filters retain their existing semantics. Without `--graph`, splits
+  still compare per-session mean, sample standard deviation, and median.
 - `--json` emits one JSON object per selected session, oldest first. It takes
-  precedence over text comparisons and ignores display windows. An empty
+  precedence over graphs and text comparisons and ignores display windows. An empty
   selection emits no lines. Argument validation still applies.
 
 ## Sources and interpretation
 
 All reads are local. No provider API, model pricing lookup, or history mutation
-is performed. There are no new dependencies. The common entry point in
+is performed. Text and JSON need only the Python standard library;
+`--graph` optionally requires matplotlib and a GUI toolkit. The common entry point in
 `lib/ai_stats/__init__.py` owns argument validation,
 filtering, sorting, JSON, split comparisons, and display selection. The
 `lib/ai_stats/{claude,bob,codex}.py` modules provide source readers, window displays,
@@ -131,11 +146,13 @@ not current or model-specific prices, and are not cross-provider cost estimates.
 ## Verification
 
 ```sh
-git switch aistats-default-day
-bash tests/run tests/test_claude_stats.sh tests/test_bob_stats.sh tests/test_codex_stats.sh tests/test_stats_parity.sh tests/test_shell_aliases.sh tests/test_stats_windows.sh
+git switch feat/aistats-graph
+bash tests/run tests/test_claude_stats.sh tests/test_bob_stats.sh tests/test_codex_stats.sh tests/test_stats_parity.sh tests/test_shell_aliases.sh tests/test_stats_windows.sh tests/test_stats_graph.sh
 ```
 
-Expected: `6 passed, 0 failed`. Fixtures are synthetic, contain no conversation
+Expected: `7 passed, 0 failed`. Graph rendering checks use Agg in memory
+when matplotlib is installed and report a skip otherwise; they do not verify
+GUI display or toolbar interaction. Fixtures are synthetic, contain no conversation
 content, and exercise CLI parity, filters, splits, JSON, copies, subagents,
 cumulative events, missing fields, empty selections, local midnight boundaries,
 daylight-saving transitions, default daily windows, zero-usage days, and

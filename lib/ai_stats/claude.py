@@ -85,10 +85,8 @@ def read_session(path):
     }
 
 
-def print_windows(sessions, windows):
-    """Print per-window sums of the shown windows with the ratio to the window
-    before. Weekly, whole sessions count in the week they started; otherwise
-    each request counts in the window of its timestamp."""
+def window_data(sessions, windows):
+    """Aggregate the same retained windows for text and graph displays."""
     if windows.weekly:
         entries = [(s["start"], i, s["requests"], s["weighted"], s["cache_write"], s["cache_read"])
                    for i, s in enumerate(sessions)]
@@ -106,6 +104,11 @@ def print_windows(sessions, windows):
                   f"{read / write:.1f}" if write else "-")
             for key, (ids, requests, weighted, write, read) in groups.items()
             if windows.spec != "1d" or weighted != 0}
+    return sums
+
+
+def print_windows(sessions, windows):
+    sums = window_data(sessions, windows)
     previous_groups = windows.previous(sums)
     print(WEEKLY_LEGEND + windows.vs_prev() + windows.column("session"))
     print(f"{windows.heading:<{windows.width}}{'sessions':>10}{'requests':>10}{'weighted (tok)':>16}"

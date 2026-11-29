@@ -163,7 +163,7 @@ def read_sessions():
     return sessions.values()
 
 
-def print_windows(sessions, windows):
+def window_data(sessions, windows):
     sessions = {row["id"]: row for row in sessions}
     weeks = {}
     compactions = {}
@@ -186,12 +186,18 @@ def print_windows(sessions, windows):
         w["cost"] += cost
     if windows.spec == "1d":
         weeks = {key: w for key, w in weeks.items() if w["cost"] != 0 or w["context"] != 0}
-    previous_groups = windows.previous(weeks)
     for w in weeks.values():
         # Summed message spend stands in when Bob recorded no task cost.
         w["task costs"] = sorted(c if (c := sessions[task_id]["task_cost"]) is not None else summed
                                  for task_id, summed in w["tasks"].items())
 
+    return weeks, compactions
+
+
+def print_windows(sessions, windows):
+    weeks, compactions = window_data(sessions, windows)
+    sessions = {row["id"]: row for row in sessions}
+    previous_groups = windows.previous(weeks)
     print(LEGEND.format(unit=windows.unit, vs_prev=windows.vs_prev(), column=windows.column("task", "was created")))
     print(f"{windows.heading:<{windows.width}}{'tasks':>8}{'requests':>10}{'ctx/req (tok)':>15}{'cost':>10}{'per req':>10}"
           f"{'cost vs prev':>14}{'per req vs prev':>17}{'task p50':>10}{'task p90':>10}{'task max':>10}")
