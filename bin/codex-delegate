@@ -19,7 +19,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from delegate_startup import check_length, launcher, pane_alive, submit, wait_for
+from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt
 
 
 def run(*args, cwd=None):
@@ -276,8 +276,7 @@ def launch(args, context):
         session = run("tmux", "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
         server = run("tmux", "display-message", "-p", "-t", session, "#{pid}")
         update(context, task_id, session=session, tmux_server=server)
-        pane = run("tmux", "new-window", "-d", "-t", session, "-n", args.branch,
-                   "-c", directory, "-P", "-F", "#{pane_id}")
+        pane = create_pane(args, directory, args.branch)
         update(context, task_id, pane=pane)
         run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_task", task_id)
         submit(pane, command)
@@ -293,7 +292,7 @@ def launch(args, context):
 
         wait_for(acknowledged, 90, "the worker's explicit running/completed report")
         update(context, task_id, launch="verified")
-        print(f"codex-delegate: verified worker startup in window for {args.branch} (pane {pane}) at {directory}; review --status for progress/results")
+        print(f"codex-delegate: verified worker startup for {args.branch} (pane {pane}) at {directory}; review --status for progress/results")
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
@@ -302,10 +301,48 @@ def launch(args, context):
         raise ValueError(f"task {task_id}: partial launch failed: {detail}; inspect --status; retained worktree/window/handoff are not removed. No automatic retry: inspect --status and the pane before retrying to avoid duplicate agents") from error
 
 
+def launch_directory(args):
+    if not os.environ.get("TMUX"):
+        raise ValueError("run it inside tmux")
+    directory = Path(args.cwd).resolve(strict=True)
+    if not directory.is_dir():
+        raise ValueError(f"not a directory: {directory}")
+    command = [launcher("codex"), "--sandbox", "danger-full-access",
+               "--ask-for-approval", "on-request"]
+    if args.model:
+        command += ["--model", args.model]
+    command.append(directory_prompt(args.branch))
+    check_length(command)
+    trust_worktree(str(directory))
+    pane = create_pane(args, str(directory), directory.name)
+    print(f"codex-delegate: directory {directory} (pane {pane}); checking startup", flush=True)
+    try:
+        submit(pane, command)
+        verify_process(pane, "codex")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError(f"startup unconfirmed: {error}; retained pane {pane}; inspect before retrying") from error
+    print(f"codex-delegate: verified agent process startup (pane {pane}); "
+          "task acceptance/progress unverified; directory mode has no task registry")
+
+
+def create_pane(args, directory, name):
+    if args.pane:
+        target = os.environ.get("TMUX_PANE")
+        if not target:
+            raise ValueError("--pane requires TMUX_PANE")
+        return run("tmux", "split-window", "-d", "-b", "-t", target,
+                   "-c", directory, "-P", "-F", "#{pane_id}")
+    session = run("tmux", "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
+    return run("tmux", "new-window", "-d", "-t", session, "-n", name,
+               "-c", directory, "-P", "-F", "#{pane_id}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog="Status reads never write state. Worker reports and pane liveness are independent; verify Git results before accepting completion.")
     parser.add_argument("-m", "--model")
     parser.add_argument("--repo", metavar="PATH", help="use this repository directory instead of cwd (reports require the assigned worktree)")
+    parser.add_argument("--cwd", metavar="DIRECTORY", help="launch directly in an existing directory with a required prompt; no branch or task registry")
+    parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--status", metavar="ID", help="inspect stored result, Git refs and on-demand pane identity")
@@ -320,20 +357,34 @@ def main():
     argv = sys.argv[1:]
     prefix = []
     while argv:
-        if argv[0] in ("-m", "--model", "--repo"):
+        if argv[0] in ("-m", "--model", "--repo", "--cwd"):
             option = "--model" if argv[0] == "-m" else argv[0]
             if len(argv) < 2 or not argv[1]:
                 parser.error(f"{option} requires a nonempty value")
             prefix.append(option + "=" + argv[1])
             argv = argv[2:]
-        elif argv[0].startswith(("--model=", "--repo=")):
+        elif argv[0].startswith(("--model=", "--repo=", "--cwd=")):
+            prefix.append(argv[0])
+            argv = argv[1:]
+        elif argv[0] == "--pane":
             prefix.append(argv[0])
             argv = argv[1:]
         else:
-            if not argv[0].startswith("-"):
+            if (not argv[0].startswith("-") or
+                    (any(item.startswith("--cwd=") for item in prefix) and
+                     argv[0] not in ("--", "--list", "--status", "--report"))):
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
+    if args.cwd is not None:
+        if not args.cwd or args.repo is not None or args.list or args.status or args.report:
+            parser.error("--cwd cannot be empty or combined with --repo or management commands")
+        if not args.branch or args.prompt is not None or args.summary is not None or args.checks is not None or args.commit:
+            parser.error("--cwd requires exactly one nonempty prompt")
+        launch_directory(args)
+        return
+    if args.pane and (args.list or args.status or args.report):
+        parser.error("--pane applies only to launch")
     if args.report:
         if args.branch not in ("running", "needs-input", "completed", "failed") or not args.summary or not args.summary.strip() or args.prompt:
             parser.error("report needs a valid state and nonempty --summary")

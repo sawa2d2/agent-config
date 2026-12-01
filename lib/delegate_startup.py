@@ -18,6 +18,12 @@ class StartupError(ValueError):
     pass
 
 
+def directory_prompt(prompt):
+    return ("Directory delegation: work directly in the existing working directory. "
+            "No branch/worktree is assigned; do not create one for this delegation. "
+            "Git commits/pushes require authorization in the task.\n\n" + prompt)
+
+
 def launcher(agent):
     # Delegates need wrapper semantics (e.g. Codex's automatic review default), even when only
     # aliases select our launchers and PATH resolves the upstream CLI.
@@ -169,6 +175,7 @@ def bob_prompt(pane, prompt):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", action="store_true", help="use directory worker instructions")
     parser.add_argument("--check", action="store_true",
                         help="only validate the launch command length; the pane is unused")
     parser.add_argument("pane")
@@ -176,6 +183,8 @@ def main():
     parser.add_argument("prompt")
     parser.add_argument("model", nargs="?")
     args = parser.parse_args()
+    if args.directory:
+        args.prompt = directory_prompt(args.prompt)
     label = "agent-delegate" if args.agent == "claude" else "bob-delegate"
     command = [launcher(args.agent)]
     if args.agent == "claude":
@@ -200,7 +209,7 @@ def main():
         print(f"{label}: verified agent process startup (pane {args.pane}); "
               "prompt submitted, task acceptance/progress unverified")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"{label}: startup unconfirmed: {error}; retained pane {args.pane} and worktree. "
+        print(f"{label}: startup unconfirmed: {error}; retained pane {args.pane} and working directory. "
               "No automatic retry; inspect the pane before retrying to avoid duplicate agents.", file=sys.stderr)
         return 1
     return 0

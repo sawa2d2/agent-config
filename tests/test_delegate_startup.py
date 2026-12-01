@@ -181,7 +181,7 @@ class StartupTests(unittest.TestCase):
                      patch.object(codex, 'submit') as submit, \
                      patch.object(codex, 'pane_alive'), \
                      patch.object(codex, 'wait_for', side_effect=wait), redirect_stdout(io.StringIO()):
-                    args = argparse.Namespace(branch='fixture', prompt='Task', model=None)
+                    args = argparse.Namespace(branch='fixture', prompt='Task', model=None, pane=False)
                     if state in ('running', 'completed'):
                         codex.launch(args, (root, root, []))
                         self.assertEqual(updates[-1]['launch'], 'verified')

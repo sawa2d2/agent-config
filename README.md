@@ -74,7 +74,7 @@ Launchers (`bin/`):
 
 - `claude`, `bob`, `codex`: resume the latest session in the current directory; any arguments start a new one (`bob chat --auto-approve` for Bob). They refresh managed settings and hooks on launch.
 - `claudel`, `bobl`, `codexl`, `codexla`: session pickers (current directory; `codexla` for all directories).
-- `agent-delegate`, `bob-delegate`, `codex-delegate`: start a new branch in a new worktree and tmux window with the same agent.
+- `agent-delegate`, `bob-delegate`, `codex-delegate`: start the same agent in a new branch/worktree or an existing directory, in a tmux window or pane.
 - `bobtask`: list, resume, delete, move, dump or hand off Bob tasks (`bobrm` = `bobtask rm -c`).
 - `clauderm`: delete Claude Code sessions of the current repository.
 - `codexrm`: delete Codex sessions of the current repository (with their subagent threads).
@@ -158,9 +158,46 @@ even when it starts with `--repo` or another option.
 
 Claude's command is `agent-delegate`, not `claude-delegate`. Neither
 `agent-delegate` nor `bob-delegate` supports `--repo`; run those commands from the
-target checkout. Their implementations are unchanged.
+target checkout for branch mode.
 
-Launch prints a unique task ID. `--list` returns stored JSON without contacting
+All three launchers also support directory mode (no Git repository or `gwt-path`
+required):
+
+```bash
+bob-delegate --cwd /path/to/summaries/TICKET-123 --pane 'Task prompt'
+agent-delegate -m sonnet --cwd '/path/to/existing directory' --pane 'Task prompt'
+codex-delegate -m gpt-6.1-sol --cwd '/path/to/existing directory' --pane 'Task prompt'
+```
+
+`--cwd` selects an existing directory, including a gitignored subdirectory or a
+location outside Git. Relative paths resolve from the caller. A nonempty prompt
+is required; no branch/worktree is created, no handoff note is moved, and no Git
+metadata or exclusions are written. Worker instructions say to work directly
+there without creating a branch/worktree; they do not delegate commits/pushes.
+Task-specific instructions and permissions still apply. This is a generic launch
+facility: company-specific procedures, data and skills belong outside this repo.
+
+Put options before the prompt (or branch in branch mode). Use `--` before a prompt
+that exactly matches an option name. `--pane` splits above the current tmux pane,
+keeps focus, and also works in branch mode. Without it, a detached window is
+created as before. tmux is required in both modes. If a split fails (for example,
+insufficient space), the command fails without switching to another window or
+retrying; inspect any retained launch state before retrying.
+
+Directory mode reuses the existing trust registration: Claude updates an existing
+`~/.claude.json`, Bob updates `~/.bob/trustedFolders.json`, and Codex registers the
+selected directory via its config API. CLI wrappers retain their normal startup
+behavior. Running a launcher can therefore update user trust/configuration.
+Directory mode preserves existing Bob workspace settings and does not
+install completion hooks. Codex directory launches have no task ID or
+`--list`/`--status`/`--report` support; `--cwd` cannot combine with `--repo` or
+management commands. All directory launches use the existing shell acknowledgement
+and stable-process check (up to 30 seconds); Bob also waits for its input box.
+This verifies process startup and prompt delivery, not task acceptance or
+completion. Review results in the printed pane. Branch-mode status reporting
+remains available as described below.
+
+Codex branch launch prints a unique task ID. `--list` returns stored JSON without contacting
 tmux; `--status` adds on-demand pane identity, worktree presence, current branch
 head and whether reported commits remain ancestors of that branch. Both reads
 are read-only, require no tmux installation, and work from any linked worktree.
@@ -206,7 +243,7 @@ No launch is automatically retried: ambiguous delivery can leave a running agent
 On failure, inspect the retained pane/worktree before deciding whether to retry.
 A tmux access denial is reported as inaccessible, never as proof of a missing pane.
 
-Codex launch waits up to 90 seconds after submission for an explicit worker
+Codex branch launch waits up to 90 seconds after submission for an explicit worker
 `running` or `completed` report. A `failed`/`needs-input` report, lost pane,
 inaccessible tmux, or timeout exits nonzero with the task ID and inspection advice.
 Launch state (`starting`, `sent`, `verified`, `failed`), worker report, and pane

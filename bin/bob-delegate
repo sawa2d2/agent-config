@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# --cwd launches directly in an existing directory; --pane splits above this pane.
 # Hand the current work to a new Bob session on a new branch: create a
 # worktree with gwt-path (dotfiles), move .agent-handoff.md from this working
 # tree into it, and start bob there in a new tmux window. Focus stays in the
@@ -8,22 +9,44 @@ set -euo pipefail
 #
 # Bob's interactive chat takes no initial prompt argument, so the handoff
 # message is typed into the pane once its input box (❯) appears.
-usage() { echo 'Usage: bob-delegate <new-branch> [prompt]' >&2; exit 2; }
-(($# == 1 || $# == 2)) && [[ -n $1 && $1 != -* ]] || usage
-branch=$1
-prompt=${2:-}
+usage() { echo 'Usage: bob-delegate [--pane] <new-branch> [prompt] | bob-delegate --cwd <directory> [--pane] <prompt>' >&2; exit 2; }
+directory=
+use_pane=
+while (($#)); do
+  case $1 in
+    --cwd) [[ -n ${2:-} ]] || usage; directory=$2; shift 2 ;;
+    --pane) use_pane=1; shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+if [[ -n $directory ]]; then
+  (($# == 1)) && [[ -n $1 ]] || usage
+  dir=$(cd -- "$directory" && pwd -P)
+  branch=$(basename -- "$dir")
+  prompt=$1
+  note=
+else
+  (($# == 1 || $# == 2)) && [[ -n $1 && $1 != -* ]] || usage
+  branch=$1
+  prompt=${2:-}
+fi
 
 [[ -n ${TMUX:-} ]] || { echo 'bob-delegate: run it inside tmux' >&2; exit 1; }
-command -v gwt-path >/dev/null || { echo 'bob-delegate: gwt-path not found' >&2; exit 127; }
-note="$(git rev-parse --show-toplevel)/.agent-handoff.md"
+if [[ -z $directory ]]; then
+  command -v gwt-path >/dev/null || { echo 'bob-delegate: gwt-path not found' >&2; exit 127; }
+  note="$(git rev-parse --show-toplevel)/.agent-handoff.md"
+fi
 if [[ -z $prompt ]]; then
   [[ -f $note ]] || { echo 'bob-delegate: no .agent-handoff.md here; write one or pass a prompt' >&2; exit 1; }
   prompt='Read .agent-handoff.md and continue the work it describes.'
 fi
 
-dir=$(gwt-path -b "$branch")
-# Move rather than copy, so this working tree does not keep a stale note.
-[[ -f $note ]] && mv -- "$note" "$dir/.agent-handoff.md"
+if [[ -z $directory ]]; then
+  dir=$(gwt-path -b "$branch")
+  # Move rather than copy, so this working tree does not keep a stale note.
+  [[ -f $note ]] && mv -- "$note" "$dir/.agent-handoff.md"
+fi
 # The user chose to skip Bob's trust dialog for worktrees made here; it would
 # otherwise hide the input box and swallow the typed prompt. Write to a
 # temporary file and rename, so a running bob never reads a partial file.
@@ -39,7 +62,10 @@ mv -- "$trusted.bob-delegate.tmp" "$trusted"
 # Bob sessions are unaffected; Bob reads them because the folder is trusted.
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 status="$dir/.bob/delegate-status.json"
-if git -C "$dir" ls-files --error-unmatch .bob/settings.json >/dev/null 2>&1; then
+if [[ -n $directory ]]; then
+  echo "bob-delegate: directory mode does not install completion hooks" >&2
+  status=
+elif git -C "$dir" ls-files --error-unmatch .bob/settings.json >/dev/null 2>&1; then
   # Never let a worker commit delegate hooks into a repository's own settings.
   echo "bob-delegate: .bob/settings.json is tracked here; no completion report" >&2
   status=
@@ -53,8 +79,14 @@ else
   mkdir -p -- "$(dirname -- "$exclude")"
   grep -qxF /.bob/ "$exclude" 2>/dev/null || echo /.bob/ >> "$exclude"
 fi
+helper_options=()
+[[ -z $directory ]] || helper_options+=(--directory)
 session=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_id}')
-pane=$(tmux new-window -d -t "$session" -n "$branch" -c "$dir" -P -F '#{pane_id}')
-echo "bob-delegate: window for $branch (pane $pane) at $dir; checking startup"
+if [[ -n $use_pane ]]; then
+  pane=$(tmux split-window -d -b -t "${TMUX_PANE:?}" -c "$dir" -P -F '#{pane_id}')
+else
+  pane=$(tmux new-window -d -t "$session" -n "$branch" -c "$dir" -P -F '#{pane_id}')
+fi
+echo "bob-delegate: target $branch (pane $pane) at $dir; checking startup"
 [[ -z $status ]] || echo "bob-delegate: completion report (each turn end and session end): $status"
-exec python3 "$here/../lib/delegate_startup.py" -- "$pane" bob "$prompt"
+exec python3 "$here/../lib/delegate_startup.py" "${helper_options[@]}" -- "$pane" bob "$prompt"

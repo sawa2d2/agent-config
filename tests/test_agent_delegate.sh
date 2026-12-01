@@ -25,7 +25,7 @@ case $1 in
       '#{pane_pid}') echo 100 ;;
       '#{@delegate_ready}') cat "$TEST_ROOT/ready" ;;
     esac ;;
-  new-window) echo %9 ;;
+  new-window|split-window) echo %9 ;;
   send-keys)
     if [[ ${!#} == *'@delegate_ready'* ]]; then
       printf '%s' "${!#}" > "$TEST_ROOT/probe"
@@ -92,5 +92,30 @@ grep -q 'agent-delegate: prompt too long.*MAX_ARG_STRLEN' "$tmp/err" || fail "ov
 
 # Outside tmux it refuses.
 if TMUX= "$root/bin/agent-delegate" feat/z "x" 2>/dev/null; then fail 'ran outside tmux'; fi
+
+# Directory launch works without Git/worktree creation and keeps local settings.
+mkdir -p "$tmp/plain directory/.bob" "$tmp/repo/ignored task"
+printf 'ignored task/\n' > "$tmp/repo/.gitignore"
+echo preserve > "$tmp/plain directory/.bob/settings.json"
+echo keep > "$tmp/plain directory/.agent-handoff.md"
+mv "$tmp/fake/gwt-path" "$tmp/fake/gwt-path.disabled"
+for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
+  : > "$tmp/tmux.log"
+  "$root/bin/agent-delegate" --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
+  grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
+  grep -Fq 'Directory delegation:' "$tmp/tmux.log" || fail 'missing directory instructions'
+  [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
+done
+[[ $(cat "$tmp/plain directory/.bob/settings.json") == preserve ]] || fail 'directory settings overwritten'
+[[ $(cat "$tmp/plain directory/.agent-handoff.md") == keep ]] || fail 'directory handoff moved'
+if "$root/bin/agent-delegate" --cwd "$tmp/missing" x 2>/dev/null; then fail 'accepted missing directory'; fi
+if "$root/bin/agent-delegate" --cwd "$tmp/plain directory" 2>/dev/null; then fail 'accepted missing directory prompt'; fi
+: > "$tmp/tmux.log"
+"$root/bin/agent-delegate" --cwd "$tmp/plain directory" 'task' > /dev/null
+grep -Fq 'new-window -d' "$tmp/tmux.log" || fail 'directory default window'
+
+mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
+"$root/bin/agent-delegate" --pane feat/pane 'branch pane' > /dev/null
+grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
 
 echo 'PASS: agent-delegate'

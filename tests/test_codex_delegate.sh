@@ -39,6 +39,9 @@ if name == 'gwt-path':
     directory = base / 'worktrees with spaces' / a[1]
     subprocess.run(['git', 'worktree', 'add', '-qb', a[1], str(directory)], check=True)
     print(directory)
+elif name == 'ps':
+    print('100 1 bash bash')
+    print('101 100 codex codex')
 elif name == 'codex':
     if a == ['app-server']:
         for line in sys.stdin:
@@ -56,7 +59,7 @@ elif name == 'codex':
                     print(json.dumps({'id': 2, 'result': {'status': 'ok'}}), flush=True)
         sys.exit(0)
     (base / 'codex.args').write_text(json.dumps(a))
-    if os.environ.get('AUTO_REPORT') and not os.environ.get('NO_REPORT'):
+    if os.environ.get('AUTO_REPORT') and not os.environ.get('NO_REPORT') and 'Delegated Codex task ID:' in a[-1]:
         import re
         task = re.search(r'Delegated Codex task ID: ([0-9a-f]{32})', a[-1]).group(1)
         subprocess.run([os.environ['TEST_CLI'], '--report', task,
@@ -70,13 +73,14 @@ else:
     if a[0] == 'display-message':
         if a[-1] == '#{session_id}': print('$7')
         elif a[-1] == '#{pid}': print('123')
+        elif a[-1] == '#{pane_pid}': print('100')
         elif a[-1] == '#{pane_dead}': print(os.environ.get('DEAD', '0'))
         elif a[-1] == '#{@delegate_ready}': print((base / 'ready').read_text() if (base / 'ready').exists() else '')
         else:
             pane = a[a.index('-t') + 1]
             token = (base / ('pane-' + pane)).read_text()
             print(os.environ.get('SERVER', '123') + '\\t' + token + '\\t' + os.environ.get('DEAD', '0'))
-    elif a[0] == 'new-window':
+    elif a[0] in ('new-window', 'split-window'):
         directory = str(Path(a[a.index('-c') + 1]).resolve())
         assert any(json.loads(line)['keyPath'] == 'projects.' + json.dumps(directory, ensure_ascii=False) + '.trust_level'
                    for line in (base / 'trust.log').read_text().splitlines())
@@ -95,7 +99,7 @@ else:
                            env=dict(os.environ, AUTO_REPORT='1'), check=True)
 ''')
 stub.chmod(0o755)
-for name in ('gwt-path', 'tmux', 'codex'):
+for name in ('gwt-path', 'tmux', 'codex', 'ps'):
     (fake / name).symlink_to(stub)
 env = dict(os.environ, PATH=str(fake) + ':' + os.environ['PATH'], TEST_ROOT=str(base), TEST_CLI=cli, TMUX='fake', TMUX_PANE='%1')
 primary = base / 'original $(touch injected) with spaces'
@@ -417,5 +421,36 @@ assert (Path(linked['worktree']) / '.agent-handoff.md').read_text() == 'target h
 assert (target / '.agent-handoff.md').read_text() == 'main note stays'
 assert not (selected_worker / '.codex-tasks').exists()
 assert snapshot(primary) == origin_before
+# Directory workers use process validation, no Git registry or branch instructions.
+plain = base / 'plain directory'; plain.mkdir()
+ignored = primary / 'ignored task'; ignored.mkdir()
+(primary / '.gitignore').write_text('ignored task/\n')
+(plain / '.agent-handoff.md').write_text('keep here')
+before = listing()
+for directory in (plain, ignored):
+    result = call('--cwd', str(directory), '--pane', '-m', model, '--literal task', cwd=nonrepo, extra={'FAIL_GWT': '1'})
+    assert 'verified agent process startup' in result.stdout
+    command = json.loads((base / 'codex.args').read_text())
+    assert command[:9] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model], command
+    assert command[-1].endswith('--literal task')
+    assert 'commit and push verified changes' not in command[-1]
+    assert 'Delegated Codex task ID:' not in command[-1]
+    assert not (directory / '.codex-tasks').exists()
+    assert not (directory / '.git').exists()
+    split = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()
+             if json.loads(line)[0] == 'split-window'][-1]
+    assert split == ['split-window', '-d', '-b', '-t', '%1', '-c', str(directory), '-P', '-F', '#{pane_id}']
+assert listing() == before
+assert (plain / '.agent-handoff.md').read_text() == 'keep here'
+call('--cwd', str(plain), 'default window', cwd=nonrepo)
+for options in [('--cwd', ''), ('--cwd', str(base / 'missing')),
+                ('--cwd', str(plain), '--repo', str(primary)),
+                ('--cwd', str(plain), '--list')]:
+    call(*options, 'task', ok=False)
+call('--cwd', str(plain), ok=False)
+call('--cwd', str(plain), 'extra', 'arguments', ok=False)
+call('--cwd', str(plain / '.agent-handoff.md'), 'task', ok=False)
+call('--pane', 'feat/pane', 'branch pane')
+assert any(t['branch'] == 'feat/pane' for t in listing())
 print('PASS: Codex delegation launch, explicit repository selection, lifecycle, shared state and failures (fake agents/tmux)')
 PY
