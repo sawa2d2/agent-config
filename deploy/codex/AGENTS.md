@@ -55,7 +55,7 @@ These govern all coding and maintenance work and override the process any skill,
 - Every turn resends the whole conversation: when a task is finished and the next request is unrelated, suggest a new session.
 - Keep work state in the repository (commits, plan files) so another agent or session can continue without the transcript.
 - Write a handoff note with the `handoff` skill when the user asks for or accepts one, and before stopping with work unfinished (nearly full context, user ending the session, turn or cost limit warning): note first, then wrap up.
-- When continuing earlier work, first check for `.agent-handoff.md` at the current worktree root; if present, read and follow the `takeover` skill.
+- When continuing earlier work, resolve the explicit or worktree-selected shared task with `agent-backlog`; read and follow the `takeover` skill and verify Git state before resuming. Store handoff and backlog in the same original-root `.agent-tasks/` note; a completed segment does not automatically complete a broader task.
 
 ## Communication
 - Be direct and technically precise; avoid unnecessary explanation.

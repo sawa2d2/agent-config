@@ -92,7 +92,7 @@ Launchers (`bin/`):
 - `codex-ralph`: bounded loop of fresh `codex exec` runs until a check passes;
   `$loop` routes Codex tasks to it. Check results (including failed stdout/stderr)
   persist in the workspace’s uncommitted `.agent-progress.md`.
-- `agent-backlog`: list, add, or remove untracked future tasks shared by all worktrees (see below).
+- `agent-backlog`: list, add, and select untracked tasks shared by all worktrees (see below).
 - `agent-tmux-overview`: native tmux agent window picker with pane previews (see below).
 
 Each script except the `claude`, `bob` and `codex` launchers (which pass it to the real CLI) prints its usage with `--help`; header comments in `bin/` and `scripts/` document the details.
@@ -129,7 +129,8 @@ symlinks and regular rule files are preserved for explicit review.
 The originating Codex agent can stay in its original checkout on `main`, launch
 workers, and inspect their results on demand.
 Existing launch and handoff behavior remains: `-m`/`--model` selects the model;
-without a prompt, `.agent-handoff.md` is required and moved into the new worktree.
+without a prompt, an explicitly selected shared task is required and its ID is
+bound in the new worktree. Explicit prompts do not inherit an unrelated selection.
 Before launching a worker, Codex's config API registers only the new worktree
 as trusted in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). Existing
 settings are preserved. Workers start with `--sandbox danger-full-access` and
@@ -351,49 +352,94 @@ hook update (normally 300 seconds), and `done` records the agent's Stop event.
 Neither proves task completion
 or successful checks; inspect the agent output and verification results.
 
-## Shared future tasks
+## Shared task notes
 
-From the primary checkout or any linked worktree:
+Backlog and handoff share one untracked note per task at the original checkout
+Git working-tree root: `.agent-tasks/<ID>.md`. This survives linked-worktree
+removal. Git common-directory/worktree validation remains the source of truth;
+bare repositories and ambiguous separate-Git-directory layouts are refused.
 
 ```bash
-agent-backlog path
-agent-backlog add 'Investigate the slow startup; compare cold and warm runs'
-agent-backlog list
-agent-backlog remove 'Investigate the slow startup; compare cold and warm runs'
+backlog                                   # task summaries
+handoff                                   # selected task note
+backlog edit                              # $EDITOR on selected note
+handoff edit ID                           # $EDITOR on an explicit task
+agent-backlog root
+agent-backlog add 'Investigate slow startup'  # prints a full task ID
+agent-backlog list                         # ID, status, title; headers only
+agent-backlog select ID                    # this worktree only; does not start work
+agent-backlog show ID
+agent-backlog save ID < /tmp/prepared-note.md
+agent-backlog check ID                     # compare recorded/current Git state
+agent-backlog complete ID                  # only when the whole task is done
 ```
 
-The Python 3 CLI uses Git's common directory and worktree metadata to find the
-original checkout and validates that it is a working-tree root. Tasks
-live in that checkout's `.backlog.md`, independent of the current branch. For
-this repository that is `/home/dev/agent-config/.backlog.md`, even when working
-under `/home/dev/worktrees/`. Bare repositories have no original checkout and
-are rejected, as are separate-Git-directory layouts where Git's worktree list
-reports the metadata directory instead of the checkout. Reads do not create
-files. Writes use a shared advisory lock and
-atomic replacement; use the CLI for all writers to avoid lost updates. Existing
-content is preserved, additions are single-line checklist entries, and removal
-matches exact task text. Legacy prose is never removed implicitly.
+`backlog` and `handoff` are executable commands, available after installation.
+Both accept `edit [ID]` (also `agent-backlog edit [ID]`); without an ID they use
+this worktree's selection. On first use, these human commands initialize empty
+shared storage automatically: if exactly one legacy `.backlog.md` or
+`.agent-handoff.md` exists at the original/current checkout root, import its
+whole body unchanged, retain the source, and select the imported note in this
+worktree. If no legacy file exists, `handoff` or either `edit` command creates
+and selects an empty `Untitled task`; `backlog` simply displays an empty list.
+Multiple legacy files require choosing a source with `agent-backlog migrate`
+and selecting its ID. Once shared tasks exist, no automatic selection/import
+occurs: an unbound worktree must use `backlog select ID`. Explicit IDs always
+skip initialization. No initialization authorizes task execution or invents
+Git verification. Editing opens one task, not an aggregate backlog file. `$EDITOR` accepts a command with arguments
+and shell-style quoting (no shell evaluation); it defaults to `vi` when unset.
+Edit the body and the first-line JSON `title`/`status`; other metadata is managed.
+Manual edits preserve the recorded Git snapshot: they do not verify Git state or
+refresh automatic handoff markers. Use `save` for a verified handoff snapshot.
+The editor works on a temporary file beside the shared note. A successful edit
+is atomically applied only if the original is unchanged. On failure/conflict,
+the original stays intact and the printed recovery file retains your edits;
+review it manually before retrying. Recovery files are excluded from summaries.
 
-On writes the CLI appends `/.backlog.md` to the common `info/exclude`, preserving
-existing exclusions. It never changes tracked `.gitignore` or untracks files;
-a tracked backlog in any registered worktree blocks writes pending an explicit
-migration decision. `.agent-handoff.md` stays local to each worktree for the
-current task. Reading future tasks does not authorize executing them.
+Each note has a managed JSON comment header with title/status and the Git
+snapshot captured on save; its body contains goal, state, decisions, checks,
+blockers and next steps. There is no parallel progress index. Only an ID is
+stored in each worktree's Git metadata (`agent-task`) as a selection convenience.
+Use full explicit IDs across sessions, especially when sharing a worktree.
+A branch or worktree path is a hint, never durable note storage. No newest-note
+or branch-name guessing occurs. Duplicate titles are allowed and remain distinct.
+`complete` retains history; `reopen` reopens it. Finishing one segment does not
+close a broader task. Reads and selection do not authorize task execution.
 
-`./install` distributes the `backlog` skill to Bob, Claude Code, and Codex and
-links `agent-backlog` into `~/.local/bin` for noninteractive use. The shared
-instructions discover it through the existing global instruction links;
-`shell/aliases.sh` also exposes the CLI in interactive shells. Invoke the skill
-as `/backlog` in Claude Code or `$backlog` in Bob and Codex.
+The handoff skill updates the same note even if commit/push is blocked, recording
+actual Git state and failure details. The takeover skill resolves the task and
+checks branch, HEAD, worktree and status before proceeding; discrepancies need
+review, and meaningful ambiguity needs user input. Remote push verification is
+separate. Automatic handoff requires a selected task, verifies its fresh marker
+and unchanged selection, and retains the chat if resolution or saving fails.
 
-Blocked backlog writes use the agent's normal tool approval workflow. Report
-denials without creating a worktree-local backlog. Installing this feature
-does not create a backlog in existing repositories.
+Writes use a shared lock and atomic replacement, append `/.agent-tasks/` to common
+`info/exclude`, and refuse tracked task storage in any registered worktree. They
+never modify tracked `.gitignore`. Permission denials need normal approval;
+there is no worktree-local fallback. Installation does not migrate user data.
+The machine-facing `agent-backlog` read commands never initialize notes or migrate
+data. Human `backlog`/`handoff` initialization is locked and uses the same shared
+storage checks; a blocked write fails without falling back to local storage.
 
-`tests/test_agent_backlog.sh` verifies CLI behavior and installation/discovery
-in temporary fixtures. These checks do not prove actual Bob/Claude/Codex skill
-selection or sandbox approval end to end; those require authorized sessions in
-each agent. No installed user settings or data are needed for these tests.
+Explicit, authorized migration preserves whole legacy files verbatim:
+
+```bash
+agent-backlog migrate /absolute/path/.backlog.md 'Legacy backlog'
+agent-backlog migrate /absolute/path/.agent-handoff.md 'Earlier task'
+```
+
+Each file becomes one note, preserving prose and unknown formatting; its source
+is untouched. Identical repeat imports are idempotent and do not select/start
+work. Review multi-task legacy backlogs before splitting them; no automatic
+parsing, deletion, or guessed Git state. Do not migrate actual user data without
+permission. The human commands' first-use automatic import is described above;
+installation and agent-facing read commands never trigger it.
+
+`./install` distributes backlog/handoff/takeover skills to all three agents and
+links `agent-backlog`, `backlog`, and `handoff`. Invoke `/backlog`, `/handoff`, `/takeover` in Claude Code or
+`$backlog`, `$handoff`, `$takeover` in Bob and Codex. Fixture tests exercise CLI,
+installation, lifecycle safety and delegation, not live agent skill selection
+or sandbox approval.
 
 ## Test delegation
 
@@ -455,7 +501,7 @@ than skipping its mandatory procedure.
 Bob Shell 2.1.0 completes `$skill` against both names and descriptions, keeps
 registry order, and initially selects the first match without prioritizing an
 exact name. Repository skill descriptions therefore avoid other skill names:
-mentioning `handoff` (even inside `.agent-handoff.md`) in `takeover` or `backlog`
+mentioning `handoff` (even inside a shared task note) in `takeover` or `backlog`
 made them competing completions for `$handoff`. Cross-references stay in the
 skill bodies. `tests/test_install_skill.sh` checks that each full repository
 skill name has a single match after deployment. Other installed skills can

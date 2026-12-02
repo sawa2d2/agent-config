@@ -244,12 +244,14 @@ def launch(args, context):
         if not shutil.which(executable):
             raise ValueError(f"{executable} not found")
     git("check-ref-format", "--branch", args.branch)
-    note = Path(git("rev-parse", "--show-toplevel")) / ".agent-handoff.md"
+    task_cli = str(Path(__file__).resolve().with_name("agent-backlog"))
+    selected = None
     prompt = args.prompt
     if not prompt:
-        if not note.is_file():
-            raise ValueError("no .agent-handoff.md here; write one or pass a prompt")
-        prompt = "Read .agent-handoff.md and continue the work it describes."
+        selected = run(task_cli, "selected")
+        if not selected:
+            raise ValueError("no task selected; select one or pass a prompt")
+        prompt = f"Use the takeover skill for task {selected}; verify Git state before continuing."
     task_id = uuid.uuid4().hex
     command = [launcher("codex"), "--sandbox", "danger-full-access",
                "--ask-for-approval", "on-request"]
@@ -268,11 +270,8 @@ def launch(args, context):
         directory = run("gwt-path", "-b", args.branch)
         update(context, task_id, worktree=directory)
         trust_worktree(directory)
-        if note.is_file():
-            destination = Path(directory) / ".agent-handoff.md"
-            if destination.exists():
-                raise ValueError(f"refusing to overwrite {destination}")
-            shutil.move(str(note), destination)
+        if selected:
+            subprocess.run([task_cli, "select", selected], cwd=directory, check=True)
         session = run("tmux", "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
         server = run("tmux", "display-message", "-p", "-t", session, "#{pid}")
         update(context, task_id, session=session, tmux_server=server)

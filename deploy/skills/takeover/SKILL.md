@@ -1,21 +1,25 @@
 ---
 name: takeover
-description: Continue earlier work from a saved session note. Use when the user asks to take over, resume or continue from that note, or to read it and continue the work it describes.
+description: Resolve a selected shared task note, verify Git state, and continue the work the user asked to resume.
 ---
 
 # Takeover
 
-The note belongs to this worktree's active task. The original-root `.backlog.md`
-is a separate shared list of future tasks (see `backlog`); it is not a fallback
-handoff note and does not authorize starting other work.
-
-1. Read `.agent-handoff.md` at the root of the working tree
-   (`git rev-parse --show-toplevel`). If it is absent, say so and stop.
-2. Check the recorded state against the repository: current branch, last
-   commit, `git status` and uncommitted changes. Report any discrepancy before
-   acting, and ask how to proceed if it changes what the next steps mean.
-3. Summarize the goal and next steps for the user in a few lines.
-4. Continue with the next steps, following the Git and verification rules;
-   the note's open problems and decisions still apply.
-5. Delete the note once the work it describes is complete; while work
-   remains, keep it current with the handoff skill instead.
+1. Resolve the user-provided full task ID or `agent-backlog selected`. If none is
+   selected, `agent-backlog list` shows summaries without loading all bodies;
+   ask which task to resume. Listing/selection alone is not authorization.
+   Use `select ID` to bind an explicitly chosen task to this worktree.
+2. Read `agent-backlog show ID`. Do not fall back to `.backlog.md` or a local
+   `.agent-handoff.md`; legacy files require explicit migration (backlog skill).
+3. Run `agent-backlog check ID`: it prints recorded/current worktree, branch,
+   HEAD and status and fails on differences or missing recorded state. Inspect
+   actual diffs and relevant commits too. The check does not verify remote push
+   state. Worktree/branch references may have disappeared; do not recreate or
+   switch blindly. Report discrepancies before acting and ask when they change
+   the meaning of next steps. A moved/deleted worktree never invalidates the note.
+4. Summarize the full goal, current segment and next steps, then continue only the
+   requested work under the existing Git/verification rules. Use explicit IDs
+   thereafter so another session changing a selector cannot redirect a save.
+5. Update the same note using handoff while work remains. A completed segment
+   does not complete a broader task. When the full goal is achieved, mark it with
+   `agent-backlog complete ID`; retain the note and decisions rather than delete.

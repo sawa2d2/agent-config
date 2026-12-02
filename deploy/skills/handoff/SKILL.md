@@ -1,31 +1,48 @@
 ---
 name: handoff
-description: Write a handoff note so a new session or another agent can continue the work without the transcript. Use when the user asks for a handoff or accepts a suggested one, and before stopping with work unfinished.
+description: Update a shared task note so another session can continue without the transcript; use on request and before stopping with unfinished work.
 ---
 
 # Handoff
 
-Keep this note local to the current worktree and focused on its active task.
-Use the `backlog` skill for user-authorized future tasks shared across worktrees;
-do not move the handoff note to the original repository root for sharing.
+Use the backlog skill's shared `.agent-tasks/` storage and `agent-backlog` CLI.
 
-1. Commit and push finished work first, following the Git rules; the note
-   records state, it does not replace commits.
-2. Write `.agent-handoff.md` at the root of the working tree
-   (`git rev-parse --show-toplevel`), replacing any earlier note. It stays
-   inside the workspace, where every agent can read and write it (Codex cannot
-   write the Git directory); never commit it or add it to the repository's
-   `.gitignore`.
-3. Keep it under about 60 lines, with these sections:
-   - Goal: the objective and any constraints the user gave.
-   - State: branch, last commit, what is done and how it was verified, and
-     uncommitted changes.
-   - Decisions: choices made and why, including approaches rejected.
-   - Open problems: failures, blockers and unanswered questions.
-   - Next steps: the concrete actions, in order.
-   Point to commits and files instead of copying their content, and leave out
-   what Git already records.
-4. Tell the user in one or two lines that the note is ready and how to
-   continue: a new session in this repository started with the `takeover`
-   skill (`/takeover` in Claude Code, `$takeover` in Bob Shell and Codex); in
-   Bob Shell, `bobtask handoff` also works, even without a note.
+1. Resolve the intended task with `agent-backlog selected` or the user-provided
+   full ID. If unbound, list summaries and clarify ambiguous intent. For a new
+   active task whose recording is authorized, `add 'Title'` then `select ID`.
+   Never guess from a worktree/branch or overwrite another task's note.
+2. Commit and push completed changes when authorized and possible. A Git failure
+   must not prevent note saving: record the exact failure and unfinished state.
+3. Read `agent-backlog show ID`, then update the same note with
+   `agent-backlog save ID < /path/to/prepared-note`. Input is the complete body,
+   without the managed first-line header. Preserve relevant previous decisions
+   and user prose; no separate progress file. Prefer about 60 lines, as practical:
+   - Goal: full objective and constraints, including any broader unfinished work.
+   - State: completed segment, branch/commit/worktree hints, uncommitted work,
+     commit/push results and blockers. Never claim a push was verified if blocked.
+   - Decisions: choices and reasons.
+   - Checks: exact commands, actual results, unrun checks.
+   - Open problems and next steps: concrete ordered actions.
+   Include an automatic freshness marker verbatim when requested.
+4. `save` records the actual current worktree, branch, HEAD and Git status in the
+   same note's header; it does not commit, push, or mark the task complete. Save
+   from the worktree whose Git state you describe. Branch/worktree paths are
+   hints; the original-root note is durable storage.
+5. Report the task ID and `takeover` invocation for a new session. Keep the note
+   after finishing a segment. Close it only when the whole goal is complete or
+   explicitly requested, using `agent-backlog complete ID`, never by deleting it.
+
+Use explicit IDs once resolved, including across concurrent worktrees. If shared
+storage is denied, follow normal approval and report the blocker; no local fallback.
+
+For manual use, `backlog` lists task summaries and `handoff` displays the selected
+note. Both accept `edit [ID]` to open that task in `$EDITOR` (default `vi`). Without
+an ID, they use the worktree selection. Human commands initialize empty storage:
+import/select a single legacy source (keeping it intact), or create/select an
+empty note for `handoff`/`edit` when none exists. Multiple legacy sources or
+existing unselected tasks require choosing explicitly. This convenience does
+not apply to agent-facing `agent-backlog` reads. Only title/status and body
+are editable; manual edits preserve the earlier Git snapshot and do not verify
+current state. On failure or a concurrent update, the command retains a printed
+recovery file instead of overwriting the note. Do not treat manual editing as
+automatic handoff freshness verification or authorization to start work.

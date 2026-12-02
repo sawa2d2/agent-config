@@ -18,6 +18,10 @@ class RotationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        cli = Path(__file__).resolve().parents[1] / "bin/agent-backlog"
+        task = subprocess.check_output([str(cli), "add", "fixture"], cwd=self.root, text=True).strip()
+        subprocess.run([str(cli), "select", task], cwd=self.root, check=True)
+        self.note = self.root / ".agent-tasks" / (task + ".md")
         self.state = module.Rotation()
         self.start()
         self.state.client({"method": "turn/start", "params": {"threadId": "old"}})
@@ -47,18 +51,18 @@ class RotationTests(unittest.TestCase):
 
     def test_sequence(self):
         self.handoff()
-        note = self.root / ".agent-handoff.md"
+        note = self.note
         note.write_text("# Goal\nContinue\n" + self.state.marker)
         self.complete("wrong")
         self.assertEqual(self.state.phase, "handoff")
         self.complete("handoff")
         self.assertEqual(self.state.action, "/clear")
         self.start("fresh")
-        self.assertEqual(self.state.action, module.TAKEOVER_PROMPT)
+        self.assertEqual(self.state.action, self.state.takeover_prompt)
         self.assertEqual(self.state.phase, "takeover")
         previous_marker = self.state.marker
         self.state.client({"method": "turn/start", "params": {
-            "threadId": "fresh", "input": [{"text": module.TAKEOVER_PROMPT}]}})
+            "threadId": "fresh", "input": [{"text": self.state.takeover_prompt}]}})
         self.event("turn/started", turn={"id": "takeover"})
         self.usage(1000)
         self.complete("takeover")
@@ -71,11 +75,11 @@ class RotationTests(unittest.TestCase):
 
     def test_takeover_cannot_loop_immediately(self):
         self.handoff()
-        (self.root / ".agent-handoff.md").write_text(self.state.marker)
+        (self.note).write_text(self.state.marker)
         self.complete("handoff")
         self.start("fresh")
         self.state.client({"method": "turn/start", "params": {
-            "threadId": "fresh", "input": [{"text": module.TAKEOVER_PROMPT}]}})
+            "threadId": "fresh", "input": [{"text": self.state.takeover_prompt}]}})
         self.event("turn/started", turn={"id": "takeover"})
         self.usage()
         self.complete("takeover")
@@ -139,28 +143,47 @@ class RotationTests(unittest.TestCase):
         self.complete("handoff")
         self.assertEqual(self.state.phase, "disabled")
 
+    def test_unbound_task_retains_chat(self):
+        (self.root / ".git/agent-task").unlink()
+        self.usage()
+        self.complete()
+        self.assertEqual(self.state.phase, "disabled")
+        self.assertIsNone(self.state.action)
+
+    def test_selection_change_during_save_retains_chat(self):
+        self.handoff()
+        self.note.write_text(self.state.marker)
+        cli = Path(__file__).resolve().parents[1] / "bin/agent-backlog"
+        other = subprocess.check_output([str(cli), "add", "other task"], cwd=self.root, text=True).strip()
+        subprocess.run([str(cli), "select", other], cwd=self.root, check=True)
+        self.complete("handoff")
+        self.assertEqual(self.state.phase, "disabled")
+        self.assertIsNone(self.state.action)
+        self.assertIn(self.note.stem, self.state.takeover_prompt)
+
     def test_old_note_is_insufficient(self):
-        (self.root / ".agent-handoff.md").write_text("Old note")
+        (self.note).write_text("Old note")
         self.handoff()
         self.complete("handoff")
         self.assertEqual(self.state.phase, "disabled")
 
     def test_failed_turn_never_clears(self):
         self.handoff()
-        (self.root / ".agent-handoff.md").write_text(self.state.marker)
+        (self.note).write_text(self.state.marker)
         self.complete("handoff", "failed")
         self.assertEqual(self.state.phase, "disabled")
 
     def test_symlink_is_rejected(self):
         (self.root / "other").write_text("old")
-        (self.root / ".agent-handoff.md").symlink_to(self.root / "other")
+        self.note.unlink()
+        (self.note).symlink_to(self.root / "other")
         self.usage()
         self.complete()
         self.assertEqual(self.state.phase, "disabled")
 
     def test_wrong_worktree_does_not_take_over(self):
         self.handoff()
-        (self.root / ".agent-handoff.md").write_text(self.state.marker)
+        (self.note).write_text(self.state.marker)
         self.complete("handoff")
         self.start("fresh", cwd="/different")
         self.assertEqual(self.state.phase, "disabled")
@@ -173,7 +196,7 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.state.phase, "watch")
 
     def test_unchanged_marker_note_is_rejected(self):
-        (self.root / ".agent-handoff.md").write_text(self.state.marker)
+        (self.note).write_text(self.state.marker)
         self.handoff()
         self.complete("handoff")
         self.assertEqual(self.state.phase, "disabled")

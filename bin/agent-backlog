@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Shared, untracked future tasks for all worktrees of a repository."""
+"""Shared, untracked task notes for all worktrees of a repository."""
 
 import argparse
+import hashlib
+import json
+import re
+import shlex
+import uuid
 import fcntl
 import os
 from pathlib import Path
@@ -31,7 +36,7 @@ def repository():
     if actual != common or top != root.resolve():
         raise ValueError("original working tree does not match the common Git directory")
     worktrees = [Path(os.fsdecode(r.split(b"\0")[0][9:])) for r in records if r]
-    return root / ".backlog.md", common, worktrees
+    return root / ".agent-tasks", common, worktrees
 
 
 def read_file(path):
@@ -55,52 +60,241 @@ def replace_file(path, data):
             os.unlink(temporary)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("path", help="print the original-root backlog path without writing")
-    sub.add_parser("list", help="read future tasks without writing")
-    for command in ("add", "remove"):
-        child = sub.add_parser(command, help=f"{command} an exact single-line task")
-        child.add_argument("task")
-    args = parser.parse_args()
-    path, common, worktrees = repository()
-    if args.command == "path":
-        print(path)
+def task_path(directory, task):
+    if not re.fullmatch(r"[0-9a-f]{32}", task):
+        raise ValueError("use the full task ID from agent-backlog list")
+    path = directory / (task + ".md")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"task note unavailable: {path}")
+    return path
+
+
+def metadata(path):
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink: {path}")
+    with path.open("rb") as stream:
+        line = stream.readline()
+    if not line.startswith(b"<!-- ") or not line.endswith(b" -->\n"):
+        raise ValueError(f"invalid task header: {path}")
+    return json.loads(line[5:-5])
+
+
+def encode(meta, body):
+    return ("<!-- " + json.dumps(meta, ensure_ascii=True) + " -->\n").encode() + body
+
+
+def snapshot():
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True)
+    branch = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True)
+    if head.returncode and branch.returncode:
+        raise ValueError("cannot resolve HEAD or an unborn branch")
+    return {"worktree": os.fsdecode(git("rev-parse", "--show-toplevel")).strip(),
+            "branch": os.fsdecode(branch.stdout).strip() if branch.returncode == 0 else "(detached)",
+            "head": head.stdout.decode().strip() if head.returncode == 0 else "(unborn)",
+            "status": os.fsdecode(git("status", "--porcelain=v1"))}
+
+
+def check_untracked(worktrees):
+    for worktree in worktrees:
+        if not worktree.is_dir():
+            raise ValueError(f"cannot check tracked notes in unavailable worktree: {worktree}")
+        if git("ls-files", "--", ".agent-tasks", cwd=worktree):
+            raise ValueError(f".agent-tasks is tracked in {worktree}; resolve explicitly before writing")
+
+
+def task_notes(directory):
+    return sorted(path for path in directory.glob("*.md")
+                  if re.fullmatch(r"[0-9a-f]{32}\.md", path.name))
+
+
+def prepare_storage(directory, common, worktrees):
+    check_untracked(worktrees)
+    directory.mkdir(exist_ok=True)
+    exclude = common / "info" / "exclude"
+    exclusions = read_file(exclude)
+    if exclusions.splitlines()[-1:] != [b"/.agent-tasks/"]:
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("ab") as stream:
+            stream.write((b"\n" if exclusions and not exclusions.endswith(b"\n") else b"") + b"/.agent-tasks/\n")
+
+
+def import_legacy(directory, source, title):
+    source = source.absolute()
+    if source.name not in (".backlog.md", ".agent-handoff.md") or not source.is_file():
+        raise ValueError("source must be an existing legacy .backlog.md or .agent-handoff.md")
+    body = read_file(source)
+    # A repeat import of the same source/content must not duplicate it.
+    task = hashlib.sha256(os.fsencode(source) + b"\0" + body).hexdigest()[:32]
+    path = directory / (task + ".md")
+    if path.exists():
+        task_path(directory, task)
+    else:
+        replace_file(path, encode({"title": title, "status": "open",
+                                   "legacy_source": str(source)}, body))
+    return task
+
+
+def initialize_human_note(directory, common, worktrees, binding, command):
+    # Human entry points initialize only an empty repository. Existing tasks
+    # still require a selection; another worktree's choice is never inherited.
+    if task_notes(directory) or read_file(binding).strip():
         return
-    if args.command == "list":
-        sys.stdout.buffer.write(read_file(path))
-        return
-    if not args.task.strip() or any(c in args.task for c in "\r\n\0"):
-        raise ValueError("task must be a nonempty single line")
-    # A stable lock in common metadata serializes all helper writers, including
-    # exclusion updates. Never lock the file replaced by the atomic rename.
     with (common / "agent-backlog.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for worktree in worktrees:
-            if not worktree.is_dir():
-                raise ValueError(f"cannot check tracked backlog in unavailable worktree: {worktree}")
-            if git("ls-files", "--", ".backlog.md", cwd=worktree):
-                raise ValueError(f".backlog.md is tracked in {worktree}; resolve explicitly before writing")
-        data = read_file(path)
-        entry = b"- [ ] " + args.task.encode("utf-8")
-        lines = data.splitlines(keepends=True)
-        matches = [i for i, line in enumerate(lines) if line.rstrip(b"\r\n") == entry]
-        if args.command == "remove":
-            if not matches:
-                raise ValueError("exact task not found; legacy content must be preserved")
-            del lines[matches[0]]
-            updated = b"".join(lines)
+        if task_notes(directory) or read_file(binding).strip():
+            return
+        current = Path(os.fsdecode(git("rev-parse", "--show-toplevel")).rstrip("\n"))
+        sources = [root / name for root in dict.fromkeys((directory.parent, current))
+                   for name in (".backlog.md", ".agent-handoff.md") if (root / name).is_file()]
+        if len(sources) > 1:
+            raise ValueError("multiple legacy notes; choose a source with agent-backlog migrate SOURCE 'Title', "
+                             "then backlog select ID:\n" + "\n".join(map(str, sources)))
+        if not sources and command == "list":
+            return
+        prepare_storage(directory, common, worktrees)
+        if sources:
+            source = sources[0]
+            task = import_legacy(directory, source,
+                                 "Legacy backlog" if source.name == ".backlog.md" else "Earlier task")
         else:
-            updated = data if matches else data + (b"\n" if data and not data.endswith(b"\n") else b"") + entry + b"\n"
-        exclude = common / "info" / "exclude"
-        exclusions = read_file(exclude)
-        if exclusions.splitlines()[-1:] != [b"/.backlog.md"]:
-            exclude.parent.mkdir(exist_ok=True)
-            # Append only: preserve existing exclude bytes and ordering.
-            with exclude.open("ab") as stream:
-                stream.write((b"\n" if exclusions and not exclusions.endswith(b"\n") else b"") + b"/.backlog.md\n")
-        replace_file(path, updated)
+            task = uuid.uuid4().hex
+            replace_file(directory / (task + ".md"), encode({"title": "Untitled task", "status": "open"}, b""))
+        replace_file(binding, (task + "\n").encode())
+        if sources:
+            print(f"Imported {source}; original retained. Selected task {task}.", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Shared task notes; reading or selecting does not authorize work.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="list headers only, without reading note bodies")
+    sub.add_parser("root", help="print shared storage directory without writing")
+    sub.add_parser("selected", help="print this worktree's selected ID; empty if unbound")
+    child = sub.add_parser("add", help="create a task without selecting or starting it")
+    child.add_argument("title")
+    child = sub.add_parser("select", help="bind this worktree to an explicit task ID")
+    child.add_argument("task")
+    for command in ("path", "show", "check", "save", "edit", "complete", "reopen"):
+        child = sub.add_parser(command)
+        child.add_argument("task", nargs="?", help="full task ID; otherwise this worktree's selection")
+    child = sub.add_parser("migrate", help="explicitly import one legacy file verbatim; leave source untouched")
+    child.add_argument("source")
+    child.add_argument("title")
+    arguments = sys.argv[1:]
+    if Path(sys.argv[0]).name in ("backlog", "handoff") and not arguments:
+        arguments = ["list" if Path(sys.argv[0]).name == "backlog" else "show"]
+    args = parser.parse_args(arguments)
+    directory, common, worktrees = repository()
+    if directory.is_symlink():
+        raise ValueError(f"refusing symlink: {directory}")
+    binding = Path(os.fsdecode(git("rev-parse", "--absolute-git-dir")).strip()) / "agent-task"
+    command = args.command
+    if (Path(sys.argv[0]).name in ("backlog", "handoff")
+            and command in ("list", "show", "edit") and not getattr(args, "task", None)):
+        initialize_human_note(directory, common, worktrees, binding, command)
+    if command == "root":
+        print(directory)
+        return
+    if command == "selected":
+        selected = read_file(binding).decode().strip()
+        if selected:
+            task_path(directory, selected)
+            print(selected)
+        return
+    if command == "list":
+        paths = task_notes(directory)
+        for path in paths:
+            meta = metadata(path)
+            print(f"{path.stem}\t{meta['status']}\t{meta['title']}")
+        return
+    if command not in ("add", "migrate"):
+        task = args.task or read_file(binding).decode().strip()
+        if not task:
+            raise ValueError("no task selected; run backlog, then backlog select ID (never guess)")
+        path = task_path(directory, task)
+        if command == "path":
+            print(path)
+            return
+        if command == "show":
+            sys.stdout.buffer.write(read_file(path))
+            return
+        if command == "check":
+            recorded = metadata(path).get("git")
+            current = snapshot()
+            print(json.dumps({"recorded": recorded, "current": current}, indent=2))
+            if recorded != current:
+                raise ValueError("Git state differs or was never recorded; review before resuming")
+            return
+    # Keep the editor outside the lock; compare bytes before publishing so a
+    # concurrent handoff cannot be overwritten by an older editing session.
+    original = None
+    edited_path = None
+    if command == "edit":
+        editor = shlex.split(os.environ.get("EDITOR", "vi"))
+        if not editor:
+            raise ValueError("EDITOR must name an editor (with optional arguments)")
+        check_untracked(worktrees)
+        original = read_file(path)
+        fd, name = tempfile.mkstemp(prefix=".edit-", suffix=".md", dir=directory)
+        edited_path = Path(name)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(original)
+        print(f"Editing {task}; recovery file: {edited_path}", file=sys.stderr)
+        result = subprocess.run([*editor, str(edited_path)])
+        if result.returncode:
+            raise ValueError(f"editor exited {result.returncode}; edits retained at {edited_path}")
+        edited = read_file(edited_path)
+        if edited == original:
+            edited_path.unlink()
+            return
+        edited_meta = metadata(edited_path)
+        if not isinstance(edited_meta, dict):
+            raise ValueError(f"invalid header; edits retained at {edited_path}")
+        title = edited_meta.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title) > 1000 or any(c in title for c in "\r\n\0"):
+            raise ValueError(f"invalid title; edits retained at {edited_path}")
+        if edited_meta.get("status") not in ("open", "done"):
+            raise ValueError(f"invalid status; edits retained at {edited_path}")
+        prior_meta = json.loads(original.split(b"\n", 1)[0][5:-4])
+        if {k: v for k, v in edited_meta.items() if k not in ("title", "status")} != {k: v for k, v in prior_meta.items() if k not in ("title", "status")}:
+            raise ValueError(f"only title/status and body are editable; edits retained at {edited_path}")
+    with (common / "agent-backlog.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        prepare_storage(directory, common, worktrees)
+        if command in ("add", "migrate"):
+            if not args.title.strip() or len(args.title) > 1000 or any(c in args.title for c in "\r\n\0"):
+                raise ValueError("title must be a nonempty single line of at most 1000 characters")
+            if command == "migrate":
+                task = import_legacy(directory, Path(args.source), args.title)
+            else:
+                task = uuid.uuid4().hex
+                path = directory / (task + ".md")
+                replace_file(path, encode({"title": args.title, "status": "open"}, b""))
+            print(task)
+        elif command == "select":
+            task_path(directory, task)
+            read_file(binding)  # Reject symlinks before replacing the selector.
+            replace_file(binding, (task + "\n").encode())
+        else:
+            path = task_path(directory, task)
+            data = read_file(path)
+            meta = metadata(path)
+            body = data.split(b"\n", 1)[1]
+            if command == "edit":
+                if data != original:
+                    raise ValueError(f"task changed during editing; edits retained at {edited_path}")
+                # Editing prose is not verification of the current Git state.
+                replace_file(path, edited)
+                edited_path.unlink()
+                return
+            if command == "save":
+                body = sys.stdin.buffer.read()
+                if not body.strip():
+                    raise ValueError("refusing empty handoff; pass the complete note on stdin")
+                meta["git"] = snapshot()
+            else:
+                meta["status"] = "done" if command == "complete" else "open"
+            replace_file(path, encode(meta, body))
 
 
 if __name__ == "__main__":

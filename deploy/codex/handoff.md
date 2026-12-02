@@ -47,8 +47,10 @@ context settings nor the compaction threshold.
 2. After a matching successful `turn/completed`, if the threshold is met and
    the user has not typed during the turn, it asks that TUI to execute the
    handoff skill. The prompt includes a unique freshness marker.
-3. The matching handoff turn must complete successfully. The worktree-root
-   `.agent-handoff.md` must be a regular, updated note containing that marker.
+3. The matching handoff turn must complete successfully. The original-root
+   selected `.agent-tasks/<ID>.md` must be a regular, updated note containing that marker.
+   Selection must remain unchanged; the takeover prompt pins the full task ID.
+   Without a selection, automation stops and retains the conversation.
    Missing, stale, symlinked, failed, interrupted, and unrecognized handoffs
    disable automation and leave the old conversation in place.
 4. Only then does the launcher submit `/clear` through the owned terminal.

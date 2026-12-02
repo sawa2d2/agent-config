@@ -63,7 +63,7 @@ def check_length(arguments):
     if size > MAX_ARG_STRLEN:
         raise StartupError(f"prompt too long: escaped launch command is {size} bytes, above the "
                            f"{MAX_ARG_STRLEN}-byte Linux MAX_ARG_STRLEN limit; shorten the prompt "
-                           "or put the details in .agent-handoff.md")
+                           "or put the details in the selected shared task note")
 
 
 def send_literal(pane, text):

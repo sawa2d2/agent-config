@@ -97,7 +97,7 @@ native-compaction experiment, not a Claude-specific safety failure.
 1. After a successful completed turn, if usage is high and the user has not
    typed during that turn, submit a handoff skill request through the owned TUI.
 2. Wait for that handoff turn to finish normally. Verify a changed, regular,
-   non-symlinked worktree-root `.agent-handoff.md`, under 1 MiB, containing this
+   non-symlinked original-root `.agent-tasks/<ID>.md`, under 1 MiB, containing this
    rotation's random marker. The prompt explicitly records unfinished work and
    verification results; the agent writes it using ordinary tools/approvals.
 3. Submit native `/clear`. Claude and Codex must report a different session ID
@@ -170,3 +170,7 @@ worktree mismatch and oversized takeover. They verify transport and safety, not 
 The separate installed-Codex synthetic-provider probe is documented in
 [Codex handoff support](../deploy/codex/handoff.md). No real model/credential
 session is necessary for the deterministic checks.
+
+Automatic rotation requires an explicitly selected task (`agent-backlog select ID`).
+It retains chat on missing selection or changed selection; no note is migrated or
+created implicitly. Save using the handoff skill even when commit/push is blocked.

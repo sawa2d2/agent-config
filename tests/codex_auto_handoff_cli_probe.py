@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory(prefix="handoff-cli-probe-") as directory:
     config.mkdir(parents=True)
     work.mkdir()
     subprocess.run(["git", "init", "-q", str(work)], check=True)
+    task = subprocess.check_output([str(root / "bin/agent-backlog"), "add", "fixture"], cwd=work, text=True).strip()
+    subprocess.run([str(root / "bin/agent-backlog"), "select", task], cwd=work, check=True)
+    note = work / ".agent-tasks" / (task + ".md")
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -40,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="handoff-cli-probe-") as directory:
             serialized = json.dumps(body)
             markers = re.findall(r"Automatic handoff: [a-f0-9]{32}", serialized)
             if markers:
-                (work / ".agent-handoff.md").write_text("# Goal\nContinue fixture work\n" + markers[-1])
+                (note).write_text("# Goal\nContinue fixture work\n" + markers[-1])
             index = len(requests)
             item = {"id": "msg_" + str(index), "type": "message", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": "Fixture turn complete.", "annotations": []}]}
@@ -154,7 +157,7 @@ sys.exit(m.run(sys.argv[3], sys.argv[4:]))
     output = b""
     try:
         deadline = time.monotonic() + 45
-        while time.monotonic() < deadline and process.poll() is None and not any("Use the takeover skill to read .agent-handoff.md" in json.dumps(r.get("input")) for r in requests):
+        while time.monotonic() < deadline and process.poll() is None and not any("Use the takeover skill to resolve the selected shared task note" in json.dumps(r.get("input")) for r in requests):
             if select.select([master], [], [], 0.1)[0]:
                 try:
                     data = os.read(master, 65536)
@@ -167,7 +170,7 @@ sys.exit(m.run(sys.argv[3], sys.argv[4:]))
                 if b"\x1b[c" in data:
                     os.write(master, b"\x1b[?1;2c")
         handoffs = [r for r in requests if "Automatic handoff:" in json.dumps(r.get("input"))]
-        takeovers = [r for r in requests if "Use the takeover skill to read .agent-handoff.md" in json.dumps(r.get("input"))]
+        takeovers = [r for r in requests if "Use the takeover skill to resolve the selected shared task note" in json.dumps(r.get("input"))]
         assert handoffs and takeovers, (len(requests), output[-4000:].decode(errors="replace"), trace.read_text()[-6000:] if trace.exists() else "no trace", (config / "log/codex-tui.log").read_text()[-4000:] if (config / "log/codex-tui.log").exists() else "no TUI log")
         assert "Complete the fixture task." not in json.dumps(takeovers[-1].get("input")), "old context retained"
         events = [json.loads(line) for line in trace.read_text().splitlines()]

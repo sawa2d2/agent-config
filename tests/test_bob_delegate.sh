@@ -60,16 +60,19 @@ git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 if delegate feat/x 2>/dev/null; then fail 'ran without a note or prompt'; fi
 [[ ! -e $tmp/worktrees && ! -e $tmp/tmux.log ]] || fail 'created a worktree or window without a note'
 
-# The note moves into the new worktree, bob chat is started, and the handoff
+# The shared selection is bound in the new worktree, bob chat is started, and the handoff
 # prompt is typed into the pane.
-echo note > .agent-handoff.md
+task_id=$("$root/bin/agent-backlog" add "Shared fixture")
+"$root/bin/agent-backlog" select "$task_id"
+printf note | "$root/bin/agent-backlog" save "$task_id"
+note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
-[[ ! -e .agent-handoff.md && $(cat "$tmp/worktrees/feat/x/.agent-handoff.md") == note ]] || fail 'note was not moved'
+[[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -qx "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
 grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--auto-approve'" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
 grep -qx 'send-keys -t %9 Enter' "$tmp/tmux.log" || fail 'Enter was not sent'
 # The handoff prompt is typed after the input box appears.
-[[ $(cat "$tmp/pasted") == "Read .agent-handoff.md and continue the work it describes." ]] || fail "prompt: $(cat "$tmp/tmux.log")"
+[[ $(cat "$tmp/pasted") == "Use the takeover skill for task $task_id; verify Git state before continuing." ]] || fail "prompt: $(cat "$tmp/tmux.log")"
 
 # The new worktree is trusted; the existing entries are kept.
 jq -e --arg dir "$tmp/worktrees/feat/x" \

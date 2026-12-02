@@ -152,12 +152,15 @@ call('-m', ok=False)
 call('--report', '../../evil', 'running', '--summary', 'x', ok=False)
 assert not (base / 'worktrees with spaces').exists()
 
-(primary / '.agent-handoff.md').write_text('handoff content')
+backlog = str(root / 'bin/agent-backlog')
+note_id = run(backlog, 'add', 'Shared handoff').stdout.strip()
+run(backlog, 'select', note_id)
+note = Path(run(backlog, 'path').stdout.strip())
 call('feat/handoff')
 first = listing()[0]
 worker = Path(first['worktree'])
-assert not (primary / '.agent-handoff.md').exists()
-assert (worker / '.agent-handoff.md').read_text() == 'handoff content'
+assert note.is_file()
+assert run(backlog, 'selected', cwd=worker).stdout.strip() == note_id
 assert first['launch'] == 'verified' and first['report']['state'] == 'running'
 assert first['session'] == '$7' and first['tmux_server'] == '123'
 assert status(first)['pane_observation'].startswith('present')
@@ -183,7 +186,7 @@ keys = [a[-1] for a in commands if a[:1] == ['send-keys'] and '-l' in a]
 keys = [key for key in keys if "codex" in key]
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
 assert shell_words(keys[0])[:5] == [str(root / 'bin/codex'), *permissions]
-assert shell_words(keys[0])[-1].startswith('Read .agent-handoff.md and continue the work it describes.')
+assert shell_words(keys[0])[-1].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
 assert shell_words(keys[-1])[:7] == [str(root / 'bin/codex'), *permissions, '--model', model]
 assert shell_words(keys[-1])[-1].startswith(prompt)
 assert '--report ' + second['id'] in shell_words(keys[-1])[-1]
@@ -281,8 +284,8 @@ assert failed['launch'] == 'failed' and failed['pane'] is None and Path(failed['
 (primary / '.agent-handoff.md').write_text('retained on failure')
 failed = launch('feat/fail-send', extra={'FAIL_TMUX': 'send-keys'}, ok=False)
 assert failed['launch'] == 'failed' and failed['pane']
-assert not (primary / '.agent-handoff.md').exists()
-assert (Path(failed['worktree']) / '.agent-handoff.md').read_text() == 'retained on failure'
+assert (primary / '.agent-handoff.md').read_text() == 'retained on failure'
+assert run(backlog, 'selected', cwd=failed['worktree']).stdout.strip() == ''
 failed = launch('feat/fail-gwt', extra={'FAIL_GWT': '1'}, ok=False)
 assert failed['launch'] == 'failed' and failed['worktree'] is None
 assert 'fixture worktree creation failed' in failed['launch_error']
@@ -365,15 +368,17 @@ assert not any(nonrepo.iterdir())
 # A note in the origin cannot satisfy a missing target handoff.
 call('--repo', str(target), 'feat/target-missing-note', ok=False)
 assert snapshot(target) == target_before
-(target / '.agent-handoff.md').write_text('target handoff')
+target_id = run(backlog, 'add', 'Target handoff', cwd=target).stdout.strip()
+run(backlog, 'select', target_id, cwd=target)
+target_note = Path(run(backlog, 'path', cwd=target).stdout.strip())
 target_nested = target / 'nested directory'; target_nested.mkdir()
 call('--repo', os.path.relpath(target_nested, primary), 'feat/target-handoff')
 selected = listing(target)[0]
 selected_worker = Path(selected['worktree'])
 assert git('rev-parse', 'HEAD', cwd=selected_worker) == target_head
 assert (selected_worker / 'target-only').read_text() == 'target commit'
-assert (selected_worker / '.agent-handoff.md').read_text() == 'target handoff'
-assert not (target / '.agent-handoff.md').exists()
+assert run(backlog, 'selected', cwd=selected_worker).stdout.strip() == target_id
+assert target_note.is_file()
 assert (target / '.git/codex-delegate.lock').is_file()
 assert git('check-ignore', '.codex-tasks/test', cwd=target) == '.codex-tasks/test'
 assert json.loads(call('--repo', str(target), '--list').stdout) == listing(target)
@@ -417,7 +422,8 @@ linked_head = git('rev-parse', 'HEAD', cwd=selected_worker)
 call('--repo', str(selected_nested), 'feat/selected-linked')
 linked = next(t for t in listing(target) if t['branch'] == 'feat/selected-linked')
 assert git('rev-parse', 'HEAD', cwd=linked['worktree']) == linked_head
-assert (Path(linked['worktree']) / '.agent-handoff.md').read_text() == 'target handoff'
+assert run(backlog, 'selected', cwd=linked['worktree']).stdout.strip() == target_id
+assert target_note.is_file()
 assert (target / '.agent-handoff.md').read_text() == 'main note stays'
 assert not (selected_worker / '.codex-tasks').exists()
 assert snapshot(primary) == origin_before

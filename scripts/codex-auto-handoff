@@ -21,11 +21,17 @@ import uuid
 
 
 LIMIT = 35000
-TAKEOVER_PROMPT = "Use the takeover skill to read .agent-handoff.md and continue the recorded task."
+TAKEOVER_PROMPT = "Use the takeover skill to resolve the selected shared task note, verify Git state, and continue the recorded task."
 VALUE_OPTIONS = {"-c", "--config", "-m", "--model", "-s", "--sandbox", "-a",
                  "--ask-for-approval", "-C", "--cd", "--add-dir", "-i", "--image",
                  "--enable", "--disable", "-p", "--profile", "--remote",
                  "--remote-auth-token-env", "--local-provider"}
+
+
+def selected_note(cwd):
+    cli = Path(__file__).resolve().parents[1] / "bin/agent-backlog"
+    return Path(subprocess.check_output([str(cli), "path"], cwd=cwd,
+                                       stderr=subprocess.DEVNULL, text=True).strip())
 
 
 def fingerprint(path):
@@ -55,6 +61,7 @@ class Rotation:
         self.action = None
         self.deadline = None
         self.note = None
+        self.takeover_prompt = TAKEOVER_PROMPT
         self.before = None
         self.marker = "Automatic handoff: " + uuid.uuid4().hex
         self.reason = None
@@ -79,7 +86,11 @@ class Rotation:
         if method == "turn/start" and params.get("threadId") == self.thread:
             if self.phase == "takeover":
                 texts = [item.get("text", "") for item in params.get("input", [])]
-                if TAKEOVER_PROMPT not in texts:
+                try:
+                    same_task = selected_note(self.cwd) == self.note
+                except (OSError, ValueError, subprocess.CalledProcessError):
+                    same_task = False
+                if self.takeover_prompt not in texts or not same_task:
                     self.cancel("unexpected takeover turn; automatic handoff disabled")
                     return
                 self.phase = "watch"
@@ -113,7 +124,7 @@ class Rotation:
                 else:
                     self.phase = "takeover"
                     self.armed = False
-                    self.action = TAKEOVER_PROMPT
+                    self.action = self.takeover_prompt
                     self.deadline = None
             elif self.phase != "watch":
                 self.cancel("active thread changed")
@@ -145,8 +156,9 @@ class Rotation:
             if self.phase == "handoff":
                 try:
                     after, data = fingerprint(self.note)
-                    valid = after != self.before and self.marker.encode() in data
-                except (OSError, ValueError):
+                    valid = (after != self.before and self.marker.encode() in data
+                             and selected_note(self.cwd) == self.note)
+                except (OSError, ValueError, subprocess.CalledProcessError):
                     valid = False
                 if not valid:
                     self.cancel("handoff note missing, stale, or unverified; chat retained")
@@ -166,22 +178,22 @@ class Rotation:
 
     def prepare(self):
         try:
-            root = subprocess.check_output(
-                ["git", "-C", self.cwd, "rev-parse", "--show-toplevel"],
-                stderr=subprocess.DEVNULL, text=True).strip()
-            self.note = Path(root) / ".agent-handoff.md"
+            self.note = selected_note(self.cwd)
+            self.takeover_prompt = TAKEOVER_PROMPT + f" Task ID: {self.note.stem}."
             self.before, _ = fingerprint(self.note)
         except (OSError, ValueError, TypeError, subprocess.CalledProcessError):
-            self.cancel("cannot establish worktree handoff path")
+            self.cancel("cannot resolve selected shared task note; select a task first")
             return
         self.marker = "Automatic handoff: " + uuid.uuid4().hex
         self.phase = "requested"
         self.action = (
-            "Use the handoff skill now at this completed task boundary. Write a fresh "
-            ".agent-handoff.md at the worktree root, recording unfinished work and verification. "
-            "Include this exact freshness marker on its own line: " + self.marker +
-            ". Do not start another task or clear the conversation. End this turn once the note "
-            "is ready; the launcher will verify it and start a fresh chat with the takeover skill."
+            "Use the handoff skill now. Include this exact freshness marker on its own line: "
+            + self.marker + ". "
+            f"Update shared task ID {self.note.stem} using agent-backlog save {self.note.stem}. "
+            "Record unfinished work and verification at this completed turn boundary, "
+            "even if commit/push is blocked. Do not start another task or clear the conversation. "
+            "End this turn once the note is ready; the launcher will verify it and start "
+            "a fresh chat with the takeover skill."
         )
         self.deadline = time.monotonic() + 15
 

@@ -72,7 +72,7 @@ class Rotation(core.Rotation):
             if self.agent == "bob" and self.phase == "takeover":
                 self.action = None  # Bob emits SessionStart while submitting the queued takeover.
             return
-        if name == "UserPromptSubmit" and self.verify_bob_takeover and event.get("prompt") == core.TAKEOVER_PROMPT:
+        if name == "UserPromptSubmit" and self.verify_bob_takeover and event.get("prompt") == self.takeover_prompt:
             if self.phase != "takeover" or session != self.thread or event["cwd"] != self.cwd:
                 self.cancel("fresh Bob task was not verified; takeover blocked")
                 return False
@@ -187,7 +187,7 @@ def run(agent, cli, args):
                         os.write(master, b"\r")
                         pending = None
                         if agent == "bob" and command == "/clear" and state.phase == "clearing":
-                            pending = (now + 0.5, core.TAKEOVER_PROMPT, False)
+                            pending = (now + 0.5, state.takeover_prompt, False)
                     else:
                         data = command.encode() if command.startswith("/") else b"\x1b[200~" + command.encode() + b"\x1b[201~"
                         os.write(master, data)

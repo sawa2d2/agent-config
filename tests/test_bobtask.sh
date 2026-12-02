@@ -137,13 +137,16 @@ out=$(cat "$note")
 grep -q 'Copied to the clipboard' "$tmp/handoff-err" || fail "handoff message: $(cat "$tmp/handoff-err")"
 
 # handoff: a handoff note at the root of the workspace's working tree is preferred over the transcript.
-printf '%s\n' 'Goal: test' > "$work/a/.agent-handoff.md"
+task_id=$(cd "$work/a" && "$root/bin/agent-backlog" add "Bob fixture")
+(cd "$work/a" && "$root/bin/agent-backlog" select "$task_id")
+printf '%s\n' 'Goal: test' | (cd "$work/a" && "$root/bin/agent-backlog" save "$task_id")
+note=$(cd "$work/a" && "$root/bin/agent-backlog" path)
 (cd "$tmp" && PICK=$'^insub\t' TMPDIR="$tmp/tmpdir" bobtask handoff 2> "$tmp/handoff-err")
-[[ $(cat "$tmp/clipboard") == "Read $work/a/.agent-handoff.md, "*"search $tmp/tmpdir/bob-handoff/insub.md "* ]] \
+[[ $(cat "$tmp/clipboard") == "Use the takeover skill for task $task_id at $note; "*"search $tmp/tmpdir/bob-handoff/insub.md "* ]] \
   || fail "note clipboard: $(cat "$tmp/clipboard")"
-grep -q "Handoff note: $work/a/.agent-handoff.md" "$tmp/handoff-err" || fail "note message: $(cat "$tmp/handoff-err")"
+grep -q "Handoff note: $note" "$tmp/handoff-err" || fail "note message: $(cat "$tmp/handoff-err")"
 [[ $(cat "$tmp/bob-cwd") == "$work/a/sub" ]] || fail "note handoff cwd: $(cat "$tmp/bob-cwd")"
-rm "$work/a/.agent-handoff.md"
+rm "$work/a/.git/agent-task"
 
 # handoff --cost-limit-since takes the newest current-project task updated since then that reached
 # session.maxCost; --no-start prints the first message instead of starting Bob.

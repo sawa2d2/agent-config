@@ -24,6 +24,10 @@ class LifecycleTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        cli = Path(__file__).resolve().parents[1] / "bin/agent-backlog"
+        task = subprocess.check_output([str(cli), "add", "fixture"], cwd=self.root, text=True).strip()
+        subprocess.run([str(cli), "select", task], cwd=self.root, check=True)
+        self.note = self.root / ".agent-tasks" / (task + ".md")
 
     def event(self, state, name, session="old", **fields):
         return state.event(dict(hook_event_name=name, session_id=session, cwd=str(self.root), **fields))
@@ -37,7 +41,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(state.phase, "requested")
         prompt = state.action
         self.event(state, "UserPromptSubmit", prompt=prompt)
-        (self.root / ".agent-handoff.md").write_text(state.marker)
+        (self.note).write_text(state.marker)
         with patch.object(module, "measurement", return_value=82000):
             self.event(state, "Stop")
         self.assertEqual(state.action, "/clear")
@@ -50,8 +54,8 @@ class LifecycleTests(unittest.TestCase):
                 marker = state.marker
                 self.event(state, "SessionStart", "fresh", source="clear" if agent == "claude" else "startup")
                 self.assertEqual(state.phase, "takeover")
-                self.assertIsNone(state.action) if agent == "bob" else self.assertEqual(state.action, module.core.TAKEOVER_PROMPT)
-                self.assertIsNot(self.event(state, "UserPromptSubmit", "fresh", prompt=module.core.TAKEOVER_PROMPT), False)
+                self.assertIsNone(state.action) if agent == "bob" else self.assertEqual(state.action, state.takeover_prompt)
+                self.assertIsNot(self.event(state, "UserPromptSubmit", "fresh", prompt=state.takeover_prompt), False)
                 with patch.object(module, "measurement", return_value=1000):
                     self.event(state, "Stop", "fresh")
                 self.event(state, "UserPromptSubmit", "fresh", prompt="more work")
@@ -62,7 +66,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_bob_failed_clear_blocks_takeover(self):
         state = self.handoff("bob")
-        self.assertIs(self.event(state, "UserPromptSubmit", prompt=module.core.TAKEOVER_PROMPT), False)
+        self.assertIs(self.event(state, "UserPromptSubmit", prompt=state.takeover_prompt), False)
         self.assertEqual(state.phase, "disabled")
 
     def test_unverified_versions_retain_native_cli(self):
@@ -77,17 +81,17 @@ class LifecycleTests(unittest.TestCase):
     def test_bob_oversized_takeover_cannot_loop(self):
         state = self.handoff("bob")
         self.event(state, "SessionStart", "fresh", source="startup")
-        self.event(state, "UserPromptSubmit", "fresh", prompt=module.core.TAKEOVER_PROMPT)
+        self.event(state, "UserPromptSubmit", "fresh", prompt=state.takeover_prompt)
         with patch.object(module, "measurement", return_value=module.core.LIMIT):
             self.event(state, "Stop", "fresh")
         self.assertEqual(state.phase, "disabled")
         self.assertIsNone(state.action)
-        self.assertTrue((self.root / ".agent-handoff.md").exists())
+        self.assertTrue((self.note).exists())
 
     def test_bob_handoff_requires_completed_fresh_note(self):
         for failure in ("missing", "stale", "compact", "input"):
             with self.subTest(failure=failure):
-                note = self.root / ".agent-handoff.md"
+                note = self.note
                 note.write_text("Earlier handoff state")
                 state = module.Rotation("bob")
                 self.event(state, "SessionStart", source="startup")
@@ -120,10 +124,10 @@ class LifecycleTests(unittest.TestCase):
                 state.event(dict(hook_event_name="SessionStart", session_id=session,
                                  cwd=cwd or str(self.root), source="startup"))
                 self.assertIs(self.event(state, "UserPromptSubmit", session,
-                                         prompt=module.core.TAKEOVER_PROMPT), False)
+                                         prompt=state.takeover_prompt), False)
                 self.assertEqual(state.phase, "disabled")
                 self.assertIsNone(state.action)
-                self.assertTrue((self.root / ".agent-handoff.md").exists())
+                self.assertTrue((self.note).exists())
 
     def test_claude_wrong_session_source_prevents_takeover(self):
         state = self.handoff("claude")
@@ -199,7 +203,7 @@ class LifecycleTests(unittest.TestCase):
                 state = module.Rotation("bob")
                 self.event(state, "SessionStart", source="startup")
                 self.event(state, "UserPromptSubmit", prompt="work")
-                note = self.root / ".agent-handoff.md"
+                note = self.note
                 note.write_text("Existing state")
                 if during_handoff:
                     self.event(state, "Stop")
@@ -257,7 +261,7 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(module, "measurement", return_value=81000):
             self.event(state, "Stop")
         self.assertIn(state.marker, json.loads(self.relayed(state.action))["prompt"])
-        self.assertEqual(json.loads(self.relayed(module.core.TAKEOVER_PROMPT))["prompt"], module.core.TAKEOVER_PROMPT)
+        self.assertEqual(json.loads(self.relayed(state.takeover_prompt))["prompt"], state.takeover_prompt)
 
 
 class TerminalTests(unittest.TestCase):
@@ -312,6 +316,9 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(agent=agent, version=version), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 subprocess.run(["git", "init", "-q", str(work)], check=True)
+                cli = ROOT / "bin/agent-backlog"
+                task = subprocess.check_output([str(cli), "add", "fixture"], cwd=work, text=True).strip()
+                subprocess.run([str(cli), "select", task], cwd=work, check=True)
                 fake = work / "fake-cli"
                 fake.write_text('#!' + sys.executable + '\n' + FAKE)
                 fake.chmod(0o755)
@@ -401,7 +408,7 @@ while True:
     elif 'Automatic handoff:' in text:
         prompt(text)
         marker = re.search(r'Automatic handoff: [a-f0-9]+', text).group()
-        (root/'.agent-handoff.md').write_text('# Goal\nKeep working\n'+marker)
+        next((root/'.agent-tasks').glob('*.md')).write_text('# Goal\nKeep working\n'+marker)
         usage(82000)
         event('Stop')
     elif 'Use the takeover skill' in text:

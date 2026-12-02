@@ -3,7 +3,7 @@ set -euo pipefail
 
 # --cwd launches directly in an existing directory; --pane splits above this pane.
 # Hand the current work to a new Bob session on a new branch: create a
-# worktree with gwt-path (dotfiles), move .agent-handoff.md from this working
+# worktree with gwt-path (dotfiles), bind the selected shared task from this working
 # tree into it, and start bob there in a new tmux window. Focus stays in the
 # current pane.
 #
@@ -27,7 +27,7 @@ if [[ -n $directory ]]; then
   dir=$(cd -- "$directory" && pwd -P)
   branch=$(basename -- "$dir")
   prompt=$1
-  note=
+  selected_task=
 else
   (($# == 1 || $# == 2)) && [[ -n $1 && $1 != -* ]] || usage
   branch=$1
@@ -37,17 +37,19 @@ fi
 [[ -n ${TMUX:-} ]] || { echo 'bob-delegate: run it inside tmux' >&2; exit 1; }
 if [[ -z $directory ]]; then
   command -v gwt-path >/dev/null || { echo 'bob-delegate: gwt-path not found' >&2; exit 127; }
-  note="$(git rev-parse --show-toplevel)/.agent-handoff.md"
+  task_cli="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/agent-backlog"
+  selected_task=
 fi
 if [[ -z $prompt ]]; then
-  [[ -f $note ]] || { echo 'bob-delegate: no .agent-handoff.md here; write one or pass a prompt' >&2; exit 1; }
-  prompt='Read .agent-handoff.md and continue the work it describes.'
+  selected_task=$("$task_cli" selected)
+  [[ -n $selected_task ]] || { echo 'bob-delegate: no task selected; select one or pass a prompt' >&2; exit 1; }
+  prompt="Use the takeover skill for task $selected_task; verify Git state before continuing."
 fi
 
 if [[ -z $directory ]]; then
   dir=$(gwt-path -b "$branch")
-  # Move rather than copy, so this working tree does not keep a stale note.
-  [[ -f $note ]] && mv -- "$note" "$dir/.agent-handoff.md"
+  # Only promptless continuation transfers the selection, never note contents.
+  if [[ -n $selected_task ]]; then (cd -- "$dir" && "$task_cli" select "$selected_task"); fi
 fi
 # The user chose to skip Bob's trust dialog for worktrees made here; it would
 # otherwise hide the input box and swallow the typed prompt. Write to a

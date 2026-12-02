@@ -355,16 +355,22 @@ def copy_to_clipboard(text):
 
 
 def handoff_note(directory):
-    """Path of the agent handoff note at the root of directory's working tree, or None."""
-    try:
-        result = subprocess.run(["git", "-C", directory, "rev-parse", "--show-toplevel"],
-                                capture_output=True, text=True)
-    except OSError:
+    """Resolve only the explicitly selected shared task; never guess from history."""
+    cli = Path(__file__).resolve().with_name("agent-backlog")
+    result = subprocess.run([str(cli), "selected"], cwd=directory, capture_output=True, text=True)
+    if result.returncode:
+        # A non-Git workspace still supports transcript-only handoff.
+        if subprocess.run(["git", "-C", directory, "rev-parse", "--git-dir"],
+                          capture_output=True).returncode:
+            return None
+        fail(result.stderr.strip())
+    if not result.stdout.strip():
         return None
-    if result.returncode != 0:
-        return None
-    path = os.path.join(result.stdout.strip(), ".agent-handoff.md")
-    return path if os.path.isfile(path) else None
+    result = subprocess.run([str(cli), "path", result.stdout.strip()], cwd=directory,
+                            capture_output=True, text=True)
+    if result.returncode:
+        fail(result.stderr.strip())
+    return result.stdout.strip()
 
 
 def cost_limit_task(db, since):
@@ -422,7 +428,7 @@ def command_handoff(args):
     # than the transcript, so the new task starts from it when present.
     note = handoff_note(directory)
     if note:
-        prompt = (f"Read {note}, the handoff note of earlier work in this workspace, and continue the work "
+        prompt = (f"Use the takeover skill for task {Path(note).stem} at {note}; verify Git state and continue the work "
                   f"from where it stopped. If it lacks a detail you need, search {path} (the transcript of "
                   "the earlier Bob task) for it instead of reading the whole transcript.")
         print(f"Handoff note: {note} (updated {format_time(os.path.getmtime(note))})", file=sys.stderr)

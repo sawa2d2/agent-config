@@ -18,7 +18,7 @@ def main():
     # Do not return continue:false: normal compaction and session control stay intact.
     json.dump({"systemMessage": (
         "Codex is automatically compacting this conversation. For a fresh-session handoff, "
-        "ask the agent to use the handoff skill to write .agent-handoff.md after compaction, "
+        "ask the agent to use the handoff skill to update the selected shared task note after compaction, "
         "then start codex '$takeover' to continue from that note."
     )}, sys.stdout)
 
