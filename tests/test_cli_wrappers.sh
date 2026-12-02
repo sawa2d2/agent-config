@@ -25,6 +25,9 @@ export TEST_ROOT="$tmp"
 unset AGENT_APPROVAL_DIR
 export PATH="$root/bin:$tmp/real:/usr/bin:/bin"
 
+# Exercise Bob's nounset array handling with an older Bash when supplied.
+bob() { "${BOB_TEST_BASH:-bash}" "$root/bin/bob" "$@"; }
+
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 expect() {

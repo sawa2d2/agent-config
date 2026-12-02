@@ -82,10 +82,11 @@ if [[ (${1:-} == chat || ${1:-} == run) && ${2:-} == --no-limit ]]; then
 fi
 
 if (( $# == 0 )); then
-  chat --resume latest "${turn_limit[@]}"
+  # Bash before 4.4 treats empty arrays as unset under nounset.
+  chat --resume latest ${turn_limit[@]+"${turn_limit[@]}"}
   exit
 fi
-if (( ${#turn_limit[@]} )); then
+if [[ -n ${turn_limit[0]:-} ]]; then
   exec "$real_bob" "$1" "${turn_limit[@]}" "${@:2}"
 fi
 interactive=true
