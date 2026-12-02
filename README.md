@@ -58,15 +58,24 @@ Run `bin/update-bob`, `bin/update-claude`, or `bin/update-codex` without argumen
 (`--help` prints usage). Sourcing `shell/aliases.sh` also exposes these commands.
 They bypass this repository's launch wrappers and managed settings installers.
 
-- `update-bob`: reruns IBM's [recommended installer](https://bob.ibm.com/docs/shell/getting-started/install-and-setup), requiring `curl` and Bash. Unlike `install-bob-shell`, it does not skip an existing installation.
-- `update-claude`: runs the underlying `claude install latest` ([official CLI reference](https://code.claude.com/docs/en/cli-reference)), requiring an existing Claude executable. This installs the native binary and selects the latest release channel, even if stable was previously configured.
-- `update-codex`: reruns the standalone installer with `curl` and `sh`, as documented in [official OpenAI documentation](https://learn.chatgpt.com/docs/codex/cli).
+Each command reads the underlying CLI's `--version` and checks the official
+latest release. Equal or newer installations print `already up to date` and
+exit without downloading or running an installer. Checks require `curl` and
+`python3`; network errors, invalid metadata, and version-command failures return
+a nonzero status without starting installation. No version cache is used.
 
-These commands target macOS/Linux installer-managed installations. Use the
-original package manager for Homebrew, npm, or other package-managed installs
-to avoid creating a second installation. Upstream installers may change their
-own installation metadata or update-channel settings; no agent-config settings
-refresh runs. Download and update failures return a nonzero status.
+- `update-bob`: checks the public npm registry's [`@ibm/bob/latest`](https://registry.npmjs.org/@ibm/bob/latest), matching IBM's [recommended installer](https://bob.ibm.com/download/bobshell.sh). An older or missing Bob runs that installer with Bash, retaining its npm/pnpm/yarn selection and legacy-package migration. This also skips an up-to-date npm installation.
+- `update-claude`: checks the native installer's [latest channel](https://downloads.claude.ai/claude-code-releases/latest), then runs the underlying `claude install latest` only if older ([official CLI reference](https://code.claude.com/docs/en/cli-reference)). An existing Claude executable is required. The check always targets latest, regardless of the configured stable channel. An update installs the native binary and selects latest; a skipped update leaves the channel setting unchanged.
+- `update-codex`: checks [`releases.openai.com/codex/channels/latest`](https://releases.openai.com/codex/channels/latest), matching the [standalone installer](https://chatgpt.com/codex/install.sh), then runs that installer with `sh` only if older or missing. `CODEX_INSTALLER_USE_RELEASES_OPENAI_COM=false` selects GitHub's latest-release metadata instead, as in the vendor installer. An explicit non-latest `CODEX_RELEASE` checks that release's metadata instead, also skipping equal or newer installations.
+
+Bob and Codex retain their initial-install behavior when missing (no version
+check or Python requirement). Claude still exits 127 when missing. For Codex or
+Claude installed through Homebrew, npm, or another package manager, use that
+package manager to update an outdated installation to avoid creating a second
+installation. Bob's official installer itself uses npm, pnpm, or yarn.
+Upstream installers may change their own installation metadata or update-channel
+settings; no agent-config settings refresh runs. Download and update failures
+return a nonzero status.
 
 ## Components
 

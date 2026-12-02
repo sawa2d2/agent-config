@@ -25,6 +25,32 @@ export PATH
 
 command -v curl >/dev/null 2>&1 || { echo 'update-codex: curl is required' >&2; exit 127; }
 
+real_cli=$(command -v codex || true)
+if [[ -n "$real_cli" ]]; then
+  command -v python3 >/dev/null 2>&1 || { echo 'update-codex: python3 is required for version checks' >&2; exit 127; }
+  current=$("$real_cli" --version)
+  latest_url=https://releases.openai.com/codex/channels/latest
+  case "${CODEX_INSTALLER_USE_RELEASES_OPENAI_COM:-true}" in
+    1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss]) ;;
+    *) latest_url=https://api.github.com/repos/openai/codex/releases/latest ;;
+  esac
+  # Honor a requested vendor release without downgrading an existing CLI.
+  release=${CODEX_RELEASE:-latest}
+  case "$release" in rust-v*) release=${release#rust-v} ;; v*) release=${release#v} ;; esac
+  if [[ $release != latest ]]; then
+    case "$latest_url" in
+      https://releases.openai.com/*) latest_url="https://releases.openai.com/codex/releases/$release/release.json" ;;
+      *) latest_url="https://api.github.com/repos/openai/codex/releases/tags/rust-v$release" ;;
+    esac
+  fi
+  metadata=$(curl -fsSL "$latest_url")
+  decision=$(printf '%s' "$metadata" | python3 "$wrapper_dir/../scripts/agent-update-check" codex "$current")
+  if [[ $decision == skip ]]; then
+    echo "update-codex: already up to date ($current)"
+    exit 0
+  fi
+fi
+
 # Download fully before execution, so a failed transfer cannot run a partial script.
 tmp=$(mktemp)
 trap 'rm -f -- "$tmp"' EXIT

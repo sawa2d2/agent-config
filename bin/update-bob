@@ -25,6 +25,19 @@ export PATH
 
 command -v curl >/dev/null 2>&1 || { echo 'update-bob: curl is required' >&2; exit 127; }
 
+real_cli=$(command -v bob || true)
+if [[ -n "$real_cli" ]]; then
+  command -v python3 >/dev/null 2>&1 || { echo 'update-bob: python3 is required for version checks' >&2; exit 127; }
+  current=$("$real_cli" --version)
+  latest_url=https://registry.npmjs.org/@ibm/bob/latest
+  metadata=$(curl -fsSL "$latest_url")
+  decision=$(printf '%s' "$metadata" | python3 "$wrapper_dir/../scripts/agent-update-check" bob "$current")
+  if [[ $decision == skip ]]; then
+    echo "update-bob: already up to date ($current)"
+    exit 0
+  fi
+fi
+
 # Download fully before execution, so a failed transfer cannot run a partial script.
 tmp=$(mktemp)
 trap 'rm -f -- "$tmp"' EXIT

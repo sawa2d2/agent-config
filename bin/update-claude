@@ -25,5 +25,16 @@ export PATH
 
 real_cli=$(command -v claude || true)
 [[ -n "$real_cli" ]] || { echo 'update-claude: original Claude Code executable not found' >&2; exit 127; }
+command -v curl >/dev/null 2>&1 || { echo 'update-claude: curl is required' >&2; exit 127; }
+command -v python3 >/dev/null 2>&1 || { echo 'update-claude: python3 is required for version checks' >&2; exit 127; }
+current=$("$real_cli" --version)
+latest_url=https://downloads.claude.ai/claude-code-releases/latest
+metadata=$(curl -fsSL "$latest_url")
+decision=$(printf '%s' "$metadata" | python3 "$wrapper_dir/../scripts/agent-update-check" claude "$current")
+if [[ $decision == skip ]]; then
+  echo "update-claude: already up to date ($current)"
+  exit 0
+fi
+
 # Explicitly select latest rather than the configured stable update channel.
 exec "$real_cli" install latest
