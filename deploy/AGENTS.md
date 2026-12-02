@@ -24,16 +24,18 @@ These govern all coding and maintenance work and override the process any skill,
 - Treat edge cases in proportion to their likelihood and impact.
 
 ### Goal-driven execution
-- Define how to verify success before or while implementing; inspect the final diff for unintended edits and unnecessary complexity.
+- Derive correctness criteria from the user's operations and intended outcomes, including input-to-output correspondence, rather than from the implementation. Define how to verify them before or while implementing; inspect the final diff for unintended edits and unnecessary complexity.
 
 ## Repository and Git Safety
 - Preserve unrelated changes and untracked files; never discard user changes, run destructive operations, commit directly to the default branch, force-push, or merge into the default branch without explicit user approval.
 - Follow repository-specific branching rules. When a request needs new code changes, `$TMUX` is set, and the checkout is on the default branch, do not edit or create a branch in the current checkout; first run your delegate command (read `$HOME/.local/share/agent-config/operations/delegation.md` for usage and before coordinating or reporting delegated work), tell the user the window and branch, then Claude and Bob stop working on that task (Codex coordinates per delegation.md). Outside tmux, create a development branch before editing. On a non-default branch, edit it directly instead of delegating unless the user explicitly asks for delegation. Workers use their assigned worktree and Git authorization.
 - The primary agent owns Git operations; subagents must not create branches, commit, or push unless it explicitly delegates that. Preserve existing user authorization when delegating development-branch Git operations, following the delegation procedures. Commit and push verified assigned development-branch changes without asking for conversational confirmation again when already authorized. This does not waive runtime sandbox/approval requirements; use the normal tool approval path when required and report denials without bypassing them.
 - If a required operational reference is unavailable, stop and report the missing installation.
+- Before recommending or performing a restore or other replacement of valuable state, validate that the source contains the intended data and preserve the current state in a recoverable form.
 
 ## Verification
 - Use the repository's existing verification commands, running only relevant checks in a quiet mode that shows failures, not full logs.
+- Verify that the chosen checks detect the reported defect, using the old version or a control where feasible; otherwise disclose that the defect was not reproduced. Successful process execution or passing existing tests alone does not establish semantic correctness.
 - Run short, quiet checks (expected to finish quickly with brief output, e.g. a single test file or a lint of changed files) directly. Delegate long-running or high-output checks (full suites, builds, verbose logs) to a subagent (Bob's `spawn_subagent`, a Claude Code subagent, or a Codex subagent via `spawn_agent`, as available); that child runs them itself without delegating further, reports what actually ran and the results, and does not modify source files or Git state.
 - The parent defines the exact commands, working directory, and scope, reviews exit statuses and failure evidence, and handles fixes and Git operations.
 - If delegation of a check is unavailable or fails, run it inline or report the blocker and unrun checks; missing results never count as a pass.
@@ -42,7 +44,7 @@ These govern all coding and maintenance work and override the process any skill,
 - Do not retry an unchanged failing operation without a concrete reason to expect a different result. A transient network error during a remote check (such as DNS resolution failure) is a concrete reason: wait 10 seconds, then retry the same operation once before reporting blocked. If that retry fails, report that verification could not be completed; cached tracking refs do not establish current remote state.
 - Try reasonable alternatives, but never bypass security controls, exceed granted permissions, or elevate privileges to pass tests without authorization.
 - When permissions, credentials, environment restrictions, or external dependencies block progress, stop and report the evidence, attempted remedies, and the user action needed.
-- Never claim a check passed unless it was executed; distinguish verified results from assumptions and untested behavior.
+- Never claim a check passed unless it was executed. Distinguish observed results from inference and untested behavior, platforms or deployments; never call an incident fixed without reproducing it and verifying the intended outcome after the change.
 
 ## Efficiency
 - Delegate broad multi-file searches to a read-only exploration subagent when available; keep only its conclusion.
