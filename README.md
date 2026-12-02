@@ -161,6 +161,11 @@ Claude's command is `agent-delegate`, not `claude-delegate`. Neither
 `agent-delegate` nor `bob-delegate` supports `--repo`; run those commands from the
 target checkout for branch mode.
 
+`bob-delegate --no-limit feat/task 'Task prompt'` opts out of Bob's turn limit
+by launching `bob chat --no-limit --auto-approve`. The flag also works with
+`--cwd` and can appear among the other leading options. Without it, the existing
+turn limit applies; cost limits remain unchanged.
+
 All three launchers also support directory mode (no Git repository or `gwt-path`
 required):
 
@@ -515,3 +520,5 @@ tests/run
 ```
 
 Runs every `tests/*.sh` (or the files given) and prints only failures.
+See [AGENTS.md](AGENTS.md) for repository Bash 3.2 compatibility requirements
+and focused checks using the existing interpreter selectors.

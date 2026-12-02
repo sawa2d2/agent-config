@@ -9,13 +9,15 @@ set -euo pipefail
 #
 # Bob's interactive chat takes no initial prompt argument, so the handoff
 # message is typed into the pane once its input box (❯) appears.
-usage() { echo 'Usage: bob-delegate [--pane] <new-branch> [prompt] | bob-delegate --cwd <directory> [--pane] <prompt>' >&2; exit 2; }
+usage() { echo 'Usage: bob-delegate [--no-limit] [--pane] <new-branch> [prompt] | bob-delegate [--no-limit] --cwd <directory> [--pane] <prompt>' >&2; exit 2; }
 directory=
 use_pane=
+no_limit=
 while (($#)); do
   case $1 in
     --cwd) [[ -n ${2:-} ]] || usage; directory=$2; shift 2 ;;
     --pane) use_pane=1; shift ;;
+    --no-limit) no_limit=1; shift ;;
     --) shift; break ;;
     *) break ;;
   esac
@@ -81,6 +83,7 @@ else
 fi
 helper_options=()
 [[ -z $directory ]] || helper_options+=(--directory)
+[[ -z $no_limit ]] || helper_options+=(--no-limit)
 session=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_id}')
 if [[ -n $use_pane ]]; then
   pane=$(tmux split-window -d -b -t "${TMUX_PANE:?}" -c "$dir" -P -F '#{pane_id}')

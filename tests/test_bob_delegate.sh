@@ -122,6 +122,7 @@ for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
   delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
   grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
+  grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--auto-approve'" "$tmp/tmux.log" || fail 'directory default launch'
   [[ $(cat "$tmp/pasted") == *$'--literal\nsecond line' ]] || fail 'directory prompt changed'
   [[ $(cat "$tmp/pasted") == 'Directory delegation:'* ]] || fail 'missing directory instructions'
   [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
@@ -134,8 +135,16 @@ if delegate --cwd "$tmp/plain directory" 2>/dev/null; then fail 'accepted missin
 delegate --cwd "$tmp/plain directory" 'task' > /dev/null
 grep -Fq 'new-window -d' "$tmp/tmux.log" || fail 'directory default window'
 
+: > "$tmp/tmux.log"
+delegate --no-limit --pane --cwd "$tmp/plain directory" 'unlimited directory' > /dev/null
+grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'directory no-limit launch'
+[[ $(cat "$tmp/pasted") == *'unlimited directory' ]] || fail 'no-limit directory prompt changed'
+
 mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
-delegate --pane feat/pane 'branch pane' > /dev/null
+: > "$tmp/tmux.log"
+delegate --pane --no-limit feat/pane 'branch pane' > /dev/null
 grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
+grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'branch no-limit launch'
+[[ $(cat "$tmp/pasted") == 'branch pane' ]] || fail 'no-limit branch prompt changed'
 
 echo 'PASS: bob-delegate'

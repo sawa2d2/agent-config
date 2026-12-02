@@ -13,6 +13,33 @@ spec.loader.exec_module(startup)
 
 
 class StartupTests(unittest.TestCase):
+    def test_launch_arguments_with_optional_bob_turn_limit(self):
+        for agent in ('bob', 'claude'):
+            for no_limit in (False, True):
+                for directory in (False, True):
+                    with self.subTest(agent=agent, no_limit=no_limit, directory=directory):
+                        options = (['--no-limit'] if no_limit else []) + (['--directory'] if directory else [])
+                        argv = ['delegate_startup.py', *options, '--', '%9', agent, 'task']
+                        if agent == 'claude':
+                            argv.append('sonnet')
+                        prompt = startup.directory_prompt('task') if directory else 'task'
+                        expected = [startup.launcher(agent)]
+                        if agent == 'bob':
+                            expected += ['chat'] + (['--no-limit'] if no_limit else []) + ['--auto-approve']
+                        else:
+                            expected += ['--model', 'sonnet', prompt]
+                        with patch('sys.argv', argv), patch('builtins.print'), \
+                             patch.object(startup, 'submit') as submit, \
+                             patch.object(startup, 'verify_process') as verify, \
+                             patch.object(startup, 'bob_prompt') as paste:
+                            self.assertEqual(startup.main(), 0)
+                        submit.assert_called_once_with('%9', expected)
+                        verify.assert_called_once_with('%9', agent)
+                        if agent == 'bob':
+                            paste.assert_called_once_with('%9', prompt)
+                        else:
+                            paste.assert_not_called()
+
     def test_intended_launchers_with_alias_only_and_path_setup(self):
         import json
         import os

@@ -176,6 +176,7 @@ def bob_prompt(pane, prompt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", action="store_true", help="use directory worker instructions")
+    parser.add_argument("--no-limit", action="store_true", help="disable Bob's turn limit")
     parser.add_argument("--check", action="store_true",
                         help="only validate the launch command length; the pane is unused")
     parser.add_argument("pane")
@@ -192,7 +193,10 @@ def main():
             command += ["--model", args.model]
         command.append(args.prompt)
     else:
-        command += ["chat", "--auto-approve"]
+        command.append("chat")
+        if args.no_limit:
+            command.append("--no-limit")
+        command.append("--auto-approve")
     if args.check:
         try:
             check_length(command)
