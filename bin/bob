@@ -67,9 +67,26 @@ chat() {
   done
 }
 
+# Only recognize the wrapper flag before native arguments, so prompt text and
+# option values (including a literal --no-limit) are passed through unchanged.
+turn_limit=()
+if [[ ${1:-} == --no-limit && ($# == 1 || ${2:-} == chat || ${2:-} == run) ]]; then
+  turn_limit=(--max-turns 0)
+  shift
+fi
+if [[ (${1:-} == chat || ${1:-} == run) && ${2:-} == --no-limit ]]; then
+  turn_limit=(--max-turns 0)
+  command=$1
+  shift 2
+  set -- "$command" "$@"
+fi
+
 if (( $# == 0 )); then
-  chat --resume latest
+  chat --resume latest "${turn_limit[@]}"
   exit
+fi
+if (( ${#turn_limit[@]} )); then
+  exec "$real_bob" "$1" "${turn_limit[@]}" "${@:2}"
 fi
 interactive=true
 for arg in "$@"; do

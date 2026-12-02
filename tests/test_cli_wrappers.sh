@@ -78,6 +78,18 @@ expect $'--approve-for-me\ntwo words' codex 'two words'
 
 # Arguments are preserved; Codex adds its automatic-review default.
 expect $'chat\n--auto-approve' bob chat --auto-approve
+# The wrapper flag disables only the turn limit; bare launch behavior is kept.
+expect $'chat\n--auto-approve\n--resume\nlatest\n--max-turns\n0' bob --no-limit
+expect $'chat\n--max-turns\n0\n--resume\ntwo words\n--auto-approve' bob --no-limit chat --resume 'two words' --auto-approve
+expect $'chat\n--max-turns\n0\n--resume\nlatest' bob chat --no-limit --resume latest
+expect $'run\n--max-turns\n0\ntwo words' bob --no-limit run 'two words'
+expect $'run\n--max-turns\n0\n--auto-approve\ntwo words' bob run --no-limit --auto-approve 'two words'
+# Native arguments, option values and prompts remain literal.
+expect $'run\n--auto-approve\ntwo words' bob run --auto-approve 'two words'
+expect $'run\n--\n--no-limit' bob run -- --no-limit
+expect $'run\n--prompt\n--no-limit' bob run --prompt --no-limit
+expect $'chat\n--resume\n--no-limit' bob chat --resume --no-limit
+expect $'run\n--max-turns\n0\n--\n--no-limit' bob run --no-limit -- --no-limit
 expect $'--resume\ntwo words\n-p' claude --resume 'two words' -p
 expect $'--approve-for-me\nexec\ntwo words' codex exec 'two words'
 
