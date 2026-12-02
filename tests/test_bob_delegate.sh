@@ -5,6 +5,8 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Select the delegate interpreter independently of the test harness.
+delegate() { "${BOB_DELEGATE_BASH:-bash}" "$root/bin/bob-delegate" "$@"; }
 
 # Fake gwt-path creates the worktree directory; fake tmux records its calls and
 # acknowledges shell readiness and returns a ready Bob input box.
@@ -55,13 +57,13 @@ cd "$tmp/repo"
 git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 
 # Without a note or a prompt nothing is created.
-if "$root/bin/bob-delegate" feat/x 2>/dev/null; then fail 'ran without a note or prompt'; fi
+if delegate feat/x 2>/dev/null; then fail 'ran without a note or prompt'; fi
 [[ ! -e $tmp/worktrees && ! -e $tmp/tmux.log ]] || fail 'created a worktree or window without a note'
 
 # The note moves into the new worktree, bob chat is started, and the handoff
 # prompt is typed into the pane.
 echo note > .agent-handoff.md
-"$root/bin/bob-delegate" feat/x > /dev/null
+delegate feat/x > /dev/null
 [[ ! -e .agent-handoff.md && $(cat "$tmp/worktrees/feat/x/.agent-handoff.md") == note ]] || fail 'note was not moved'
 grep -qx "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
 grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--auto-approve'" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
@@ -88,27 +90,27 @@ jq -e '.event == "SessionEnd" and .reason == "exit" and .last_assistant_message 
 # A repository that tracks .bob/settings.json keeps it untouched.
 mkdir .bob && echo '{}' > .bob/settings.json
 git add -f .bob/settings.json && git -c user.name=t -c user.email=t@t commit -q -m bob
-"$root/bin/bob-delegate" feat/tracked "x" > /dev/null 2>&1
+delegate feat/tracked "x" > /dev/null 2>&1
 [[ $(cat "$tmp/worktrees/feat/tracked/.bob/settings.json") == '{}' ]] || fail 'tracked settings changed'
 
 # A missing trust file is created.
 rm "$HOME/.bob/trustedFolders.json"
-"$root/bin/bob-delegate" feat/w "x" > /dev/null
+delegate feat/w "x" > /dev/null
 jq -e --arg dir "$tmp/worktrees/feat/w" \
   '.version == 1 and .folders[$dir] == "TRUST_FOLDER"' \
   "$HOME/.bob/trustedFolders.json" > /dev/null || fail "created trust file: $(cat "$HOME/.bob/trustedFolders.json")"
 
 # An explicit prompt works without a note.
 : > "$tmp/tmux.log"
-"$root/bin/bob-delegate" feat/y "fix the build" > /dev/null
+delegate feat/y "fix the build" > /dev/null
 [[ $(cat "$tmp/pasted") == "fix the build" ]] || fail "explicit prompt: $(cat "$tmp/tmux.log")"
 
 # A leading dash and multiline content remain literal through helper/paste.
-"$root/bin/bob-delegate" feat/literal $'--literal\nsecond line' > /dev/null
+delegate feat/literal $'--literal\nsecond line' > /dev/null
 [[ $(cat "$tmp/pasted") == $'--literal\nsecond line' ]] || fail 'multiline prompt changed'
 
 # Outside tmux it refuses.
-if TMUX= "$root/bin/bob-delegate" feat/z "x" 2>/dev/null; then fail 'ran outside tmux'; fi
+if TMUX= delegate feat/z "x" 2>/dev/null; then fail 'ran outside tmux'; fi
 
 # Directory launch works without Git/worktree creation and keeps local settings.
 mkdir -p "$tmp/plain directory/.bob" "$tmp/repo/ignored task"
@@ -118,7 +120,7 @@ echo keep > "$tmp/plain directory/.agent-handoff.md"
 mv "$tmp/fake/gwt-path" "$tmp/fake/gwt-path.disabled"
 for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
-  "$root/bin/bob-delegate" --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
+  delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
   grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
   [[ $(cat "$tmp/pasted") == *$'--literal\nsecond line' ]] || fail 'directory prompt changed'
   [[ $(cat "$tmp/pasted") == 'Directory delegation:'* ]] || fail 'missing directory instructions'
@@ -126,14 +128,14 @@ for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
 done
 [[ $(cat "$tmp/plain directory/.bob/settings.json") == preserve ]] || fail 'directory settings overwritten'
 [[ $(cat "$tmp/plain directory/.agent-handoff.md") == keep ]] || fail 'directory handoff moved'
-if "$root/bin/bob-delegate" --cwd "$tmp/missing" x 2>/dev/null; then fail 'accepted missing directory'; fi
-if "$root/bin/bob-delegate" --cwd "$tmp/plain directory" 2>/dev/null; then fail 'accepted missing directory prompt'; fi
+if delegate --cwd "$tmp/missing" x 2>/dev/null; then fail 'accepted missing directory'; fi
+if delegate --cwd "$tmp/plain directory" 2>/dev/null; then fail 'accepted missing directory prompt'; fi
 : > "$tmp/tmux.log"
-"$root/bin/bob-delegate" --cwd "$tmp/plain directory" 'task' > /dev/null
+delegate --cwd "$tmp/plain directory" 'task' > /dev/null
 grep -Fq 'new-window -d' "$tmp/tmux.log" || fail 'directory default window'
 
 mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
-"$root/bin/bob-delegate" --pane feat/pane 'branch pane' > /dev/null
+delegate --pane feat/pane 'branch pane' > /dev/null
 grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
 
 echo 'PASS: bob-delegate'

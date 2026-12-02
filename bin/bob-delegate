@@ -89,4 +89,4 @@ else
 fi
 echo "bob-delegate: target $branch (pane $pane) at $dir; checking startup"
 [[ -z $status ]] || echo "bob-delegate: completion report (each turn end and session end): $status"
-exec python3 "$here/../lib/delegate_startup.py" "${helper_options[@]}" -- "$pane" bob "$prompt"
+exec python3 "$here/../lib/delegate_startup.py" ${helper_options[@]+"${helper_options[@]}"} -- "$pane" bob "$prompt"
