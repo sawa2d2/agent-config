@@ -85,6 +85,7 @@ Launchers (`bin/`):
   `bob --no-limit` keeps the usual auto-approved latest-session resume and disables only the turn limit via native `--max-turns 0`; cost limits remain unchanged. For explicit commands, place the wrapper flag immediately before or after `chat`/`run`, e.g. `bob chat --no-limit --auto-approve` or `bob --no-limit run 'task'`. Other arguments are forwarded unchanged.
 - `claudel`, `bobl`, `codexl`, `codexla`: session pickers (current directory; `codexla` for all directories).
 - `agent-delegate`, `bob-delegate`, `codex-delegate`: start the same agent in a new branch/worktree or an existing directory, in a tmux window or pane.
+- `agent-send`: paste a literal message and Enter into the lowest-index pane of a specified existing tmux window, regardless of AI type (see below).
 - `bobtask`: list, resume, delete, move, dump or hand off Bob tasks (`bobrm` = `bobtask rm -c`).
 - `clauderm`: delete Claude Code sessions of the current repository.
 - `codexrm`: delete Codex sessions of the current repository (with their subagent threads).
@@ -288,8 +289,28 @@ an error, and leaves any created worktree/window and moved handoff in place for
 inspection. A crash can leave `starting`; report/storage permission failure may
 prevent the final launch update. Inspect the recorded paths and tmux before any
 manual recovery; do not blindly relaunch the same branch. Worker reports must be
-made before deleting the worker checkout. No daemon, polling, follow-up injection,
+made before deleting the worker checkout. No daemon, polling, autonomous follow-up injection,
 automatic resume, cross-agent management, or automatic merge is provided.
+
+## Send to an existing tmux window
+
+```bash
+agent-send --window work:3 -- 'Review the latest changes'
+agent-send --window @12 -- $'First line\nSecond line'
+```
+
+Use an exact session name plus numeric window index (`SESSION:INDEX`), or a
+window ID (`@ID`), on the current tmux server. Window names and bare indexes are
+not accepted. `tmux list-windows -a -F '#{session_name}:#{window_index} #{window_id} #{window_name}'`
+lists valid targets. The lowest pane index wins, even if it is not zero or the
+active pane. Text is pasted literally using a temporary named buffer (preserving
+existing buffers), with bracketed paste when supported, then Enter is sent.
+Quote the message as one argument; `--` allows a leading dash. No agent detection,
+startup, readiness check, or completion verification is performed: the receiver
+must already be ready for input. An ordinary shell will receive the same input.
+Agents may use this command only when the user explicitly requests that send;
+default restrictions on autonomous follow-up injection remain in force.
+`./install` installs the command alongside the delegate launchers.
 
 ## tmux agent overview
 
