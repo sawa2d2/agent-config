@@ -52,6 +52,15 @@ bash scripts/install-bob-ralph                    # experimental Bob Ralph runne
 bash scripts/install-nvim-acp && bash nix/apply   # Neovim CodeCompanion chat (<leader>a)
 ```
 
+`scripts/install-nix-tools` (also run by `./install`) manages `claude-code`,
+`claude-agent-acp`, `codex`, and `codex-acp` through Nix. CodeCompanion 19.27.0
+launches `claude-agent-acp` for Claude and `codex-acp` for Codex; the Codex CLI
+alone does not provide that executable. Re-run `bash scripts/install-nix-tools`
+to add missing packages to an existing Nix profile. `nix/apply` manages the
+Neovim plugins separately. Bob uses `bob acp` from Bob Shell, owned by
+`scripts/install-bob-shell` and IBM's official installer (npm/pnpm/yarn),
+without a separate Nix ACP package.
+
 ## Update agent CLIs
 
 Run `bin/update-bob`, `bin/update-claude`, or `bin/update-codex` without arguments

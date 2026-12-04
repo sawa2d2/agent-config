@@ -18,12 +18,12 @@ esac
 NIX
 chmod +x "$tmp/bin/nix"
 export TEST_PROFILE="$tmp/profile" TEST_LOG="$tmp/log"
-run() { PATH="$tmp/bin:$1:/usr/bin:/bin" bash "$root/scripts/install-nix-tools"; }
+run() { PATH="$tmp/bin:$1:/usr/bin:/bin" "${NIX_TOOLS_TEST_BASH:-bash}" "$root/scripts/install-nix-tools"; }
 
-# New machine: adds the CLIs and pyright.
+# New machine: adds the CLIs, ACP adapters and pyright.
 : > "$TEST_PROFILE"
 run "$tmp/other" > /dev/null
-[[ $(paste -sd, "$TEST_LOG") == 'nixpkgs#claude-code,nixpkgs#claude-agent-acp,nixpkgs#codex,nixpkgs#pyright' ]] || fail "first run: $(cat "$TEST_LOG")"
+[[ $(paste -sd, "$TEST_LOG") == 'nixpkgs#claude-code,nixpkgs#claude-agent-acp,nixpkgs#codex,nixpkgs#codex-acp,nixpkgs#pyright' ]] || fail "first run: $(cat "$TEST_LOG")"
 
 # Re-running with pyright-langserver on PATH adds nothing, despite the escape codes.
 : > "$TEST_LOG"
@@ -32,8 +32,14 @@ out=$(run "$tmp/other")
 [[ ! -s "$TEST_LOG" ]] || fail "second run added: $(cat "$TEST_LOG")"
 [[ $out == *"Already installed: pyright-langserver ($tmp/other/pyright-langserver)"* ]] || fail "second run output: $out"
 
-# pyright from elsewhere (e.g. home-manager) is reused instead of a conflicting profile entry.
+# Upgrade an existing profile: codex alone does not provide codex-acp.
 printf '%s\n' claude-code claude-agent-acp codex > "$TEST_PROFILE"
+run "$tmp/other" > /dev/null
+[[ $(cat "$TEST_LOG") == 'nixpkgs#codex-acp' ]] || fail "missing ACP adapter: $(cat "$TEST_LOG")"
+
+# pyright from elsewhere (e.g. home-manager) is reused instead of a conflicting profile entry.
+: > "$TEST_LOG"
+printf '%s\n' claude-code claude-agent-acp codex codex-acp > "$TEST_PROFILE"
 run "$tmp/other" > /dev/null
 [[ ! -s "$TEST_LOG" ]] || fail "existing pyright duplicated: $(cat "$TEST_LOG")"
 
