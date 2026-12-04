@@ -36,6 +36,15 @@ local function check(choice, bob_available, expected)
   assert(vim.deep_equal(bob.commands.default, { "bob", "acp" }))
 end
 package.loaded["codecompanion.adapters.acp.helpers"] = {}
+package.loaded["codecompanion.adapters"] = {
+  extend = function(name, opts) return { name = name, opts = opts } end,
+}
+-- Codex must keep the ChatGPT login instead of logging in with a placeholder key.
+vim.env.OPENAI_API_KEY = nil
+dofile(source)
+local codex = captured.adapters.acp.codex()
+assert(codex.name == "codex" and codex.opts.defaults.auth_method == "chat-gpt")
+assert(codex.opts.env.OPENAI_API_KEY() == nil)
 check("codex", false, "codex")
 check("codex", true, "codex")
 check("claude_code", true, "claude_code")

@@ -1,15 +1,21 @@
 # Plan cockpit
 
-`plan edit` opens `~/cockpit-workspace/plan.md` on the left and a fresh
-orchestration agent on the right, in the current tmux window. Select a sentence
-in Neovim with `V` (or characters with `v`), press `<Space>ad`, review, then
-press `y` to paste it into the paired agent and send Enter. `n`, Escape, Enter,
-and `q` cancel. Ensure the right agent is ready for input before confirming.
+`plan edit` opens `~/cockpit-workspace/plan.md` on the left and the existing
+CodeCompanion.nvim ACP client in a Neovim side chat on the right. It connects
+and automatically resumes the most recently updated ACP session for that exact
+canonical workspace and configured adapter. It sends **no prompt on opening**.
+If there is no previous workspace session, it creates an empty session.
+Listing/loading failures stop explicitly; they never fall back to a fresh session.
+The adapter must support ACP `session/list` and `session/load`. Equal update
+timestamps are resolved by session ID. Other workspaces are excluded.
 
-The agent discusses the request, chooses a branch name, and delegates when
-asked. Sending an idea is not blanket authorization to implement it. The
-conversation stays open: decide yourself when to continue, `/clear`, or quit.
-Each `plan edit` creates a new right pane; it does not reuse an older one.
+Select a sentence with `V` (or characters with `v`), press `<Space>ad`, review,
+then press `y` to submit once to that chat. `n`, Escape, Enter, and `q` cancel.
+The chat remains available for follow-up conversation; repeated selections use
+the same ACP session. Sending an idea is not blanket implementation permission.
+The orchestration/delegation instructions accompany a confirmed selection only.
+No tmux pane is created to open the editor/chat. tmux is still needed for actual
+downstream delegation or explicit `session` validation.
 
 ## Start with a small note
 
@@ -30,7 +36,7 @@ plan edit
 Run the symlink command only when `plan.md` does not already exist. Existing
 notes are preserved; a broken symlink fails explicitly. Without a note,
 `agent-task edit` creates a minimal `plan.md`. The private.d `plan` command is
-only the entry point; pane creation and transport belong to agent-config.
+only the entry point; editor/chat startup and selection delivery belong to agent-config.
 
 ## Optional target fields
 
@@ -55,7 +61,7 @@ validated, and delegate branch conflicts fail without automatic renaming.
 
 `session` takes an exact tmux ID such as `$7` (find it with
 `tmux list-sessions -F '#{session_id} #{session_name}'`). It directs the eventual
-worker window, never changes the paired right pane. Missing sessions fail
+worker window, never changes the ACP conversation. Missing sessions fail
 without fallback. IDs last only for that session's lifetime.
 
 ## Selection and section scope
@@ -84,14 +90,25 @@ list/blockquote nesting, HTML and indented-code semantics are not interpreted.
 
 ## Settings, installation and development testing
 
+The existing `deploy/nvim/plugin/agent-acp.lua` configures CodeCompanion:
+
 ```bash
-export AGENT_CONFIG_DELEGATE_AGENT=codex # default; also claude or bob
-export AGENT_CONFIG_DELEGATE_MODEL=gpt-6.1-sol # optional for Codex/Claude
+export AGENT_CONFIG_ACP_AGENT=codex # or claude_code / bob
 ```
 
-No availability-based switching. Codex defaults to `gpt-6.1-sol`; Claude keeps
-its CLI default; Bob rejects a model override. Python 3.9+, Git, tmux, Neovim
-with `vim.system`/`getregion`/`getregionpos`, and the installed agent are required.
+Its existing default adapter selection is unchanged. Cockpit no longer uses
+`AGENT_CONFIG_DELEGATE_AGENT` or `AGENT_CONFIG_DELEGATE_MODEL`; model selection
+belongs to the ACP chat. Python 3.9+, Git, Neovim with `vim.system`/`getregion`/
+`getregionpos`, CodeCompanion and its dependencies, and the configured ACP agent
+are required. Codex uses `codex-acp`, not the interactive Codex CLI.
+
+The integration was verified against installed CodeCompanion **19.27.0**. It
+uses `chat`, chat message/submit APIs, and a per-connection establishment hook
+because that version's stock `load_session` silently creates a new session on
+load failure. The hook keeps workspace resume strict, pins the process/session
+cwd, and restores history using CodeCompanion's ACP renderer. No global plugin
+methods or personal settings are replaced. Version upgrades require rerunning
+the real-plugin test below.
 
 After the relevant branches are merged, install from the persistent checkout:
 
@@ -103,10 +120,9 @@ Never install a development worktree into real HOME. The installer manages
 `~/.local/bin/agent-task` and `~/.local/share/agent-config/nvim` → `deploy/nvim`.
 The dotfiles Visual callback loads that runtime only on invocation and calls
 `require('agent_config_delegate').visual()` while Visual mode is active.
-A missing module is reported; there is no ACP or agent fallback.
+A missing module, CodeCompanion, or ACP adapter is reported; there is no terminal-agent fallback.
 
-Before merge, run `./bin/agent-task edit` from this development checkout in
-tmux. It supplies its own CLI and `AGENT_CONFIG_DELEGATE_RUNTIME` to that editor
+Before merge, run `./bin/agent-task edit` from this development checkout. It supplies its own CLI and `AGENT_CONFIG_DELEGATE_RUNTIME` to that editor
 process. The corresponding dotfiles runtime-override change is required for
 `<Space>ad`. For a manual mapping in that editor, use:
 
@@ -119,39 +135,53 @@ edit` additionally requires the private.d entry-point change.
 
 ## Delivery and verification limits
 
-The preview shows the entire selected text, agent, paired pane, canonical path,
-Git routing/authorization, branch, session and source lines. `y` sends routing
-metadata plus exactly that selected text, never surrounding prose. Transport
-uses stdin JSON and a named tmux paste buffer, not shell evaluation. A stable
-agent process is checked at startup and again before send; the same original
-process and pane pairing must still exist. Closed/moved/replaced panes fail.
-
-CLI readiness during an ongoing conversation cannot be determined reliably.
-The user confirms readiness. Delivery checks do not prove acceptance or task
-completion. Failures can leave delivery uncertain: inspect the right agent
-before retrying. No automatic resend, status registry or completion tracking.
-Closing Vim leaves the right agent available for the user to manage.
+The preview shows the entire selected text, adapter, CodeCompanion buffer,
+canonical path, Git routing/authorization, branch, downstream tmux session and
+source lines. `y` revalidates routing and submits routing metadata plus exactly
+the selected text, never surrounding prose. JSON is passed to the CLI on stdin;
+Neovim adds the resulting content directly to chat history and submits it without
+reparsing Markdown as CodeCompanion context tokens. A busy, closed, changed
+adapter or changed ACP session is rejected. Cancellation does not submit.
 
 `agent-task prepare` accepts `{"request": ...}` on stdin: `lines`, `kind`
 (`line`/`character`), `start`/`end` (`[zero-based line, UTF-8 byte column]`,
-half-open character range), optional `source`, and the pairing object supplied
-by `agent-task edit`. Line mode includes both endpoint lines. `agent-task send`
-accepts the immutable request, `reviewed` prepare result and `confirmed: true`.
-Missing/false confirmation cancels before any subprocess. Changed resolution
-is rejected. This local UI protocol is not an authentication boundary.
+half-open character range), and optional `source`. Line mode includes both
+endpoint lines. `agent-task send` accepts the immutable request, `reviewed`
+prepare result and `confirmed: true`. It revalidates and returns `content` to
+the editor; it does not deliver anything itself. Missing/false confirmation
+cancels before any subprocess. Changed resolution is rejected. This local UI
+protocol is not an authentication boundary.
+
+Delivery is not proof of agent acceptance or task completion. Inspect the chat
+after errors before retrying; there is no automatic resend. Closing Neovim
+ends its ACP client process. Reopening resumes the previous workspace session
+from the agent's stored sessions, without sending a startup message.
 
 When authorized, orchestration uses `codex-delegate --repo ROOT
 --worktree-subdir RELATIVE BRANCH PROMPT`, or Claude/Bob's delegate from ROOT
 with `--worktree-subdir`. Directory work uses `--cwd PATH`; explicit sessions
 use `--session ID`. Existing delegate prompt-argv limits still apply.
 
-Focused tests use isolated HOME, fake agents/tmux, real Git and headless Neovim:
+Focused tests use isolated HOME/XDG directories, real Git and headless Neovim,
+and the installed CodeCompanion with a fake ACP server (no paid agent calls):
 
 ```bash
-bash tests/run tests/test_agent_task.sh tests/test_install_worktree_links.sh
+python3 tests/test_agent_task.py -q
 ```
 
-For a manual check, open the sample via `agent-task edit`, cancel one selection,
-then send a read-only question with `y`. Verify the right pane receives it once,
-no unrelated prose is sent, and the conversation remains available. Real agent
-input readiness and acceptance require this manual check.
+The real-plugin test defaults to `~/.local/share/agent-config/nix/codecompanion-nvim`
+and sibling `plenary-nvim`; set `CODECOMPANION_RUNTIME` to override the plugin path.
+If unavailable, that integration test reports a skip. It covers startup without
+prompts, workspace resume, empty history, strict list/load failure, persistent
+selection delivery, cancellation and changed/busy session rejection. Live agent
+authentication, capability support and acceptance remain unverified.
+
+For an authorized live manual check, open the sample, confirm no startup prompt
+and the previous workspace history, cancel a selection, then submit a read-only
+question with `y`. Close and reopen to verify the same workspace conversation.
+
+Dotfiles owns only the `plan edit` entry point and Visual callback. Its optional
+runtime fallback should continue to honor `AGENT_CONFIG_DELEGATE_RUNTIME`, load
+`agent_config_delegate` on demand, and call `visual()` with Visual mode active.
+Dotfiles documentation/tests should describe the CodeCompanion side chat and
+workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settings.

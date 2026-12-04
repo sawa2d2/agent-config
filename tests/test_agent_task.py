@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/agent-task'
-TOKEN = 'a' * 32
+PLUGIN = Path(os.environ.get('CODECOMPANION_RUNTIME', str(Path.home() / '.local/share/agent-config/nix/codecompanion-nvim')))
 
 
 class Tasks(unittest.TestCase):
@@ -28,23 +28,12 @@ class Tasks(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.base), PATH=str(self.base) + os.pathsep + os.environ['PATH'],
                         TMUX='fake', TMUX_PANE='%1', TASK_ROOT=str(ROOT), TASK_BASE=str(self.base),
                         TASK_LOG=str(self.base / 'sent'), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace))
-        self.pair = dict(pane='%2', origin='%1', token=TOKEN, agent='codex', pid=101)
-        self.env['AGENT_CONFIG_COCKPIT_PAIR'] = json.dumps(self.pair)
-        self.script('ps', 'print("101 100 codex codex" if not os.environ.get("EXITED") else "100 1 bash bash")')
         self.script('tmux', """
 a = sys.argv[1:]
 with open(os.environ['TASK_BASE'] + '/tmux.log', 'a') as stream:
     stream.write(json.dumps(a) + '\\n')
-if a[0] == 'display-message':
-    values = {'#{pane_dead}': '0', '#{pane_pid}': '100', '#{window_id}': '@4',
-              '#{session_id}': '$42',
-              '#{pane_id} #{window_id} #{@agent_cockpit}': '%2 @4 ' + 'a' * 32}
-    print('missing' if os.environ.get('MISSING_PANE') else values[a[-1]])
-elif a[0] == 'split-window': print('%2')
-elif a[0] == 'load-buffer':
-    text = sys.stdin.read()
-    with open(os.environ['TASK_LOG'], 'w') as stream: json.dump(text, stream)
-elif a[0] == 'paste-buffer' and os.environ.get('FAIL_PASTE'): sys.exit(9)
+assert a[0] == 'display-message' and a[-1] == '#{session_id}', a
+print('$42')
 """)
 
     def script(self, name, body):
@@ -55,7 +44,7 @@ elif a[0] == 'paste-buffer' and os.environ.get('FAIL_PASTE'): sys.exit(9)
     def request(self, config=None, prompt='日本語 $(touch NEVER) `literal` "quoted"'):
         lines = ['# Target', '```agent-target', *(config if config is not None else [f'path: {self.repo}', 'branch: feat/task']), '```', prompt]
         return dict(lines=lines, start=[len(lines)-1, 0], end=[len(lines)-1, len(prompt.encode())],
-                    kind='line', pair=self.pair)
+                    kind='line')
 
     def call(self, request, action='prepare', **extra):
         proc = subprocess.run([str(CLI), action], input=json.dumps(dict(request=request, **extra)),
@@ -112,7 +101,7 @@ elif a[0] == 'paste-buffer' and os.environ.get('FAIL_PASTE'): sys.exit(9)
 
     def test_no_block_defaults_to_cockpit_not_editor_cwd(self):
         r = dict(lines=['# Task', 'Selected task'], start=[1, 0], end=[1, 13], kind='line',
-                 pair=self.pair, working_directory=str(self.repo))
+                 working_directory=str(self.repo))
         self.assertEqual(self.good(r)['path'], str(self.workspace))
         del self.env['AGENT_CONFIG_DELEGATE_WORKSPACE']
         (self.base / 'cockpit-workspace').mkdir()
@@ -137,89 +126,66 @@ elif a[0] == 'paste-buffer' and os.environ.get('FAIL_PASTE'): sys.exit(9)
         self.assertIn('changed', self.call(r, 'send', reviewed=task, confirmed=True)[1]['error'])
         self.assertFalse((self.base / 'sent').exists())
 
-    def test_literal_send_and_transport_failure(self):
+    def test_literal_payload_without_terminal_delivery(self):
         r = self.request()
         task = self.good(r)
         code, result = self.call(r, 'send', reviewed=task, confirmed=True)
         self.assertEqual(code, 0, result)
-        text = json.loads((self.base / 'sent').read_text())
+        text = result['content']
         self.assertTrue(text.endswith(task['prompt']))
         self.assertNotIn('# Target', text)
-        events = [json.loads(s) for s in (self.base/'tmux.log').read_text().splitlines()]
-        self.assertIn(['send-keys', '-t', '%2', 'Enter'], events)
+        self.assertFalse((self.base / 'tmux.log').exists())
         self.assertFalse((self.repo / 'NEVER').exists())
-        self.env['FAIL_PASTE'] = '1'
-        (self.base/'tmux.log').unlink()
-        code, result = self.call(r, 'send', reviewed=task, confirmed=True)
-        self.assertNotEqual(code, 0)
-        self.assertIn('uncertain', result['error'])
-        events = [json.loads(s) for s in (self.base/'tmux.log').read_text().splitlines()]
-        self.assertFalse(any(e[0] == 'send-keys' for e in events))
-        self.assertEqual(sum(e[0] == 'paste-buffer' for e in events), 1)
-        self.assertTrue(any(e[0] == 'delete-buffer' for e in events))
 
-    def test_pairing_rejects_missing_replaced_or_other_editor(self):
-        r = self.request()
-        task = self.good(r)
-        for var in ('MISSING_PANE', 'EXITED'):
-            self.env[var] = '1'
-            self.assertNotEqual(self.call(r, 'send', reviewed=task, confirmed=True)[0], 0)
-            self.assertFalse((self.base/'sent').exists())
-            del self.env[var]
-        self.env['TMUX_PANE'] = '%3'
-        self.bad(r, 'different editor')
-        del r['pair']
-        self.bad(r, 'plan edit')
-
-    def test_edit_pairs_right_pane_and_preserves_cloud_note(self):
+    def test_edit_opens_codecompanion_without_tmux_and_preserves_cloud_note(self):
         cloud = self.base / 'cloud note.md'
         cloud.write_text('# My unchanged plan\n')
         (self.workspace / 'plan.md').symlink_to(cloud)
         self.script('nvim', """
 with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
-    json.dump([sys.argv[1:], os.getcwd(), json.loads(os.environ['AGENT_CONFIG_COCKPIT_PAIR'])], stream)
+    json.dump([sys.argv[1:], os.getcwd(), os.environ['AGENT_CONFIG_DELEGATE_RUNTIME']], stream)
 """)
+        self.env.pop('TMUX', None)
+        self.env.pop('TMUX_PANE', None)
         result = subprocess.run([str(CLI), 'edit'], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        args, cwd, pair = json.loads((self.base/'editor').read_text())
+        args, cwd, runtime = json.loads((self.base/'editor').read_text())
         self.assertEqual(args[-1], str(self.workspace/'plan.md'))
         self.assertEqual(cwd, str(self.workspace))
-        self.assertEqual(pair['pane'], '%2')
+        self.assertEqual(runtime, str(ROOT/'deploy/nvim'))
+        self.assertIn("lua require('agent_config_delegate').open()", args)
         self.assertEqual(cloud.read_text(), '# My unchanged plan\n')
-        events = [json.loads(s) for s in (self.base/'tmux.log').read_text().splitlines()]
-        split = next(e for e in events if e[0] == 'split-window')
-        self.assertEqual(split[1:6], ['-h', '-d', '-t', '%1', '-c'])
-        self.assertIn('_agent', split)
+        self.assertFalse((self.base/'tmux.log').exists())
         cloud.unlink()
         result = subprocess.run([str(CLI), 'edit'], env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Broken plan.md symlink', result.stdout)
 
-    def test_edit_agent_settings_and_uncertain_startup(self):
-        for agent, model in (('other', ''), ('bob', 'unsupported')):
-            env = dict(self.env, AGENT_CONFIG_DELEGATE_AGENT=agent,
-                       AGENT_CONFIG_DELEGATE_MODEL=model)
-            result = subprocess.run([str(CLI), 'edit'], env=env, capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse((self.base/'tmux.log').exists())
-        env = dict(self.env, MISSING_PANE='1', AGENT_CONFIG_DELEGATE_AGENT='codex',
-                   AGENT_CONFIG_DELEGATE_MODEL='')
-        result = subprocess.run([str(CLI), 'edit'], env=env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('startup unconfirmed', result.stdout)
-        self.assertIn('retained pane %2', result.stdout)
-        events = [json.loads(line) for line in (self.base/'tmux.log').read_text().splitlines()]
-        splits = [e for e in events if e[0] == 'split-window']
-        self.assertEqual(len(splits), 1)
-        self.assertEqual(splits[0][-3:], ['_agent', 'codex', 'gpt-6.1-sol'])
-
     def test_headless_nvim(self):
         (self.base / 'agent-task').symlink_to(CLI)
-        env = dict(self.env, TASK_REPO=str(self.repo))
-        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                 str(ROOT/'tests/agent_task_nvim.lua')], env=env,
-                                capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if not PLUGIN.is_dir():
+            self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
+        self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
+        env = dict(self.env, TASK_REPO=str(self.repo), CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), AGENT_CONFIG_ACP_AGENT='bob',
+                   XDG_STATE_HOME=str(self.base/'state'), XDG_DATA_HOME=str(self.base/'data'),
+                   XDG_CONFIG_HOME=str(self.base/'config'), XDG_CACHE_HOME=str(self.base/'cache'))
+        for scenario in ('resume', 'new', 'load-failure', 'list-failure'):
+            with self.subTest(scenario=scenario):
+                log = self.base/'acp.log'
+                log.unlink(missing_ok=True)
+                result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                         str(ROOT/'tests/agent_task_nvim.lua')],
+                                        env=dict(env, ACP_SCENARIO=scenario),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                events = [json.loads(line) for line in log.read_text().splitlines()]
+                methods = [event['method'] for event in events]
+                self.assertEqual(methods.count('session/new'), int(scenario == 'new'))
+                self.assertEqual(methods.count('session/prompt'), 2 if scenario == 'resume' else 0)
+                for event in events:
+                    if event['method'] in ('session/new', 'session/load', 'session/list'):
+                        self.assertEqual(event['params']['cwd'], str(self.workspace))
 
 
 if __name__ == '__main__':

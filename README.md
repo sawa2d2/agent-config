@@ -135,7 +135,8 @@ Further documentation:
 
 Use `agent-task` and the on-demand Neovim `agent_config_delegate.visual()` module
 to review and send an exact Visual selection to the agent beside `plan.md`.
-`plan edit` opens the note and orchestration agent in a tmux cockpit. The dotfiles mapping owns invocation; this installer supplies the CLI and
+`plan edit` opens the note and a CodeCompanion ACP side chat, automatically
+resuming the previous workspace session without sending a startup prompt. The dotfiles mapping owns invocation; this installer supplies the CLI and
 managed runtime link. See [Markdown delegation](docs/markdown-delegation.md) for
 configuration, scope rules, examples, and installation after merge.
 

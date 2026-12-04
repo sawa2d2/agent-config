@@ -1,5 +1,7 @@
--- Loaded on demand by the user's active Visual mapping. No startup hooks.
+-- Opened by agent-task edit; the Visual mapping captures the active selection.
 local M = {}
+local chat, workspace
+local sending = false
 
 local function notify(message)
   vim.notify('agent-task: ' .. message, vim.log.levels.INFO)
@@ -12,15 +14,17 @@ local function run(action, data, callback)
     vim.schedule(function()
       local decoded, value = pcall(vim.json.decode, result.stdout or '')
       if not decoded then
+        sending = false
         notify('CLI failed: ' .. (result.stderr or '') .. (result.stdout or ''))
       elseif value.error then
+        sending = false
         notify(value.error)
       else
         callback(value, result.code)
       end
     end)
   end)
-  if not ok then notify(tostring(err)) end
+  if not ok then sending = false; notify(tostring(err)) end
 end
 
 local function scratch(lines)
@@ -34,15 +38,56 @@ local function scratch(lines)
   return buffer
 end
 
-local function preview(request, task)
+-- Opening authenticates/resumes ACP, but never submits a user message.
+function M.open()
+  if chat and vim.api.nvim_buf_is_valid(chat.bufnr) then
+    require('codecompanion.interactions.chat').open({ ui = chat.ui })
+    return chat
+  end
+  local ok, cc = pcall(require, 'codecompanion')
+  if not ok then notify('CodeCompanion.nvim is required'); return end
+  workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace')
+  workspace = vim.uv.fs_realpath(workspace)
+  if not workspace then notify('Cockpit workspace does not exist'); return end
+  local adapter = require('codecompanion.adapters').resolve(require('codecompanion.config').interactions.chat.adapter)
+  if not adapter or adapter.type ~= 'acp' then notify('Configure an ACP adapter with agent-acp.lua'); return end
+  local editor = vim.api.nvim_get_current_win()
+  chat = cc.chat({
+    auto_submit = false, stop_context_insertion = true,
+    window_opts = { layout = 'vertical', position = 'right' },
+    callbacks = { on_created = { function(created)
+      require('agent_config_cockpit').attach(created, workspace)
+    end } },
+  })
+  if not chat then notify('Could not open CodeCompanion chat'); return end
+  vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
+  vim.api.nvim_set_current_win(editor)
+  return chat
+end
+
+local function available(target, adapter, session)
+  if chat ~= target or not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= adapter then
+    notify('Reviewed CodeCompanion chat closed or adapter changed; review again'); return false
+  end
+  if session and (not target.acp_connection or target.acp_connection.session_id ~= session) then
+    notify('Reviewed ACP session changed; review again'); return false
+  end
+  if sending or target.current_request then notify('CodeCompanion is busy; wait and review again'); return false end
+  if not target.acp_connection or not target.acp_connection:is_connected() then
+    notify('ACP workspace session is not ready; nothing sent'); return false
+  end
+  return true
+end
+
+local function preview(request, task, target, adapter, session)
   local lines = {
     'Send to cockpit — y sends; n / Esc / Enter cancels (default: no)',
-    'Agent: ' .. task.agent .. '  Paired pane: ' .. task.pair.pane,
+    'Agent: ' .. adapter.name .. '  CodeCompanion buffer: ' .. target.bufnr,
     'Path: ' .. task.path .. '  Routing: ' .. task.mode,
     'Session: ' .. (task.session ~= vim.NIL and task.session or '(current session)') .. '  Branch: ' .. (task.branch ~= vim.NIL and task.branch or '(agent chooses if delegating)'),
     'Source: ' .. task.source .. '  Lines: ' .. (task.start[1] + 1) .. '-' .. (task['end'][1] + 1),
     'Git authorization: ' .. task.git_authorization,
-    'Confirm the right agent is ready for input; y pastes and presses Enter.', 'Full prompt:',
+    'y submits once to the persistent CodeCompanion chat.', 'Full prompt:',
   }
   vim.list_extend(lines, vim.split(task.prompt, '\n', { plain = true }))
   local buffer = scratch(lines)
@@ -52,10 +97,20 @@ local function preview(request, task)
     consumed = true
     if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
     if not yes then notify('Cancelled'); return end
-    notify('Sending to the paired agent. Do not resend.')
+    if not available(target, adapter, session) then return end
+    sending = true
     run('send', { request = request, reviewed = task, confirmed = true }, function(result)
-      local output = result.message .. '\n\n' .. result.stdout .. result.stderr
-      scratch(vim.split(output, '\n', { plain = true }))
+      sending = false
+      if not available(target, adapter, session) then return end
+      require('codecompanion.interactions.chat').open({ ui = target.ui })
+      vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
+      -- Bypass buffer parsing so Markdown tokens and UTF-8 stay literal. The
+      -- exact reviewed payload is added to history and displayed separately.
+      local message = { role = 'user', content = result.content }
+      target:add_message(message)
+      target:add_buf_message(message)
+      local ok, err = pcall(target.submit, target, { auto_submit = true })
+      if not ok then notify('Submission failed; inspect chat before retrying: ' .. tostring(err)) end
     end)
   end
   vim.keymap.set('n', 'y', function() answer(true) end, { buffer = buffer })
@@ -85,13 +140,15 @@ function M.visual()
   local a, b = positions[1][1], positions[#positions][2]
   local start_col = math.min(a[3] - 1, #lines[a[2]])
   local end_col = (#positions == 1 and start_col or 0) + #selected[#selected]
-  local valid_pair, pair = pcall(vim.json.decode, vim.env.AGENT_CONFIG_COCKPIT_PAIR or 'null')
-  if not valid_pair then notify('Invalid cockpit pairing; reopen plan edit'); return end
+  local target = chat
+  if not target then notify('Open the cockpit with plan edit first'); return end
+  local adapter = target.adapter
+  local session = target.acp_connection and target.acp_connection.session_id
+  if not available(target, adapter, session) then return end
   local request = {
     lines = lines, start = { a[2] - 1, start_col }, ['end'] = { b[2] - 1, end_col },
     kind = mode == 'V' and 'line' or 'character',
     source = vim.api.nvim_buf_get_name(0),
-    pair = pair,
   }
   if request.source == '' then request.source = '[unsaved buffer]' end
   -- Leave Visual mode without touching registers, marks used for extraction, or text.
@@ -101,7 +158,7 @@ function M.visual()
       if task.prompt ~= table.concat(selected, '\n') then
         notify('Selection could not be represented exactly; nothing was sent'); return
       end
-      preview(request, task)
+      preview(request, task, target, adapter, session)
     end)
   end
   resolve()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve a bounded Markdown selection and send it to a paired orchestration agent.
+"""Resolve a bounded Markdown selection and prepare it for a CodeCompanion orchestration chat.
 
 Protocol and supported Markdown: docs/markdown-delegation.md.
 """
@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from agent_cockpit import directory, edit, pairing, routing, run_agent, send, workspace
+from agent_cockpit import directory, edit, routing, send, workspace
 
 
 class Invalid(ValueError):
@@ -105,7 +105,6 @@ def prepare(request):
     targets = {owners[i] for i in touched}
     require(len(targets) == 1, "Selection spans different target scopes")
     config = nodes[targets.pop()]["config"] or {}
-    pair = pairing(request)
     path = directory(config["path"]) if "path" in config else workspace()
     route = routing(path)
     session = config.get("session")
@@ -117,8 +116,8 @@ def prepare(request):
     if branch is not None:
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
         require(not branch.startswith(("-", "@")) and branch != "HEAD" and git(path, "check-ref-format", "--branch", branch).returncode == 0, "Invalid branch name")
-    return dict(prompt=prompt, agent=pair["agent"], path=str(path), branch=branch, session=session,
-                pair=pair, **route, source=request.get("source", "[unsaved buffer]"),
+    return dict(prompt=prompt, path=str(path), branch=branch, session=session,
+                **route, source=request.get("source", "[unsaved buffer]"),
                 start=start, end=end, kind=kind,
                 git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"
                 if route["mode"] == "worktree" else "No delegated commit or push")
@@ -129,8 +128,6 @@ def main():
         action = sys.argv[1] if len(sys.argv) >= 2 else ""
         if action == "edit" and len(sys.argv) == 2:
             return edit()
-        if action == "_agent" and len(sys.argv) == 4:
-            return run_agent(sys.argv[2], sys.argv[3])
         require(action in ("prepare", "send") and len(sys.argv) == 2, "Usage: agent-task edit | prepare|send < request.json")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
@@ -141,10 +138,7 @@ def main():
             print(json.dumps(task, ensure_ascii=False))
             return 0
         require(task == data["reviewed"], "Reviewed task changed; prepare and review again")
-        try:
-            result = send(task)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            raise Invalid(f"Send failed; delivery may be uncertain. Inspect the paired agent before retrying. No automatic resend. {error}") from error
+        result = send(task)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:

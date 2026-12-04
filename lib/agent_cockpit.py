@@ -1,13 +1,9 @@
-"""Persistent tmux cockpit pairing. No session registry or automatic resend."""
+"""Plan workspace, deterministic routing and reviewed CodeCompanion payloads."""
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
-import sys
-import uuid
 
-from delegate_startup import agent_process, bob_prompt, launcher, tmux, verify_process
 
 INTRO = """You are the orchestration agent beside the user's plan.md editor.
 Stay in this cockpit workspace. Wait for selected tasks; do not read the whole
@@ -35,16 +31,6 @@ def directory(raw):
     return Path(raw).expanduser().resolve()
 
 
-def selection_agent():
-    agent = os.environ.get("AGENT_CONFIG_DELEGATE_AGENT", "codex")
-    if agent not in ("codex", "claude", "bob"):
-        raise ValueError("Agent must be codex, claude or bob")
-    model = os.environ.get("AGENT_CONFIG_DELEGATE_MODEL") or ("gpt-6.1-sol" if agent == "codex" else "")
-    if agent == "bob" and model:
-        raise ValueError("Bob model override is unsupported")
-    return agent, model
-
-
 def routing(path):
     if not path.is_dir():
         raise ValueError(f"Target is not an existing directory: {path}")
@@ -68,68 +54,16 @@ def routing(path):
     return dict(mode="worktree", repo=str(root), subdir=relative)
 
 
-def pairing(request):
-    pair = request.get("pair")
-    if not isinstance(pair, dict):
-        raise ValueError("Open this note with plan edit (agent-task edit) to pair an agent")
-    pane, origin, token = (pair.get(key, "") for key in ("pane", "origin", "token"))
-    if not all(isinstance(p, str) and re.fullmatch(r"%[0-9]+", p) for p in (pane, origin)):
-        raise ValueError("Invalid cockpit pane identity")
-    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
-        raise ValueError("Invalid cockpit pairing token")
-    if pane == origin or os.environ.get("TMUX_PANE") != origin:
-        raise ValueError("Cockpit pairing belongs to a different editor pane")
-    actual = tmux("display-message", "-p", "-t", pane, "#{pane_id} #{window_id} #{@agent_cockpit}")
-    owner = tmux("display-message", "-p", "-t", origin, "#{window_id}")
-    if actual != f"{pane} {owner} {token}":
-        raise ValueError("Paired agent closed or moved; reopen plan edit. No fallback.")
-    agent = pair.get("agent")
-    if agent not in ("codex", "claude", "bob"):
-        raise ValueError("Invalid paired agent")
-    if type(pair.get("pid")) is not int or agent_process(pane, agent) != pair["pid"]:
-        raise ValueError("Paired agent process changed or exited; nothing sent")
-    return dict(pair)
-
-
 def send(task):
-    # Revalidate immediately before paste; a terminal cannot prove idle state.
-    pairing({"pair": task["pair"]})
-    pane = task["pair"]["pane"]
-    message = ("Selected plan task. Discuss or delegate according to the user's request.\n"
-               "Routing (keep the specified working directory):\n" +
-               json.dumps({key: task[key] for key in
-                           ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization")},
-                          ensure_ascii=False) +
-               "\n\nSelected text:\n" + task["prompt"])
-    buffer = "cockpit-" + uuid.uuid4().hex
-    tmux("load-buffer", "-b", buffer, "-", input=message)
-    try:
-        tmux("paste-buffer", "-p", "-r", "-t", pane, "-b", buffer)
-        tmux("send-keys", "-t", pane, "Enter")
-    finally:
-        tmux("delete-buffer", "-b", buffer)
-    return dict(message="Selection sent to the paired agent. Acceptance/completion is unverified.",
-                stdout="", stderr="", returncode=0)
-
-
-def run_agent(agent, model):
-    """Own the pane until CLI exit; never leave a shell as the paste receiver."""
-    if agent not in ("codex", "claude", "bob"):
-        raise ValueError("Agent must be codex, claude or bob")
-    command = [launcher(agent)]
-    if agent == "bob":
-        command += ["chat"]
-    else:
-        if model:
-            command += ["--model", model]
-        command.append(INTRO)
-    return subprocess.call(command)
+    # The editor owns the persistent ACP chat. This command only revalidates
+    # routing and returns content; it never launches an agent or delivers input.
+    return dict(content=(INTRO + "\nRouting (keep the specified working directory):\n" +
+                         json.dumps({key: task[key] for key in
+                                     ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization")},
+                                    ensure_ascii=False) + "\n\nSelected text:\n" + task["prompt"]))
 
 
 def edit():
-    if not os.environ.get("TMUX") or not re.fullmatch(r"%[0-9]+", os.environ.get("TMUX_PANE", "")):
-        raise ValueError("plan edit requires an existing tmux pane")
-    agent, model = selection_agent()
     home = workspace()
     home.mkdir(parents=True, exist_ok=True)
     note = home / "plan.md"
@@ -140,26 +74,12 @@ def edit():
             stream.write("# Plan\n\n")
     if not note.is_file():
         raise ValueError(f"plan.md is not a file: {note}")
-    origin = os.environ["TMUX_PANE"]
-    token = uuid.uuid4().hex
     cli = Path(__file__).resolve().parent.parent / "bin/agent-task"
-    pane = "(unknown; inspect the current window)"
-    try:
-        pane = tmux("split-window", "-h", "-d", "-t", origin, "-c", str(home),
-                    "-P", "-F", "#{pane_id}", sys.executable, str(cli), "_agent", agent, model)
-        tmux("set-option", "-p", "-t", pane, "@agent_cockpit", token)
-        verify_process(pane, agent)
-        if agent == "bob":
-            bob_prompt(pane, INTRO)
-        pair = dict(pane=pane, origin=origin, token=token, agent=agent, pid=agent_process(pane, agent))
-        env = dict(os.environ, AGENT_CONFIG_COCKPIT_PAIR=json.dumps(pair),
-                   AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
-                   AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"))
-        # Only this editor gets the development runtime and CLI; never install
-        # links from a worktree or mutate personal editor configuration.
-        env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
-        return subprocess.call(["nvim", "--cmd",
-                                "lua vim.opt.runtimepath:prepend(vim.env.AGENT_CONFIG_DELEGATE_RUNTIME)",
-                                str(note)], cwd=home, env=env)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise ValueError(f"Cockpit startup unconfirmed; inspect retained pane {pane}. No automatic retry. {error}") from error
+    env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
+               AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"))
+    # Only this editor gets the development runtime and CLI.
+    env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
+    return subprocess.call(["nvim", "--cmd",
+                            "lua vim.opt.runtimepath:prepend(vim.env.AGENT_CONFIG_DELEGATE_RUNTIME)",
+                            "-c", "lua require('agent_config_delegate').open()", str(note)],
+                           cwd=home, env=env)

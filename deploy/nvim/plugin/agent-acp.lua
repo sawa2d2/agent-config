@@ -19,8 +19,18 @@ end
 codecompanion.setup({
   adapters = {
     acp = {
-      -- Claude and Codex use CodeCompanion's upstream presets.
+      -- Claude uses CodeCompanion's upstream preset.
       -- Codex requires codex-acp from @agentclientprotocol/codex-acp on PATH.
+      -- The upstream Codex preset authenticates with "api-key" and passes the
+      -- literal string "OPENAI_API_KEY" when that variable is unset; codex-acp
+      -- then logs in with it, overwriting the shared ~/.codex/auth.json and
+      -- breaking every running Codex session. Keep the existing ChatGPT login.
+      codex = function()
+        return require("codecompanion.adapters").extend("codex", {
+          defaults = { auth_method = "chat-gpt" },
+          env = { OPENAI_API_KEY = function() return vim.env.OPENAI_API_KEY end },
+        })
+      end,
       bob = function()
         local helpers = require("codecompanion.adapters.acp.helpers")
         return {
