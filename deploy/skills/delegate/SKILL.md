@@ -1,0 +1,36 @@
+---
+name: delegate
+description: Start the current agent in a tmux window or pane for a task in a new development branch or an existing directory.
+---
+
+# Delegate
+
+Read `$HOME/.local/share/agent-config/operations/delegation.md` before
+launching or reporting work. If it or the required launcher is missing, stop
+and report the missing installation; do not recreate the workflow manually.
+
+Use the originating agent's launcher: Claude Code uses `agent-delegate`, Bob
+Shell uses `bob-delegate`, and Codex uses `codex-delegate`. This skill requests
+that existing workflow, including when explicitly invoked on a development
+branch; it does not mean an in-process subagent.
+
+Use the user's task, target repository/directory and requested window/pane.
+For branch work, choose a descriptive new branch when none is supplied. Pass
+an explicit prompt with the task, necessary context, verification and existing
+Git authorization/restrictions. Omit the prompt only for an explicitly selected
+shared task as described in the procedure. If neither a task nor an authorized
+selection is available, ask what to delegate instead of inventing work.
+
+For an existing directory, use `--cwd` with an explicit prompt; do not create
+a branch/worktree or grant commit/push authority in directory mode. Use
+`--pane` only when requested. Follow the procedure's model selection and
+target-repository rules. Quote paths and prompts as shell arguments; do not
+evaluate user text as shell code.
+
+Run the launcher from the intended checkout and require its startup check to
+succeed. Report the actual target branch/directory and window/pane. On an
+ambiguous launch failure, inspect retained state before retrying; never launch
+a duplicate blindly. Preserve runtime approvals and all existing safety rules.
+After branch delegation Claude and Bob stop working on that task; Codex stays
+in the original checkout as coordinator and reviews explicit worker reports
+and Git results. Launch success alone does not establish task completion.

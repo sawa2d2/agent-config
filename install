@@ -80,6 +80,9 @@ source="$repo_dir/deploy/operations"
 [[ -d "$source" ]] || { printf 'Missing operational references: %s\n' "$source" >&2; exit 1; }
 link_managed "$dest" deploy/operations
 
+# Codex custom prompts use /prompts:<name>; Bob/Claude expose skills as /<name>.
+link_managed "${CODEX_HOME:-$HOME/.codex}/prompts/delegate.md" deploy/codex/prompts/delegate.md
+
 # Link shared/agent-specific globals for immediate repository updates.
 # Bob Shell reliably loads global instructions from ~/.bob/rules/.
 for link in "$HOME/.bob/rules/agent-config.md:AGENTS.md" "$HOME/.claude/CLAUDE.md:AGENTS.md" \

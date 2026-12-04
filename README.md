@@ -104,7 +104,7 @@ Use `codex -c tui.animations=true` to explicitly restore animations for a run.
 
 Installed by `./install` (`scripts/`):
 
-- Skills from `deploy/skills/` (`handoff`, `takeover`, `backlog`, `loop`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
+- Skills from `deploy/skills/` (`delegate`, `handoff`, `takeover`, `backlog`, `loop`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
 - Agent settings and themes (`install-claude-settings`, `install-bob-settings`, `install-bob-theme`, `install-codex-theme`, `install-codex-compaction`, `install-codex-subagent-model`).
   Bob task cost is unlimited by default (`session.maxCost: 0`). The next normal
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
@@ -121,6 +121,44 @@ Further documentation:
 - [Codex session management and language tooling](docs/codex-session-language.md)
 - [Claude Code 1-hour cache writes](docs/claude-cache-writes.md)
 - [Isolating agent work under a dedicated user](docs/dev-user-isolation.md)
+
+## Delegation from chat
+
+After an authorized `./install` from the persistent original checkout, the
+shared `deploy/skills/delegate/SKILL.md` routes to the current agent's existing
+launcher and mandatory operational procedure. No delegation CLI behavior changes.
+
+| Agent | Invocation in chat |
+| --- | --- |
+| Bob Shell 2.1.0 | `$delegate <task>` or `/delegate <task>` |
+| Claude Code | `/delegate <task>` (native skill command) |
+| Codex CLI / IDE | `$delegate <task>`, or `/skills` then select `delegate` |
+| Codex CLI / IDE custom prompt | `/prompts:delegate <task>` |
+
+For example, request `/delegate fix the parser on feat/parser` in Bob/Claude,
+or `$delegate work in /path/to/project using a pane: inspect the failure` in
+Bob/Codex. The agent translates the request into the appropriate launcher flags;
+these are agent instructions, not a shell alias or a new argument parser.
+
+Bob 2.1.0's local implementation exposes user-invocable skills in its slash
+catalog; [Bob's documented command directories](https://bob.ibm.com/docs/shell/features/slash-commands)
+also remain available, but a duplicate command file is unnecessary.
+[Claude exposes skills as `/name`](https://code.claude.com/docs/en/skills).
+[Codex supports dollar skill mentions and `/skills`](https://learn.chatgpt.com/docs/build-skills);
+it does not provide a custom bare `/delegate` entry point. Its
+[custom prompts](https://learn.chatgpt.com/docs/custom-prompts) use the
+`/prompts:` namespace and are deprecated; the optional slash entry above is
+installed at `CODEX_HOME/prompts/delegate.md` (default `~/.codex/prompts/`).
+Claude has no documented native `$delegate` shortcut.
+
+The launchers still require tmux and their existing dependencies/permissions.
+Existing-directory requests use `--cwd`; new branch requests use the normal
+worktree workflow. Startup checks, same-agent routing, worker Git authority and
+Codex coordination remain governed by `operations/delegation.md`. A missing
+launcher/reference is an installation error, not permission to bypass it.
+Repository changes do not install these entries into user settings. Reinstall
+only when authorized, then start a fresh session to refresh command discovery.
+Other installed or project skills/commands with the same name can take precedence.
 
 ## Codex task coordination
 

@@ -20,6 +20,7 @@ home = Path(os.environ['HOME'])
 primary = base / 'repo with spaces'
 linked = base / 'linked with spaces'
 links = {
+    '.codex/prompts/delegate.md': 'deploy/codex/prompts/delegate.md',
     '.local/share/agent-config/operations': 'deploy/operations',
     '.bob/rules/agent-config.md': 'deploy/AGENTS.md',
     '.claude/CLAUDE.md': 'deploy/AGENTS.md',
@@ -177,5 +178,10 @@ git('branch', '--set-upstream-to=origin/main', 'main')
 git('worktree', 'remove', str(linked))
 assert str(linked) not in git('worktree', 'list', '--porcelain')
 install()
+# Custom Codex homes receive the prompt without replacing the default copy.
+os.environ['CODEX_HOME'] = str(home / 'custom codex')
+links['custom codex/prompts/delegate.md'] = links.pop('.codex/prompts/delegate.md')
+install()
+assert (home / '.codex/prompts/delegate.md').readlink() == primary / 'deploy/codex/prompts/delegate.md'
 print('PASS: install worktree links')
 PY

@@ -44,6 +44,14 @@ for skill in skills:
     assert matches == [skill['name']], (query, matches)
 PY
 
+# The delegation workflow is discoverable in each supported agent's skill directory.
+install_skill "$root/deploy/skills/delegate" delegate > /dev/null
+for target in .bob .claude .codex; do
+  dest="$HOME/$target/skills/delegate"
+  [[ -f "$dest/.agent-config-managed" ]] || fail "delegate not managed: $target"
+  cmp "$root/deploy/skills/delegate/SKILL.md" "$dest/SKILL.md" || fail "delegate changed: $target"
+done
+
 # The renamed repository skill distributes the explicit-only policy to all agents.
 install_skill "$root/deploy/skills/loop" loop > /dev/null
 for target in .bob .claude .codex; do
