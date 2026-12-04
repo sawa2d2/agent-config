@@ -23,17 +23,36 @@ fi
 command -v nvim > /dev/null || { echo 'SKIP: nvim configuration checks (nvim unavailable)'; exit 0; }
 cat > "$tmp/check.lua" <<'LUA'
 local source = assert(vim.env.ACP_SOURCE)
-local captured
+local captured, messages
 package.loaded.codecompanion = { setup = function(config) captured = config end }
-local function check(choice, bob_available, expected)
+vim.notify = function(message) table.insert(messages, message) end
+vim.fn.executable = function() error("Agent availability must not select an adapter") end
+local function check(choice, expected)
+  captured, messages = nil, {}
+  pcall(vim.keymap.del, "n", "<leader>a")
   vim.env.AGENT_CONFIG_ACP_AGENT = choice
-  vim.fn.executable = function(command)
-    return command == "bob" and bob_available and 1 or 0
-  end
   dofile(source)
+  if not expected then
+    assert(captured == nil, "must not configure an agent: " .. tostring(choice))
+    assert(#messages == 1 and messages[1]:find("set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}", 1, true))
+    assert(vim.fn.maparg("<leader>a", "n") == "", "must not map chat without an agent")
+    -- The cockpit must reject before loading/resolving CodeCompanion's default,
+    -- even when the plugin configuration was not loaded or the workspace is bad.
+    package.loaded.codecompanion = nil
+    package.preload.codecompanion = function() error("must not load a default agent") end
+    vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE = "/nonexistent-cockpit-workspace"
+    local cockpit = dofile(assert(vim.env.ACP_COCKPIT))
+    assert(cockpit.open() == nil)
+    assert(#messages == 2 and messages[2]:find("set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}", 1, true))
+    package.preload.codecompanion = nil
+    package.loaded.codecompanion = { setup = function(config) captured = config end }
+    return
+  end
   assert(captured.interactions.chat.adapter == expected, "wrong selection: " .. tostring(choice))
+  assert(#messages == 0)
   local bob = captured.adapters.acp.bob()
   assert(vim.deep_equal(bob.commands.default, { "bob", "acp" }))
+  assert(vim.fn.maparg("<leader>a", "n"):find("CodeCompanionChat Toggle", 1, true))
 end
 package.loaded["codecompanion.adapters.acp.helpers"] = {}
 package.loaded["codecompanion.adapters"] = {
@@ -41,19 +60,17 @@ package.loaded["codecompanion.adapters"] = {
 }
 -- Codex must keep the ChatGPT login instead of logging in with a placeholder key.
 vim.env.OPENAI_API_KEY = nil
-dofile(source)
+check("codex", "codex")
 local codex = captured.adapters.acp.codex()
 assert(codex.name == "codex" and codex.opts.defaults.auth_method == "chat-gpt")
 assert(codex.opts.env.OPENAI_API_KEY() == nil)
-check("codex", false, "codex")
-check("codex", true, "codex")
-check("claude_code", true, "claude_code")
-check("bob", false, "bob")
-check(nil, true, "bob")
-check(nil, false, "claude_code")
-check("invalid", true, "bob")
-check("invalid", false, "claude_code")
-assert(vim.fn.maparg("<leader>a", "n"):find("CodeCompanionChat Toggle", 1, true))
+check(nil)
+check("")
+check("invalid")
+check("codex", "codex")
+check("claude", "claude_code")
+check("claude_code", "claude_code")
+check("bob", "bob")
 LUA
-ACP_SOURCE="$root/deploy/nvim/plugin/agent-acp.lua" nvim --headless -u NONE -i NONE -l "$tmp/check.lua"
+ACP_SOURCE="$root/deploy/nvim/plugin/agent-acp.lua" ACP_COCKPIT="$root/deploy/nvim/lua/agent_config_delegate.lua" nvim --headless -u NONE -i NONE -l "$tmp/check.lua"
 echo 'PASS: Neovim ACP selection and isolated installation'

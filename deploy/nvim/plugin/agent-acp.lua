@@ -4,16 +4,17 @@ if vim.fn.has("nvim-0.11") == 0 then
   return
 end
 
-local ok, codecompanion = pcall(require, "codecompanion")
-if not ok then
+-- Choose explicitly at launch; claude is the public alias for claude_code.
+local chosen = vim.env.AGENT_CONFIG_ACP_AGENT
+if chosen == "claude" then chosen = "claude_code" end
+if chosen ~= "bob" and chosen ~= "claude_code" and chosen ~= "codex" then
+  vim.notify("agent-config: set AGENT_CONFIG_ACP_AGENT={codex|claude|bob} before launching Neovim", vim.log.levels.WARN)
   return
 end
 
--- Choose at launch: AGENT_CONFIG_ACP_AGENT=claude_code|bob|codex
--- Default to an agent available on this machine, without hiding the other.
-local chosen = vim.env.AGENT_CONFIG_ACP_AGENT
-if chosen ~= "bob" and chosen ~= "claude_code" and chosen ~= "codex" then
-  chosen = vim.fn.executable("bob") == 1 and "bob" or "claude_code"
+local ok, codecompanion = pcall(require, "codecompanion")
+if not ok then
+  return
 end
 
 codecompanion.setup({

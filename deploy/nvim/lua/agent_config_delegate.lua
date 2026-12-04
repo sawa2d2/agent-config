@@ -40,6 +40,11 @@ end
 
 -- Opening authenticates/resumes ACP, but never submits a user message.
 function M.open()
+  local chosen = vim.env.AGENT_CONFIG_ACP_AGENT
+  if chosen == 'claude' then chosen = 'claude_code' end
+  if chosen ~= 'bob' and chosen ~= 'claude_code' and chosen ~= 'codex' then
+    notify('set AGENT_CONFIG_ACP_AGENT={codex|claude|bob} before launching Neovim'); return
+  end
   if chat and vim.api.nvim_buf_is_valid(chat.bufnr) then
     require('codecompanion.interactions.chat').open({ ui = chat.ui })
     return chat
@@ -49,17 +54,43 @@ function M.open()
   workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace')
   workspace = vim.uv.fs_realpath(workspace)
   if not workspace then notify('Cockpit workspace does not exist'); return end
-  local adapter = require('codecompanion.adapters').resolve(require('codecompanion.config').interactions.chat.adapter)
+  local adapter = require('codecompanion.adapters').resolve(chosen)
   if not adapter or adapter.type ~= 'acp' then notify('Configure an ACP adapter with agent-acp.lua'); return end
   local editor = vim.api.nvim_get_current_win()
   chat = cc.chat({
+    params = { adapter = chosen },
     auto_submit = false, stop_context_insertion = true,
-    window_opts = { layout = 'vertical', position = 'right' },
+    window_opts = {
+      layout = 'vertical', position = 'left',
+      opts = { number = false, relativenumber = false },
+    },
     callbacks = { on_created = { function(created)
       require('agent_config_cockpit').attach(created, workspace)
     end } },
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
+  local target = chat
+  vim.keymap.set({ 'n', 'i' }, '<C-c>', function()
+    if target.current_request or target.tool_orchestrator then target:stop() end
+  end, { buffer = target.bufnr, desc = 'Stop ACP response' })
+  vim.api.nvim_create_autocmd('WinClosed', {
+    pattern = { tostring(editor), tostring(target.ui.winnr) }, once = true,
+    callback = function()
+      -- Wait until either window is gone before closing the cockpit.
+      vim.schedule(function()
+        if chat ~= target then return end
+        local only_chat = #vim.api.nvim_list_wins() == 1 and vim.api.nvim_get_current_buf() == target.bufnr
+        chat = nil
+        if vim.api.nvim_buf_is_valid(target.bufnr) then target:close() end
+        if vim.api.nvim_win_is_valid(editor) then
+          vim.api.nvim_set_current_win(editor)
+          vim.cmd('quit')
+        elseif only_chat then
+          vim.cmd('quit')
+        end
+      end)
+    end,
+  })
   vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
   vim.api.nvim_set_current_win(editor)
   return chat

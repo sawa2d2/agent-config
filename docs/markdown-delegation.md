@@ -1,9 +1,13 @@
 # Plan cockpit
 
-`plan edit` opens `~/cockpit-workspace/plan.md` on the left and the existing
-CodeCompanion.nvim ACP client in a Neovim side chat on the right. It connects
-and automatically resumes the most recently updated ACP session for that exact
-canonical workspace and configured adapter. It sends **no prompt on opening**.
+`plan edit` opens the existing CodeCompanion.nvim ACP client on the left
+and `~/cockpit-workspace/plan.md` on the right. The ACP chat hides line numbers
+and uses Ctrl+C in Normal and Insert mode to cancel the current response without
+closing the chat or session. Ctrl+C does nothing while idle; Ctrl+S submits a
+message.
+Closing either the plan window or the ACP chat also closes its companion and
+exits Neovim when no other windows remain. It connects and automatically resumes
+the most recently updated ACP session for that exact canonical workspace and configured adapter. It sends **no prompt on opening**.
 If there is no previous workspace session, it creates an empty session.
 Listing/loading failures stop explicitly; they never fall back to a fresh session.
 The adapter must support ACP `session/list` and `session/load`. Equal update
@@ -93,10 +97,15 @@ list/blockquote nesting, HTML and indented-code semantics are not interpreted.
 The existing `deploy/nvim/plugin/agent-acp.lua` configures CodeCompanion:
 
 ```bash
-export AGENT_CONFIG_ACP_AGENT=codex # or claude_code / bob
+export AGENT_CONFIG_ACP_AGENT=codex # or claude / bob
 ```
 
-Its existing default adapter selection is unchanged. Cockpit no longer uses
+Agent selection is required: unset, empty or invalid values print
+`set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}` in Neovim and stop ACP setup
+and cockpit opening without starting an agent. `claude` selects the upstream
+`claude_code` adapter; explicit `claude_code` remains supported.
+
+Cockpit no longer uses
 `AGENT_CONFIG_DELEGATE_AGENT` or `AGENT_CONFIG_DELEGATE_MODEL`; model selection
 belongs to the ACP chat. Python 3.9+, Git, Neovim with `vim.system`/`getregion`/
 `getregionpos`, CodeCompanion and its dependencies, and the configured ACP agent
@@ -171,8 +180,10 @@ python3 tests/test_agent_task.py -q
 
 The real-plugin test defaults to `~/.local/share/agent-config/nix/codecompanion-nvim`
 and sibling `plenary-nvim`; set `CODECOMPANION_RUNTIME` to override the plugin path.
-If unavailable, that integration test reports a skip. It covers startup without
-prompts, workspace resume, empty history, strict list/load failure, persistent
+If unavailable, that integration test reports a skip. It covers rejection of
+unset/empty/invalid agent selections, all explicit selections, the side-by-side
+layout, response cancellation with Ctrl+C, chat cleanup when closing either
+cockpit window, startup without prompts, workspace resume, empty history, strict list/load failure, persistent
 selection delivery, cancellation and changed/busy session rejection. Live agent
 authentication, capability support and acceptance remain unverified.
 

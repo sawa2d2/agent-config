@@ -165,24 +165,53 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         (self.base / 'agent-task').symlink_to(CLI)
         if not PLUGIN.is_dir():
             self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
-        self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
+        fake = "with open(os.environ['TASK_BASE'] + '/started', 'w') as stream: stream.write(sys.argv[0])\n"
+        fake += (ROOT/'tests/agent_task_acp.py').read_text()
+        for command in ('bob', 'codex-acp', 'claude-agent-acp'):
+            self.script(command, fake)
         env = dict(self.env, TASK_REPO=str(self.repo), CODECOMPANION_RUNTIME=str(PLUGIN),
-                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), AGENT_CONFIG_ACP_AGENT='bob',
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                    XDG_STATE_HOME=str(self.base/'state'), XDG_DATA_HOME=str(self.base/'data'),
                    XDG_CONFIG_HOME=str(self.base/'config'), XDG_CACHE_HOME=str(self.base/'cache'))
-        for scenario in ('resume', 'new', 'load-failure', 'list-failure'):
-            with self.subTest(scenario=scenario):
+        cases = [('bob', scenario) for scenario in (
+            'resume', 'new', 'load-failure', 'list-failure', 'close-plan', 'close-plan-window',
+            'close-acp', 'close-acp-window', 'close-acp-chat', 'cancel-normal', 'cancel-insert')]
+        cases += [(choice, 'new') for choice in ('codex', 'claude', 'claude_code')]
+        cases += [(choice, 'no-agent') for choice in (None, '', 'invalid')]
+        for choice, scenario in cases:
+            with self.subTest(choice=choice, scenario=scenario):
                 log = self.base/'acp.log'
                 log.unlink(missing_ok=True)
+                started = self.base/'started'
+                started.unlink(missing_ok=True)
+                for marker in ('closed', 'sent', 'cancelled'):
+                    (self.base/marker).unlink(missing_ok=True)
+                selected_env = dict(env, ACP_SCENARIO=scenario)
+                selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
+                if choice is not None:
+                    selected_env['AGENT_CONFIG_ACP_AGENT'] = choice
                 result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                          str(ROOT/'tests/agent_task_nvim.lua')],
-                                        env=dict(env, ACP_SCENARIO=scenario),
+                                        env=selected_env,
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if scenario == 'no-agent':
+                    self.assertFalse(started.exists(), 'No agent process may start')
+                    self.assertFalse(log.exists())
+                    self.assertFalse((self.base/'sent').exists())
+                    continue
+                if scenario.startswith('close-'):
+                    self.assertTrue((self.base/'closed').exists(), result.stdout + result.stderr)
+                    self.assertEqual((self.base/'closed').read_text(), 'closed\n')
+                command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
+                           'claude_code': 'claude-agent-acp'}[choice]
+                self.assertEqual(Path(started.read_text()).name, command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
                 self.assertEqual(methods.count('session/new'), int(scenario == 'new'))
-                self.assertEqual(methods.count('session/prompt'), 2 if scenario == 'resume' else 0)
+                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith('cancel-'))
+                self.assertEqual(methods.count('session/prompt'), expected_prompts)
+                self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:
                     if event['method'] in ('session/new', 'session/load', 'session/list'):
                         self.assertEqual(event['params']['cwd'], str(self.workspace))

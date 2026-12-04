@@ -5,6 +5,8 @@ import sys
 
 assert os.getcwd() == os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE']
 
+pending_prompt, cancellations = None, 0
+
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get('method')
@@ -46,7 +48,18 @@ for line in sys.stdin:
         text = '\n'.join(part['text'] for part in params['prompt'])
         with open(os.environ['TASK_LOG'], 'w') as stream:
             json.dump(text, stream)
+        if os.environ.get('ACP_SCENARIO', '').startswith('cancel-'):
+            pending_prompt = request['id']
+            continue
         result = dict(stopReason='end_turn')
+    elif method == 'session/cancel':
+        assert params['sessionId'] == 'previous' and pending_prompt is not None
+        cancellations += 1
+        with open(os.environ['TASK_BASE'] + '/cancelled', 'w') as stream:
+            stream.write(str(cancellations))
+        request = dict(id=pending_prompt)
+        pending_prompt = None
+        result = dict(stopReason='cancelled')
     else:
         raise AssertionError('Unexpected ACP request: ' + str(request))
     print(json.dumps(dict(jsonrpc='2.0', id=request['id'], result=result)), flush=True)

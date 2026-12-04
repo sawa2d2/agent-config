@@ -1,9 +1,9 @@
 vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
 vim.opt.runtimepath:prepend(vim.env.CODECOMPANION_RUNTIME)
 vim.opt.runtimepath:prepend(vim.env.PLENARY_RUNTIME)
-vim.cmd('runtime plugin/agent-acp.lua')
 local messages = {}
 vim.notify = function(s) table.insert(messages, s) end
+vim.cmd('runtime plugin/agent-acp.lua')
 local module = require('agent_config_delegate')
 vim.keymap.set('x', 'gD', module.visual)
 local function keys(s)
@@ -29,7 +29,40 @@ local function prompt(expected)
   assert(table.concat(lines, '\n'):find('Git authorization:', 1, true))
   assert(table.concat({ unpack(lines, 9) }, '\n') == expected, vim.inspect(lines))
 end
+if vim.env.ACP_SCENARIO == 'no-agent' then
+  local buffers, windows = #vim.api.nvim_list_bufs(), #vim.api.nvim_list_wins()
+  assert(module.open() == nil)
+  assert(#messages == 2, vim.inspect(messages))
+  for _, message in ipairs(messages) do
+    assert(message:find('set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}', 1, true), message)
+  end
+  assert(#vim.api.nvim_list_bufs() == buffers and #vim.api.nvim_list_wins() == windows)
+  vim.cmd('qa!')
+  return
+end
+-- The environment's explicit selection must override any plugin default.
+require('codecompanion.config').interactions.chat.adapter = 'invalid-default-must-not-resolve'
+vim.api.nvim_buf_set_name(0, vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
+local plan_window = vim.api.nvim_get_current_win()
+local plan_ctrl_c = vim.fn.maparg('<C-c>', 'n')
+vim.wo.number, vim.wo.relativenumber = true, true
 local chat = assert(module.open())
+assert(vim.api.nvim_win_get_position(chat.ui.winnr)[2] < vim.api.nvim_win_get_position(plan_window)[2], 'ACP must be left of plan.md')
+assert(not vim.wo[chat.ui.winnr].number and not vim.wo[chat.ui.winnr].relativenumber, 'ACP must hide line numbers')
+assert(vim.wo[plan_window].number and vim.wo[plan_window].relativenumber, 'Keep plan.md window options')
+assert(vim.fn.maparg('<C-c>', 'n') == plan_ctrl_c, 'Keep plan.md keymaps')
+vim.api.nvim_set_current_win(chat.ui.winnr)
+for _, mode in ipairs({ 'n', 'i' }) do
+  local mapping = vim.fn.maparg('<C-c>', mode, false, true)
+  assert(mapping.buffer == 1 and type(mapping.callback) == 'function', 'Bind Ctrl+C only in ACP')
+  assert(vim.fn.maparg('<C-s>', mode) ~= '', 'Keep Ctrl+S submission')
+end
+keys('<C-c>i<C-c><Esc>')
+assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
+vim.api.nvim_set_current_win(plan_window)
+local expected = vim.env.AGENT_CONFIG_ACP_AGENT
+if expected == 'claude' then expected = 'claude_code' end
+assert(chat.adapter.name == expected, chat.adapter.name)
 if vim.env.ACP_SCENARIO and vim.env.ACP_SCENARIO:find('failure', 1, true) then
   wait_for(function()
     for _, message in ipairs(messages) do
@@ -43,6 +76,44 @@ if vim.env.ACP_SCENARIO and vim.env.ACP_SCENARIO:find('failure', 1, true) then
   return
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
+if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  local message = { role = 'user', content = 'Cancel this fake response' }
+  chat:add_message(message)
+  chat:add_buf_message(message)
+  chat:submit({ auto_submit = true })
+  wait_for(function() return chat.current_request and vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
+  keys(vim.env.ACP_SCENARIO == 'cancel-insert' and 'i<C-c><Esc>' or '<C-c>')
+  wait_for(function()
+    return not chat.current_request and vim.fn.filereadable(vim.env.TASK_BASE .. '/cancelled') == 1
+  end)
+  assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
+  assert(chat.acp_connection:is_connected() and chat.acp_connection.session_id == 'previous')
+  vim.cmd('qa!')
+  return
+end
+if vim.env.ACP_SCENARIO:find('close-', 1, true) == 1 then
+  local disconnected = false
+  local disconnect = chat.acp_connection.disconnect
+  chat.acp_connection.disconnect = function(connection)
+    disconnected = true
+    return disconnect(connection)
+  end
+  vim.api.nvim_create_autocmd('VimLeavePre', { callback = function()
+    assert(not vim.api.nvim_buf_is_valid(chat.bufnr), 'Closing either cockpit window must close ACP')
+    assert(disconnected, 'Closing ACP must disconnect the agent')
+    vim.fn.writefile({ 'closed' }, vim.env.TASK_BASE .. '/closed')
+  end })
+  local scenario = vim.env.ACP_SCENARIO
+  vim.api.nvim_set_current_win(scenario:find('close-plan', 1, true) == 1 and plan_window or chat.ui.winnr)
+  if scenario == 'close-acp-chat' then
+    chat:close()
+  else
+    vim.cmd(scenario:find('-window', 1, true) and 'close' or 'quit')
+  end
+  vim.wait(1000, function() return false end)
+  error('Closing either cockpit window must exit the cockpit')
+end
 if vim.env.ACP_SCENARIO == 'new' then
   assert(chat.acp_connection.session_id == 'first')
   assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0)
