@@ -79,6 +79,7 @@ dest="$HOME/.local/share/agent-config/operations"
 source="$repo_dir/deploy/operations"
 [[ -d "$source" ]] || { printf 'Missing operational references: %s\n' "$source" >&2; exit 1; }
 link_managed "$dest" deploy/operations
+link_managed "$HOME/.local/share/agent-config/nvim" deploy/nvim
 
 # Codex custom prompts use /prompts:<name>; Bob/Claude expose skills as /<name>.
 link_managed "${CODEX_HOME:-$HOME/.codex}/prompts/delegate.md" deploy/codex/prompts/delegate.md
@@ -96,7 +97,7 @@ done
 
 # Agent utilities need PATH entries in non-interactive shells, which
 # lack the aliases from shell/aliases.sh.
-for bin_name in agent-send agent-delegate bob-delegate codex-delegate codex-ralph agent-backlog backlog handoff agent-tmux-overview; do
+for bin_name in agent-task agent-send agent-delegate bob-delegate codex-delegate codex-ralph agent-backlog backlog handoff agent-tmux-overview; do
   dest="$HOME/.local/bin/$bin_name"
   link_managed "$dest" "bin/$bin_name"
 done

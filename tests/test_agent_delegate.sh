@@ -21,7 +21,11 @@ printf '%s\n' "$*" >> "$TEST_ROOT/tmux.log"
 case $1 in
   display-message)
     case ${!#} in
-      '#{session_id}') echo '$7' ;;
+      '#{session_id}') case $4 in
+        '$42') echo '$42' ;;
+        '$99') exit 1 ;;
+        *) echo '$7' ;;
+      esac ;;
       '#{pane_dead}') echo 0 ;;
       '#{pane_pid}') echo 100 ;;
       '#{@delegate_ready}') cat "$TEST_ROOT/ready" ;;
@@ -123,4 +127,28 @@ mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
 delegate --pane feat/pane 'branch pane' > /dev/null
 grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
 
+# An explicit session is exact; invalid or vanished targets create no worktree.
+: > "$tmp/tmux.log"
+delegate --session '$42' feat/session 'session task' > /dev/null
+grep -Fq 'new-window -d -t $42 -n feat/session' "$tmp/tmux.log" || fail 'explicit session target'
+for target in '$99' name; do
+  if delegate --session "$target" feat/missing-session task 2>/dev/null; then fail 'accepted invalid session'; fi
+done
+if delegate --session '$42' --pane feat/missing-session task 2>/dev/null; then fail 'accepted pane/session conflict'; fi
+[[ ! -e $tmp/worktrees/feat/missing-session ]] || fail 'created worktree for invalid session'
+
 echo 'PASS: agent-delegate'
+
+# Workers retain the selected relative directory in the new worktree.
+mkdir -p 'docs with spaces'
+printf tracked > 'docs with spaces/readme'
+git add 'docs with spaces/readme'
+git -c user.name=t -c user.email=t@t commit -qm docs
+: > "$tmp/tmux.log"
+delegate --worktree-subdir 'docs with spaces' feat/subdir task > /dev/null
+grep -Fq -- "-c $tmp/worktrees/feat/subdir/docs with spaces -P" "$tmp/tmux.log" || fail 'lost worker subdirectory'
+: > "$tmp/tmux.log"
+if delegate --worktree-subdir missing feat/missing-dir task 2>/dev/null; then fail 'accepted missing subdirectory'; fi
+if delegate --worktree-subdir ../escape feat/escape task 2>/dev/null; then fail 'accepted escaping subdirectory'; fi
+if delegate --cwd "$tmp/repo" --worktree-subdir docs task 2>/dev/null; then fail 'accepted directory/subdir mix'; fi
+! grep -Eq '^(new-window|split-window)' "$tmp/tmux.log" || fail 'created pane with invalid subdirectory'

@@ -22,11 +22,12 @@ linked = base / 'linked with spaces'
 links = {
     '.codex/prompts/delegate.md': 'deploy/codex/prompts/delegate.md',
     '.local/share/agent-config/operations': 'deploy/operations',
+    '.local/share/agent-config/nvim': 'deploy/nvim',
     '.bob/rules/agent-config.md': 'deploy/AGENTS.md',
     '.claude/CLAUDE.md': 'deploy/AGENTS.md',
     '.codex/AGENTS.md': 'deploy/codex/AGENTS.md',
     **{f'.local/bin/{name}': f'bin/{name}' for name in (
-        'agent-send', 'agent-delegate', 'bob-delegate', 'codex-delegate', 'codex-ralph', 'agent-backlog')},
+        'agent-task', 'agent-send', 'agent-delegate', 'bob-delegate', 'codex-delegate', 'codex-ralph', 'agent-backlog')},
 }
 
 
@@ -58,7 +59,7 @@ git('branch', '-M', 'main')
 shutil.copyfile(installer, primary / 'install')
 for source in set(links.values()):
     path = primary / source
-    if source == 'deploy/operations':
+    if source in ('deploy/operations', 'deploy/nvim'):
         path.mkdir(parents=True)
         path /= 'reference.md'
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -6,14 +6,18 @@ set -euo pipefail
 # worktree with gwt-path (dotfiles), bind the selected shared task from this working
 # tree into it, and start claude there in a new tmux window. Focus stays in the
 # current pane. -m passes a model to claude, e.g. sonnet for routine tasks.
-usage() { echo 'Usage: agent-delegate [-m|--model <model>] [--pane] <new-branch> [prompt] | agent-delegate [-m|--model <model>] --cwd <directory> [--pane] <prompt>' >&2; exit 2; }
+usage() { echo 'Usage: agent-delegate [-m|--model <model>] [--pane | --session <ID>] [--worktree-subdir <relative-path>] <new-branch> [prompt] | agent-delegate [-m|--model <model>] --cwd <directory> [--pane | --session <ID>] <prompt>' >&2; exit 2; }
 model=
 directory=
 use_pane=
+session=
+worktree_subdir=.
 while (($#)); do
   case $1 in
     --cwd) [[ -n ${2:-} ]] || usage; directory=$2; shift 2 ;;
     --pane) use_pane=1; shift ;;
+    --worktree-subdir) [[ -n ${2:-} ]] || usage; worktree_subdir=$2; shift 2 ;;
+    --session) [[ -n ${2:-} ]] || usage; session=$2; shift 2 ;;
     -m|--model) [[ -n ${2:-} ]] || usage; model=$2; shift 2 ;;
     --) shift; break ;;
     *) break ;;
@@ -31,7 +35,15 @@ else
   prompt=${2:-}
 fi
 
+[[ $worktree_subdir != /* && /$worktree_subdir/ != */../* ]] || { echo 'Invalid --worktree-subdir' >&2; exit 2; }
+[[ -z $directory || $worktree_subdir == . ]] || { echo '--worktree-subdir requires branch mode' >&2; exit 2; }
+
 [[ -n ${TMUX:-} ]] || { echo 'agent-delegate: run it inside tmux' >&2; exit 1; }
+if [[ -n $session ]]; then
+  [[ -z $use_pane && $session =~ ^\$[0-9]+$ ]] || { echo '--session requires a tmux session ID and cannot combine with --pane' >&2; exit 2; }
+  resolved_session=$(tmux display-message -p -t "$session" '#{session_id}')
+  [[ $resolved_session == "$session" ]] || { echo "tmux session $session is unavailable; no fallback" >&2; exit 1; }
+fi
 if [[ -z $directory ]]; then
   command -v gwt-path >/dev/null || { echo 'agent-delegate: gwt-path not found' >&2; exit 127; }
   task_cli="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/agent-backlog"
@@ -63,11 +75,15 @@ if [[ -f $config ]]; then
     '.projects[$dir].hasTrustDialogAccepted = true' "$config" > "$config.agent-delegate.tmp"
   mv -- "$config.agent-delegate.tmp" "$config"
 fi
-session=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_id}')
-if [[ -n $use_pane ]]; then
-  pane=$(tmux split-window -d -b -t "${TMUX_PANE:?}" -c "$dir" -P -F '#{pane_id}')
-else
-  pane=$(tmux new-window -d -t "$session" -n "$branch" -c "$dir" -P -F '#{pane_id}')
+launch_dir=$dir
+if [[ -z $directory ]]; then
+  launch_dir=$(python3 "$helper" --worktree-directory "$dir" "$worktree_subdir")
 fi
-echo "agent-delegate: target $branch (pane $pane) at $dir; checking startup"
+[[ -n $session ]] || session=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_id}')
+if [[ -n $use_pane ]]; then
+  pane=$(tmux split-window -d -b -t "${TMUX_PANE:?}" -c "$launch_dir" -P -F '#{pane_id}')
+else
+  pane=$(tmux new-window -d -t "$session" -n "$branch" -c "$launch_dir" -P -F '#{pane_id}')
+fi
+echo "agent-delegate: target $branch (pane $pane) at $launch_dir; checking startup"
 exec python3 "$helper" ${helper_options[@]+"${helper_options[@]}"} -- "$pane" claude "$prompt" "$model"

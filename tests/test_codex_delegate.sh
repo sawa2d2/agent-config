@@ -71,7 +71,9 @@ else:
         print(os.environ.get('TMUX_ERROR', 'fixture permission denied'), file=sys.stderr)
         sys.exit(1)
     if a[0] == 'display-message':
-        if a[-1] == '#{session_id}': print('$7')
+        if a[-1] == '#{session_id}':
+            if a[a.index('-t') + 1] == '$99': sys.exit(1)
+            print('$42' if a[a.index('-t') + 1] == '$42' else '$7')
         elif a[-1] == '#{pid}': print('123')
         elif a[-1] == '#{pane_pid}': print('100')
         elif a[-1] == '#{pane_dead}': print(os.environ.get('DEAD', '0'))
@@ -82,7 +84,9 @@ else:
             print(os.environ.get('SERVER', '123') + '\\t' + token + '\\t' + os.environ.get('DEAD', '0'))
     elif a[0] in ('new-window', 'split-window'):
         directory = str(Path(a[a.index('-c') + 1]).resolve())
-        assert any(json.loads(line)['keyPath'] == 'projects.' + json.dumps(directory, ensure_ascii=False) + '.trust_level'
+        root_result = subprocess.run(['git', '-C', directory, 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        trusted = {directory, root_result.stdout.strip()} if root_result.returncode == 0 else {directory}
+        assert any(json.loads(line)['keyPath'] in {'projects.' + json.dumps(p, ensure_ascii=False) + '.trust_level' for p in trusted}
                    for line in (base / 'trust.log').read_text().splitlines())
         pane = '%' + uuid.uuid4().hex
         (base / ('dir-' + pane)).write_text(a[a.index('-c') + 1])
@@ -458,5 +462,30 @@ call('--cwd', str(plain), 'extra', 'arguments', ok=False)
 call('--cwd', str(plain / '.agent-handoff.md'), 'task', ok=False)
 call('--pane', 'feat/pane', 'branch pane')
 assert any(t['branch'] == 'feat/pane' for t in listing())
+task = launch('feat/session', 'session task', '--session', '$42')
+assert task['session'] == '$42'
+events = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
+assert any(e[:5] == ['new-window', '-d', '-t', '$42', '-n'] for e in events)
+before = listing()
+for options in [('--session', '$99'), ('--session', 'name'), ('--session', '$42', '--pane')]:
+    call(*options, 'feat/missing-session', 'Task', ok=False)
+assert listing() == before
+assert not (base / 'worktrees with spaces' / 'feat/missing-session').exists()
+call('--session', '$42', '--list', ok=False)
+(primary / 'docs with spaces').mkdir()
+(primary / 'docs with spaces/readme').write_text('tracked')
+git('add', 'docs with spaces/readme')
+git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'docs')
+task = launch('feat/subdir', 'task', '--worktree-subdir', 'docs with spaces')
+events = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
+window = [e for e in events if e[0] == 'new-window'][-1]
+assert window[window.index('-c') + 1] == str(Path(task['worktree']) / 'docs with spaces')
+assert Path(task['worktree']).name == 'subdir'
+before = len(events)
+call('--worktree-subdir', 'missing', 'feat/missing-dir', 'task', ok=False)
+call('--worktree-subdir', '../escape', 'feat/escape', 'task', ok=False)
+call('--cwd', str(plain), '--worktree-subdir', 'docs', 'task', ok=False)
+events = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()][before:]
+assert not any(e[0] in ('new-window', 'split-window') for e in events)
 print('PASS: Codex delegation launch, explicit repository selection, lifecycle, shared state and failures (fake agents/tmux)')
 PY

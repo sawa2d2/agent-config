@@ -122,6 +122,14 @@ Further documentation:
 - [Claude Code 1-hour cache writes](docs/claude-cache-writes.md)
 - [Isolating agent work under a dedicated user](docs/dev-user-isolation.md)
 
+## Delegation from Markdown
+
+Use `agent-task` and the on-demand Neovim `agent_config_delegate.visual()` module
+to review and send an exact Visual selection to the agent beside `plan.md`.
+`plan edit` opens the note and orchestration agent in a tmux cockpit. The dotfiles mapping owns invocation; this installer supplies the CLI and
+managed runtime link. See [Markdown delegation](docs/markdown-delegation.md) for
+configuration, scope rules, examples, and installation after merge.
+
 ## Delegation from chat
 
 After an authorized `./install` from the persistent original checkout, the
@@ -238,6 +246,12 @@ keeps focus, and also works in branch mode. Without it, a detached window is
 created as before. tmux is required in both modes. If a split fails (for example,
 insufficient space), the command fails without switching to another window or
 retrying; inspect any retained launch state before retrying.
+
+All three launchers accept `--session '$7'` to create a new window in that exact
+tmux session on the current server. Find IDs with
+`tmux list-sessions -F '#{session_id} #{session_name}'`. Session names are not
+accepted; a missing session fails without fallback. `--session` cannot combine
+with `--pane` or Codex management commands.
 
 Directory mode reuses the existing trust registration: Claude updates an existing
 `~/.claude.json`, Bob updates `~/.bob/trustedFolders.json`, and Codex registers the

@@ -173,7 +173,27 @@ def bob_prompt(pane, prompt):
     pane_alive(pane)
 
 
+def worktree_directory(root, subdir):
+    relative = Path(subdir)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise StartupError("--worktree-subdir must be a relative path without '..'")
+    base = Path(root).resolve()
+    target = (base / relative).resolve(strict=True)
+    if not target.is_dir() or not target.is_relative_to(base):
+        raise StartupError("Worktree subdirectory is missing or outside the new worktree")
+    return str(target)
+
+
 def main():
+    if sys.argv[1:2] == ["--worktree-directory"]:
+        try:
+            if len(sys.argv) != 4:
+                raise ValueError("Expected worktree root and relative subdirectory")
+            print(worktree_directory(sys.argv[2], sys.argv[3]))
+            return 0
+        except (ValueError, OSError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", action="store_true", help="use directory worker instructions")
     parser.add_argument("--no-limit", action="store_true", help="disable Bob's turn limit")

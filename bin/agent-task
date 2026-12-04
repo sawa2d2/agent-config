@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Resolve a bounded Markdown selection and send it to a paired orchestration agent.
+
+Protocol and supported Markdown: docs/markdown-delegation.md.
+"""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from agent_cockpit import directory, edit, pairing, routing, run_agent, send, workspace
+
+
+class Invalid(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Invalid(message)
+
+
+def scopes(lines):
+    nodes = [{"parent": None, "config": None}]
+    stack = [(0, 0)]
+    owners, config_lines = [], set()
+    fence = None
+    fields = None
+    owner = None
+    for index, line in enumerate(lines):
+        if fence:
+            closing = re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}\s*", line)
+            if fields is not None:
+                config_lines.add(index)
+                if not closing:
+                    match = re.fullmatch(r"(path|branch|session):[ \t]*(\S(?:.*\S)?)[ \t]*", line)
+                    require(match, f"Malformed agent-target field at line {index + 1}")
+                    key, value = match.groups()
+                    require(key not in fields, f"Duplicate field {key} at line {index + 1}")
+                    fields[key] = value
+            if closing:
+                if fields is not None:
+                    require(fields, "Empty agent-target block")
+                    nodes[owner]["config"] = fields
+                fence, fields = None, None
+        else:
+            heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+|$)", line)
+            if heading:
+                level = len(heading[1])
+                while stack[-1][0] >= level:
+                    stack.pop()
+                nodes.append({"parent": stack[-1][1], "config": None})
+                stack.append((level, len(nodes) - 1))
+            opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+            if opening:
+                marker, info = opening.groups()
+                fence = (marker[0], len(marker))
+                if info.strip() == "agent-target":
+                    owner = stack[-1][1]
+                    require(owner != 0, "agent-target must be under an ATX heading")
+                    require(nodes[owner]["config"] is None, "Multiple agent-target blocks in one heading scope")
+                    fields = {}
+                    config_lines.add(index)
+        owners.append(stack[-1][1])
+    require(fields is None, "Unclosed agent-target fence")
+    resolved = []
+    for owner in owners:
+        while owner and nodes[owner]["config"] is None:
+            owner = nodes[owner]["parent"]
+        resolved.append(owner)
+    return nodes, resolved, config_lines
+
+
+def git(path, *args):
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
+
+
+def prepare(request):
+    lines = request["lines"]
+    require(isinstance(lines, list) and lines and all(isinstance(s, str) and "\n" not in s and "\r" not in s and "\0" not in s for s in lines), "lines must be buffer lines without newlines or NUL")
+    # Zero-based UTF-8 byte positions, half-open; line mode includes each whole line.
+    start, end = request["start"], request["end"]
+    require(all(isinstance(p, list) and len(p) == 2 and all(type(n) is int for n in p) for p in (start, end)), "Invalid selection positions")
+    require(0 <= start[0] <= end[0] < len(lines), "Invalid selection lines")
+    kind = request["kind"]
+    require(kind in ("line", "character"), "Block selection is unsupported")
+    selected = lines[start[0]:end[0] + 1]
+    if kind == "character":
+        require(0 <= start[1] <= len(selected[0].encode()) and 0 <= end[1] <= len(selected[-1].encode()), "Invalid selection columns")
+        require(start[0] != end[0] or start[1] <= end[1], "Reversed selection")
+        if len(selected) == 1:
+            selected[0] = selected[0].encode()[start[1]:end[1]].decode()
+        else:
+            selected[0] = selected[0].encode()[start[1]:].decode()
+            selected[-1] = selected[-1].encode()[:end[1]].decode()
+    prompt = "\n".join(selected)
+    require(prompt.strip(), "Empty selection")
+    nodes, owners, config_lines = scopes(lines)
+    touched = set(range(start[0], end[0] + 1))
+    if kind == "character" and end[1] == 0 and end[0] > start[0]:
+        touched.remove(end[0])
+    require(not touched.intersection(config_lines), "Selection includes agent-target configuration")
+    targets = {owners[i] for i in touched}
+    require(len(targets) == 1, "Selection spans different target scopes")
+    config = nodes[targets.pop()]["config"] or {}
+    pair = pairing(request)
+    path = directory(config["path"]) if "path" in config else workspace()
+    route = routing(path)
+    session = config.get("session")
+    if session is not None:
+        require(re.fullmatch(r"\$[0-9]+", session), "session must be a tmux session ID such as $7")
+        result = subprocess.run(["tmux", "display-message", "-p", "-t", session, "#{session_id}"], capture_output=True, text=True)
+        require(result.returncode == 0 and result.stdout.strip() == session, f"tmux session {session} is unavailable; no fallback")
+    branch = config.get("branch")
+    if branch is not None:
+        require(route["mode"] == "worktree", "branch requires non-ignored Git work")
+        require(not branch.startswith(("-", "@")) and branch != "HEAD" and git(path, "check-ref-format", "--branch", branch).returncode == 0, "Invalid branch name")
+    return dict(prompt=prompt, agent=pair["agent"], path=str(path), branch=branch, session=session,
+                pair=pair, **route, source=request.get("source", "[unsaved buffer]"),
+                start=start, end=end, kind=kind,
+                git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"
+                if route["mode"] == "worktree" else "No delegated commit or push")
+
+
+def main():
+    try:
+        action = sys.argv[1] if len(sys.argv) >= 2 else ""
+        if action == "edit" and len(sys.argv) == 2:
+            return edit()
+        if action == "_agent" and len(sys.argv) == 4:
+            return run_agent(sys.argv[2], sys.argv[3])
+        require(action in ("prepare", "send") and len(sys.argv) == 2, "Usage: agent-task edit | prepare|send < request.json")
+        data = json.load(sys.stdin)
+        if action == "send" and data.get("confirmed") is not True:
+            print(json.dumps({"cancelled": True}))
+            return 0
+        task = prepare(data["request"])
+        if action == "prepare":
+            print(json.dumps(task, ensure_ascii=False))
+            return 0
+        require(task == data["reviewed"], "Reviewed task changed; prepare and review again")
+        try:
+            result = send(task)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise Invalid(f"Send failed; delivery may be uncertain. Inspect the paired agent before retrying. No automatic resend. {error}") from error
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
