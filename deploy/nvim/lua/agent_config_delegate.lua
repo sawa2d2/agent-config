@@ -227,8 +227,8 @@ function M.open(fresh, section_key)
   default_chat = default_chat or chat
   chat._cockpit.tab = tab
   chat._cockpit.editor = editor
-  require('agent_config_progress').watch(chat)
   vim.o.showtabline = 2
+  require('agent_config_progress').watch(chat)
   _G.AgentCockpitNew = M.new
   _G.AgentCockpitTabline = M.tabline
   vim.o.tabline = '%!v:lua.AgentCockpitTabline()'

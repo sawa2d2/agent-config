@@ -41,9 +41,9 @@ function M.watch(target)
     vim.cmd('belowright split')
     window = api.nvim_get_current_win()
     api.nvim_win_set_buf(window, buffer)
-    api.nvim_win_set_height(window, math.max(3, math.floor(vim.o.lines / 3)))
   end)
   vim.wo[window].winbar = 'Worker logs (human only)'
+  api.nvim_win_set_height(window, 8)
   vim.wo[window].number, vim.wo[window].relativenumber = false, false
   local timer = vim.uv.new_timer()
   local busy, stopped = false, false

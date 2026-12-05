@@ -61,6 +61,8 @@ assert(api.nvim_get_current_tabpage() == second._cockpit.tab)
 assert(api.nvim_get_current_win() == second._cockpit.editor)
 for _, target in ipairs({ first, second }) do
   local _, win = log_view(target)
+  assert(api.nvim_win_get_height(win) == 8,
+    'Worker log content height must be 8 lines, got ' .. api.nvim_win_get_height(win))
   assert(api.nvim_win_get_position(target.ui.winnr)[2] == api.nvim_win_get_position(win)[2])
   assert(api.nvim_win_get_position(win)[2] < api.nvim_win_get_position(target._cockpit.editor)[2])
   assert(api.nvim_win_get_position(target.ui.winnr)[1] < api.nvim_win_get_position(win)[1])
