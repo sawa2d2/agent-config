@@ -28,6 +28,7 @@ local function prompt(expected)
   wait_for(preview)
   local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
   assert(table.concat(lines, '\n'):find('Git authorization:', 1, true))
+  assert(lines[2]:find('Agent: ', 1, true), 'Keep adapter identity in opt-in preview')
   assert(table.concat({ unpack(lines, 9) }, '\n') == expected, vim.inspect(lines))
 end
 if vim.env.ACP_SCENARIO == 'no-agent' then
@@ -49,7 +50,11 @@ local plan_ctrl_c = vim.fn.maparg('<C-c>', 'n')
 vim.wo.number, vim.wo.relativenumber = true, true
 vim.o.statusline = '%f %m%r %= %l:%c'
 local chat = assert(module.open())
-assert(vim.api.nvim_win_get_position(chat.ui.winnr)[2] < vim.api.nvim_win_get_position(plan_window)[2], 'ACP must be left of plan.md')
+local function left_layout(target)
+  assert(vim.api.nvim_win_get_position(target.ui.winnr)[2] <
+    vim.api.nvim_win_get_position(target._cockpit.editor)[2], 'OCP must be left of notes in every tab')
+end
+left_layout(chat)
 assert(not vim.wo[chat.ui.winnr].number and not vim.wo[chat.ui.winnr].relativenumber, 'ACP must hide line numbers')
 assert(vim.wo[plan_window].number and vim.wo[plan_window].relativenumber, 'Keep plan.md window options')
 assert(vim.fn.maparg('<C-c>', 'n') == plan_ctrl_c, 'Keep plan.md keymaps')
@@ -80,6 +85,175 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario:find('restart-', 1, true) == 1 then
+  local plan = vim.api.nvim_win_get_buf(plan_window)
+  if scenario == 'restart-create' then
+    vim.api.nvim_buf_set_lines(plan, 0, -1, false, { '### Alpha', 'First', '### Beta', 'Second' })
+    vim.cmd('write')
+  else
+    vim.cmd('edit!')
+  end
+  local prior = scenario ~= 'restart-create' and vim.json.decode(table.concat(
+    vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n')) or nil
+  local ids = {}
+  for _, row in ipairs({ 2, 4 }) do
+    local target = module.route(plan, row, row)
+    left_layout(target)
+    if scenario == 'restart-failure' then
+      wait_for(function()
+        for _, message in ipairs(messages) do
+          if message:find('no fallback', 1, true) then return true end
+        end
+      end)
+      assert(not target.acp_connection:is_connected(), 'Failed resume must not create a replacement')
+      vim.cmd('qa!')
+      return
+    end
+    wait_for(function() return target.acp_connection:is_connected() end)
+    local id = target.acp_connection.session_id
+    assert(id ~= chat.acp_connection.session_id, 'Default must not resume a section session')
+    table.insert(ids, id)
+    if prior then
+      -- The second lifetime has reordered and renamed both headings.
+      assert(id == prior[row == 2 and 2 or 1], 'Section identity changed after restart')
+      assert(table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n'):find(
+        'Previous workspace answer ' .. id, 1, true), 'Restore corresponding history')
+    end
+    vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { 'Draft ' .. id })
+  end
+  assert(ids[1] ~= ids[2], 'Distinct sections must retain distinct sessions')
+  local first = module.route(plan, 2, 2)
+  assert(vim.api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Draft ' .. ids[1])
+  if not prior then
+    vim.fn.writefile({ vim.json.encode(ids) }, vim.env.TASK_BASE .. '/expected-sections')
+    local lines = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
+    vim.api.nvim_buf_set_lines(plan, 0, -1, false, {
+      lines[3]:gsub('Beta', 'Renamed Beta'), lines[4], lines[1]:gsub('Alpha', 'Renamed Alpha'), lines[2],
+    })
+    vim.api.nvim_buf_call(plan, function() vim.cmd('write') end)
+  else
+    assert(module.tabline():find('Renamed', 1, true))
+  end
+  vim.cmd('qa!')
+  return
+end
+if scenario == 'message-boundaries' then
+  local ns = vim.api.nvim_get_namespaces().AgentCockpitInput
+  local all = vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false)
+  local marks = vim.api.nvim_buf_get_extmarks(chat.bufnr, ns, 0, -1, { details = true })
+  assert(#marks == 3, 'Markdown in messages must not create role sections: ' .. vim.inspect(marks))
+  assert(marks[1][2] == 0 and marks[1][4].end_row == 9, vim.inspect(marks))
+  assert(marks[2][2] == chat.header_line - 1)
+  vim.api.nvim_buf_set_lines(chat.bufnr, 3, 4, false, { 'corrupt history' })
+  vim.wait(30, function() return false end)
+  assert(vim.deep_equal(all, vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false)))
+  local text = { 'Draft', '## Me', '```markdown', '## Assistant', '```', 'End of draft' }
+  vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, text)
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  keys('<C-s>')
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
+  local sent = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+  assert(sent == table.concat(text, '\n'), 'Message Markdown must stay literal: ' .. sent)
+  vim.cmd('qa!')
+  return
+end
+if scenario == 'tabs' then
+  vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '1'
+  local first_tab = vim.api.nvim_get_current_tabpage()
+  local plan = vim.api.nvim_win_get_buf(plan_window)
+  local function draft(target, text)
+    vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { text })
+  end
+  draft(chat, 'First unsent draft')
+  local section_lines = { '# Target', '```agent-target', 'path: ' .. vim.env.TASK_REPO,
+    'branch: feat/task', '```', '### UI', 'before 日本語 after', 'second line' }
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, section_lines)
+  local second = assert(module.route(plan, 7, 7))
+  left_layout(second)
+  local registered = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
+  assert(registered[6]:find('<!-- ocp:', 1, true))
+  assert(vim.bo[plan].modified, 'Registration must preserve unsaved changes')
+  assert(module.route(plan, 7, 7) == second, 'Repeated selection reuses the section')
+  registered[6] = registered[6]:gsub('UI', 'Renamed')
+  table.insert(registered, 6, 'Intro before moved section')
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, registered)
+  assert(module.route(plan, 8, 8) == second, 'Rename/move must preserve conversation')
+  assert(module.tabline():find('Renamed', 1, true))
+  local second_tab = vim.api.nvim_get_current_tabpage()
+  local second_editor = vim.api.nvim_get_current_win()
+  assert(vim.api.nvim_win_get_buf(second_editor) == plan, 'Tabs must share one plan buffer')
+  wait_for(function() return second.acp_connection:is_connected() end)
+  assert(chat.acp_connection.session_id == 'previous')
+  assert(second.acp_connection.session_id ~= 'previous')
+  draft(second, 'Second unsent draft')
+  vim.api.nvim_set_current_tabpage(first_tab)
+  assert(vim.api.nvim_buf_get_lines(chat.bufnr, -2, -1, false)[1] == 'First unsent draft')
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  keys('<C-s>')
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
+  assert(chat.current_request)
+  vim.api.nvim_set_current_tabpage(second_tab)
+  assert(vim.api.nvim_buf_get_lines(second.bufnr, -2, -1, false)[1] == 'Second unsent draft')
+  assert(module.tabline():find(' *', 1, true), 'Running tab must have indicator')
+  editor = second_editor
+  vim.api.nvim_set_current_win(second_editor)
+  local source_lines = registered
+  vim.api.nvim_win_set_cursor(0, { 8, 0 })
+  keys('VgD')
+  wait_for(preview)
+  local review = vim.api.nvim_get_current_buf()
+  assert(table.concat(vim.api.nvim_buf_get_lines(review, 0, -1, false), '\n'):find(second.acp_connection.session_id, 1, true))
+  -- A pending review cannot redirect to a newly active tab.
+  local yes = vim.fn.maparg('y', 'n', false, true).callback
+  vim.api.nvim_set_current_tabpage(first_tab)
+  yes()
+  assert(messages[#messages]:find('review again', 1, true))
+  vim.api.nvim_set_current_tabpage(second_tab)
+  vim.api.nvim_set_current_win(second_editor)
+  vim.api.nvim_win_set_cursor(0, { 8, 0 })
+  keys('VgD')
+  wait_for(preview)
+  keys('y')
+  wait_for(function()
+    local text = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+    return text:find(source_lines[8], 1, true) and not second.current_request
+  end)
+  assert(chat.current_request, 'Second conversation must run while first is pending')
+  assert(vim.api.nvim_buf_get_lines(second.bufnr, -2, -1, false)[1] == 'Second unsent draft',
+    vim.inspect(vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)))
+  local before = vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)
+  vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/release-previous')
+  wait_for(function() return not chat.current_request end)
+  assert(vim.api.nvim_get_current_tabpage() == second_tab, 'Background response must not switch tabs')
+  assert(vim.deep_equal(before, vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)), 'Response leakage')
+  assert(table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find('Only first conversation answer', 1, true))
+  assert(module.route(plan, 1, 1) == chat, 'Outside a section routes to default')
+  local all_notes = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
+  table.insert(all_notes, '### Renamed')
+  table.insert(all_notes, 'Other same-name section')
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, all_notes)
+  vim.api.nvim_set_current_win(second_editor)
+  vim.api.nvim_win_set_cursor(0, { #all_notes - 1, 0 })
+  keys('VgD')
+  prompt('### Renamed') -- The newly assigned marker is not part of this selection.
+  keys('n')
+  local third = module.route(plan, #all_notes, #all_notes)
+  left_layout(third)
+  wait_for(function() return third.acp_connection:is_connected() end)
+  assert(third ~= second and third.acp_connection.session_id ~= second.acp_connection.session_id)
+  assert(module.route(plan, 8, 8) == second)
+  assert(vim.api.nvim_buf_get_lines(second.bufnr, -2, -1, false)[1] == 'Second unsent draft')
+  local notes = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
+  vim.cmd('CockpitNew')
+  local manual = module.open()
+  left_layout(manual)
+  wait_for(function() return manual.acp_connection:is_connected() end)
+  assert(manual.acp_connection.session_id ~= third.acp_connection.session_id)
+  assert(vim.api.nvim_win_get_buf(manual._cockpit.editor) == plan)
+  assert(vim.deep_equal(notes, vim.api.nvim_buf_get_lines(plan, 0, -1, false)))
+  vim.cmd('qa!')
+  return
+end
 if scenario:find('input-protection', 1, true) == 1 then
   vim.api.nvim_set_current_win(chat.ui.winnr)
   local function lines() return vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false) end
@@ -133,9 +307,13 @@ if scenario:find('input-protection', 1, true) == 1 then
   assert(vim.deep_equal(lines(), original), 'Log update must preserve input and undo rejected deletion')
   local ns = vim.api.nvim_get_namespaces().AgentCockpitInput
   local marks = vim.api.nvim_buf_get_extmarks(chat.bufnr, ns, 0, -1, { details = true })
-  assert(#marks == 1 and marks[1][2] == heading, vim.inspect(marks))
-  assert(marks[1][4].hl_group == 'ColorColumn' and marks[1][4].hl_eol)
-  assert(marks[1][4].end_row == #original)
+  assert(#marks == 3, vim.inspect(marks))
+  assert(marks[1][2] == 0 and marks[1][4].hl_group == 'AgentCockpitMe')
+  assert(marks[1][4].end_row == 4, 'Historical Me must end at actual assistant boundary')
+  assert(marks[2][2] == heading - 1 and marks[2][4].hl_group == 'AgentCockpitMe')
+  assert(marks[2][4].end_row == #original and marks[2][4].hl_eol)
+  assert(marks[3][4].virt_text[1][1]:find('input', 1, true))
+  assert(vim.api.nvim_get_hl(0, { name = 'AgentCockpitMe' }).bg == 0xe6e6e6)
   -- Submit immediately after another forbidden edit, exercising the parser boundary.
   vim.cmd('normal! ggdd')
   keys('<C-s>')

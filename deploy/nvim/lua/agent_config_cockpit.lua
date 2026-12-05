@@ -32,6 +32,7 @@ local function presentation(chat)
         original = nil
       end
       vim.cmd('redrawstatus')
+      vim.cmd('redrawtabline')
     end
   end
   function ui:is_following()
@@ -94,7 +95,7 @@ local function presentation(chat)
   })
 end
 
-function M.attach(chat, workspace)
+function M.attach(chat, workspace, fresh, section_key)
   require('agent_config_input').attach(chat)
   presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
@@ -113,28 +114,60 @@ function M.attach(chat, workspace)
       vim.notify('agent-task: ' .. message, vim.log.levels.ERROR)
       return false
     end
-    if not self:can_list_sessions() or not self:can_load_session() then
+    local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/sections/' ..
+      vim.fn.sha256(chat.adapter.name)
+    local saved, association
+    if section_key then
+      association = directory .. '/' .. vim.fn.sha256(section_key) .. '.json'
+      if vim.uv.fs_stat(association) then
+        local ok, record = pcall(function()
+          return vim.json.decode(table.concat(vim.fn.readfile(association), '\n'))
+        end)
+        if not ok or type(record) ~= 'table' or record.key ~= section_key or
+            type(record.sessionId) ~= 'string' or record.sessionId == '' or type(record.cwd) ~= 'string' then
+          return fail('Invalid section session association: ' .. association)
+        end
+        if not self:can_load_session() then return fail('ACP agent must support session/load for section resume') end
+        saved = record
+        workspace = record.cwd
+        self._agent_config_workspace = workspace
+      end
+    end
+    if not fresh and (not self:can_list_sessions() or not self:can_load_session()) then
       return fail('ACP agent must support session/list and session/load for workspace resume')
     end
-    local latest, cursor
-    repeat
-      local result = self:send_rpc_request(self.METHODS.SESSION_LIST, { cwd = workspace, cursor = cursor })
-      if not result or type(result.sessions) ~= 'table' then return fail('Cannot list ACP sessions; no fallback') end
-      for _, session in ipairs(result.sessions) do
-        if session.cwd == workspace then
-          local timestamp = require('codecompanion.utils').timestamp_from_iso(session.updatedAt or '')
-          if not timestamp or type(session.sessionId) ~= 'string' then
-            return fail('Workspace session has no valid timestamp or ID; cannot choose the previous session')
-          end
-          if not latest or timestamp > latest.timestamp or
-              (timestamp == latest.timestamp and session.sessionId > latest.sessionId) then
-            latest = { sessionId = session.sessionId, timestamp = timestamp, title = session.title }
+    local latest, cursor = saved, nil
+    -- Default workspace resume must not attach a second chat to a section session.
+    local sections = {}
+    if not fresh then
+      for _, path in ipairs(vim.fn.glob(directory .. '/*.json', false, true)) do
+        local ok, record = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
+        if not ok or type(record) ~= 'table' or type(record.sessionId) ~= 'string' then
+          return fail('Invalid section session association: ' .. path)
+        end
+        if record.cwd == workspace then sections[record.sessionId] = true end
+      end
+    end
+    if not fresh then
+      repeat
+        local result = self:send_rpc_request(self.METHODS.SESSION_LIST, { cwd = workspace, cursor = cursor })
+        if not result or type(result.sessions) ~= 'table' then return fail('Cannot list ACP sessions; no fallback') end
+        for _, session in ipairs(result.sessions) do
+          if session.cwd == workspace and not sections[session.sessionId] then
+            local timestamp = require('codecompanion.utils').timestamp_from_iso(session.updatedAt or '')
+            if not timestamp or type(session.sessionId) ~= 'string' then
+              return fail('Workspace session has no valid timestamp or ID; cannot choose the previous session')
+            end
+            if not latest or timestamp > latest.timestamp or
+                (timestamp == latest.timestamp and session.sessionId > latest.sessionId) then
+              latest = { sessionId = session.sessionId, timestamp = timestamp, title = session.title }
+            end
           end
         end
-      end
-      -- codex-acp ends pagination with JSON null, which decodes to truthy vim.NIL.
-      cursor = result.nextCursor ~= vim.NIL and result.nextCursor or nil
-    until not cursor
+        -- codex-acp ends pagination with JSON null, which decodes to truthy vim.NIL.
+        cursor = result.nextCursor ~= vim.NIL and result.nextCursor or nil
+      until not cursor
+    end
     local params = { cwd = workspace, mcpServers = self.adapter_modified.defaults.mcpServers }
     local config = require('codecompanion.config')
     if params.mcpServers == 'inherit_from_config' and config.mcp.opts.acp_enabled then
@@ -156,6 +189,21 @@ function M.attach(chat, workspace)
     if latest then
       require('codecompanion.interactions.chat.acp.render').restore_session(chat, updates)
       if latest.title then chat:set_title(latest.title) end
+    end
+    if association and not saved then
+      -- Exclusive creation prevents simultaneous editors from replacing an identity.
+      -- A partial/invalid record fails closed on the next resume.
+      local ok, err = pcall(function()
+        vim.fn.mkdir(directory, 'p', 448)
+        local fd, message = vim.uv.fs_open(association, 'wx', 384)
+        assert(fd, message)
+        local bytes, write_error = vim.uv.fs_write(fd, vim.json.encode({
+          key = section_key, sessionId = result.sessionId, cwd = workspace,
+        }), 0)
+        vim.uv.fs_close(fd)
+        assert(bytes, write_error)
+      end)
+      if not ok then return fail('Cannot save section session association: ' .. tostring(err)) end
     end
     self.session_id = latest and latest.sessionId or result.sessionId
     return true

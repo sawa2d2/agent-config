@@ -14,6 +14,9 @@ if '--cli' in sys.argv:
     sys.exit(1 if scenario == 'login-failure' else 0)
 pending_prompt, cancellations, authentications = None, 0, 0
 session_id = 'previous'
+sessions_file = os.environ['TASK_BASE'] + '/section-sessions'
+def section_sessions():
+    return json.load(open(sessions_file)) if os.path.exists(sessions_file) else []
 
 for line in sys.stdin:
     request = json.loads(line)
@@ -47,6 +50,8 @@ for line in sys.stdin:
             dict(sessionId='other-workspace', cwd=os.environ['TASK_REPO'], updatedAt='2026-12-06T00:00:00Z'),
             dict(sessionId='older', cwd=os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE'], updatedAt='2026-12-01T00:00:00Z'),
             dict(sessionId='previous', cwd=os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE'], updatedAt='2026-12-05T00:00:00Z')])
+        if scenario.startswith('restart-'):
+            result['sessions'] += [dict(sessionId=value, cwd=os.getcwd(), updatedAt='2026-12-07T00:00:00Z') for value in section_sessions()]
         if os.environ.get('ACP_SCENARIO') == 'new':
             result = dict(sessions=[])
         if os.environ.get('ACP_SCENARIO') == 'list-failure':
@@ -58,28 +63,47 @@ for line in sys.stdin:
             result['sessions'] = []
     elif method == 'session/new':
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario in ('new', 'reset', 'reset-failure')
+        assert scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create')
         if scenario == 'reset-failure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
+        if scenario == 'tabs' or scenario == 'restart-create': session_id = 'fresh-' + str(os.getpid())
+        if scenario == 'restart-create':
+            saved = section_sessions() + [session_id]
+            with open(sessions_file, 'w') as stream: json.dump(saved, stream)
         result = dict(sessionId=session_id)
     elif method == 'session/load':
-        if os.environ.get('ACP_SCENARIO') == 'load-failure':
+        if scenario == 'load-failure' or (scenario == 'restart-failure' and params['sessionId'] != 'previous'):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='load failed'))), flush=True)
             continue
+        if scenario.startswith('restart-') and params['sessionId'] != 'previous':
+            assert params['sessionId'] in section_sessions()
+            session_id = params['sessionId']
         assert params['sessionId'] == session_id
         assert params['cwd'] == os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE']
         for kind, text in (('user_message_chunk', 'Previous workspace question'),
                            ('agent_message_chunk', 'Previous workspace answer')):
+            if scenario.startswith('restart-'): text += ' ' + session_id
+            if scenario == 'message-boundaries': text += '\n## Me\n```markdown\n## Assistant\n```\nStill same message'
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
-                sessionId='previous', update=dict(sessionUpdate=kind, content=dict(type='text', text=text))))), flush=True)
+                sessionId=session_id, update=dict(sessionUpdate=kind, content=dict(type='text', text=text))))), flush=True)
         result = {}
     elif method == 'session/prompt':
         assert params['sessionId'] == session_id
         text = '\n'.join(part['text'] for part in params['prompt'])
-        with open(os.environ['TASK_LOG'], 'w') as stream:
+        output = os.environ['TASK_LOG'] + '.' + str(os.getpid())
+        with open(output, 'w') as stream:
             json.dump(text, stream)
+        os.replace(output, os.environ['TASK_LOG'])
+        if scenario == 'tabs' and session_id == 'previous':
+            deadline = time.monotonic() + 10
+            while not os.path.exists(os.environ['TASK_BASE'] + '/release-previous'):
+                if time.monotonic() > deadline: raise AssertionError('First chat not released')
+                time.sleep(0.01)
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
+                                                content=dict(type='text', text='Only first conversation answer'))))), flush=True)
         if scenario == 'input-protection':
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',

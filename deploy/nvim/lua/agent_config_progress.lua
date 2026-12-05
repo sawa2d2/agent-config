@@ -38,8 +38,8 @@ function M.open(repo, cleanup)
       command('--list', function(tasks)
         local lines = { 'Repository: ' .. repo,
           'Explicit reports only; pane presence and turn-end do not imply progress/completion.',
-          cleanup and 'Auto cleanup: completed owned sole-pane windows (while this view is open).' or
-            'Read only. :CodexTasks! PATH enables automatic completed-window cleanup.',
+          cleanup and 'Auto cleanup: finalized owned sole-pane windows (while this view is open).' or
+            'Read only. :CodexTasks! PATH enables automatic finalized-window cleanup.',
           'Refresh: 3s / r. Close: q. Times are UTC.', '' }
         for _, result in ipairs(cleaned or {}) do
           if result.result ~= 'closed' then

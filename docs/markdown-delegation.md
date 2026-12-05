@@ -1,7 +1,7 @@
 # Plan cockpit
 
 `plan` (or `plan edit`) opens the existing CodeCompanion.nvim ACP client on the left
-and `~/cockpit-workspace/plan.md` on the right. The ACP chat hides line numbers
+and the shared `~/cockpit-workspace/plan.md` buffer on the right. The ACP chat hides line numbers
 and uses Ctrl+C in Normal, Insert and Visual mode to cancel a queued submission
 or current response and return to Normal mode without closing the chat or
 session. While idle it only returns to Normal mode; typed text is kept.
@@ -10,24 +10,63 @@ ACP update changes this to `Processing...`, and completion, error or cancellatio
 clears activity. Submission and every incoming output update show the latest
 output at the bottom, even after scrolling up to inspect earlier messages.
 Closing either the plan window or the ACP chat also closes its companion and
-exits Neovim when no other windows remain. It connects and automatically resumes
-the most recently updated ACP session for that exact canonical workspace and configured adapter. It sends **no prompt on opening**.
+exits Neovim when no other windows remain. The initial default conversation connects and automatically resumes
+the most recently updated ACP session for that exact canonical workspace and configured adapter, excluding sessions associated with subsections. It sends **no prompt on opening**.
 If there is no previous workspace session, it creates an empty session.
 Listing/loading failures stop explicitly; they never fall back to a fresh session.
 The adapter must support ACP `session/list` and `session/load`. Equal update
 timestamps are resolved by session ID. Other workspaces are excluded.
 
 Select a sentence with `V` (or characters with `v`) and press `<Space>ad` to
-submit once to that chat without confirmation by default. Set
+submit only that selection to its subsection conversation without confirmation by default. Set
 `AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
 selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
 `n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
 Normal-mode `<Space>aa` toggles the chat; `<Space>a` is only a key prefix.
-The chat remains available for follow-up conversation; repeated selections use
-the same ACP session. Sending an idea is not blanket implementation permission.
+Native Neovim tabs show conversation names, a running `*`, and `+` for a fresh
+independent conversation (`:CockpitNew`). Default, subsection and manual tabs all
+keep OCP on the left and notes on the right. All tabs share the same notes buffer;
+each retains its own ACP connection, history and unsent draft. New conversations
+always create a new ACP session, including while another response is running.
+Manual tabs do not create or register headings.
+
+A selection under a Markdown `###` heading opens/reuses that section's conversation
+and visibly switches to it. A later heading of level 1–3 ends the section;
+level 4–6 headings stay inside it, and fenced-code headings are ignored. Outside
+such a section, selections go to the default conversation. Selections crossing
+section boundaries are rejected. The selected text alone is sent.
+
+On first selection, an unmarked heading gains `<!-- ocp:STABLE_ID -->`. Identity
+is this ID plus the canonical notes document, independent of heading name or
+position. Rename/move and select again to reuse the session/draft and update its
+label. A short ID suffix distinguishes identical titles. Copied duplicate IDs
+produce an error: remove the copied marker before selecting again. A clean
+buffer saves the marker; existing unsaved changes stay unsaved. These identities
+are separate from `agent-task` completion IDs; ordinary prose needs no task ID.
+Section/session associations persist in the editor's state directory, scoped by
+canonical document, OCP ID and adapter. After restarting, selecting a section
+loads its exact existing ACP session and history, including after a heading
+rename or move. It never substitutes the latest workspace session on a failed
+section load. The original session workspace is retained. Tabs reopen on selection;
+unsent drafts remain editor-lifetime only. Manual `+` chats have no section identity
+and are not restored by section selection.
+
+All sent and current Me sections have a dedicated light-gray background. The
+current heading has a small input indicator; only its body is editable. Message
+roles come from renderer boundaries, so Markdown headings/code in a message
+cannot become history boundaries. Sending an idea is not blanket implementation permission.
 The orchestration/delegation instructions accompany a submitted selection only.
 No tmux pane is created to open the editor/chat. tmux is still needed for actual
 downstream delegation or explicit `session` validation.
+
+Inside tmux, one plan editor belongs to each tmux server/session. Running `plan`
+again in that session validates and switches to its existing live pane without
+a y/n prompt, even if a different workspace was requested. Different tmux
+sessions can open separate editors, with separate locks and Neovim sockets.
+A pane moved to another session is not followed from its original session;
+launching from its destination session reuses it. Unavailable owners are reported
+instead of navigating to an unvalidated pane. Outside tmux the canonical-plan singleton is
+unchanged. Each editor still supports independent conversation tabs.
 
 ## Start with a small note
 
@@ -286,7 +325,7 @@ Use `command -v plan` to check the active entry point.
 ## Delivery and verification limits
 
 With `AGENT_CONFIG_DELEGATE_CONFIRM=1`, the preview shows the entire selected
-text, adapter, CodeCompanion buffer,
+text, conversation label, adapter, ACP session ID, CodeCompanion buffer,
 canonical path, Git routing/authorization, branch, downstream tmux session and
 source lines. Submission (automatic by default, or Enter/`y`/`yes` with confirmation enabled)
 revalidates routing and submits routing metadata plus exactly
@@ -329,8 +368,15 @@ If unavailable, that integration test reports a skip. It covers rejection of
 unset/empty/invalid agent selections, all explicit selections, the side-by-side
 layout, response cancellation with Ctrl+C, chat cleanup when closing either
 cockpit window, startup without prompts, workspace resume, empty history, strict list/load failure, persistent
-selection delivery, cancellation and changed/busy session rejection. Live agent
+selection delivery, cancellation and changed/busy session rejection. Section tests cover
+registration, rename/move, duplicate IDs, scope/fences, same-name separation,
+concurrent distinct sessions and drafts, destination review, and renderer-based
+history highlighting/edit rejection. Live agent
 authentication, capability support and acceptance remain unverified.
+
+For a default-submission check, leave `AGENT_CONFIG_DELEGATE_CONFIRM` unset: a
+selection submits without a preview. The following separate preview/cancellation
+check deliberately opts in to confirmation.
 
 For an authorized live manual check with `AGENT_CONFIG_DELEGATE_CONFIRM=1`, open
 the sample, confirm no startup prompt
@@ -354,10 +400,20 @@ An old `running` report remains a dated report, not evidence of a live worker.
 Use `codex-delegate --repo PATH --status ID` for separate pane/Git observations
 and checks/commits. Stop/turn-end never completes a task.
 
-`:CodexTasks! /absolute/repository/path` additionally cleans completed windows on
+After exact `approved`/`A` authorization, the cockpit uses `agent-task finish`
+for finalization. Only a successful full `gfinish` return, verified squash evidence,
+and successful bound-plan completion qualify the corresponding worker for cleanup.
+The wrapper matches the launch ledger's explicit worktree and branch (and plan ID
+when bound); absent/ambiguous association leaves workers alone. It records durable
+finalization evidence, then cleans only that worker. Sending approval, a completed
+worker report, commit/push, cancellation or failed finalization cannot trigger it.
+The wrapper preserves `gfinish` approval checks and the durable finish-record
+protocol; direct `finish-success`/PR reconciliation do not trigger pane cleanup.
+
+`:CodexTasks! /absolute/repository/path` retries finalized-window cleanup on
 each refresh while the view is open. The equivalent one-shot CLI is
-`codex-delegate --repo PATH --cleanup-completed`. Only explicit `completed`
-reports qualify; failed, blocked, unreported and merely stopped tasks remain.
+`codex-delegate --repo PATH --cleanup-completed`. Only durable `finalized` evidence from the successful wrapper qualifies;
+worker reports alone never qualify.
 Cleanup checks the original tmux server, pane task token, original pane process, window ID and sole-pane
 condition inside tmux, then kills only that pane. Split delegations, legacy records
 without window identity, reused/moved panes and windows with extra panes are

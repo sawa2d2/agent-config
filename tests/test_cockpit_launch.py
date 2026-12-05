@@ -30,6 +30,8 @@ class Launch(unittest.TestCase):
         self.script('nvim', """
 with (base / 'editors').open('a') as stream:
     stream.write(os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE'] + '\\n')
+with (base / 'sockets').open('a') as stream:
+    stream.write(sys.argv[sys.argv.index('--listen') + 1] + '\\n')
 if os.environ.get('HOLD_EDITOR'):
     (base / 'ready').touch()
     sys.stdin.read()
@@ -43,7 +45,10 @@ with (base / 'tmux.log').open('a') as stream:
 if a[2] == 'display-message':
     if os.environ.get('MISSING_PANE'):
         sys.exit(1)
-    print('$7 %17 0')
+    pane = a[a.index('-t') + 1]
+    if os.environ.get('MISSING_OWNER') and pane == '%17': sys.exit(1)
+    session = ('$8' if os.environ.get('MOVED_PANE') else '$7') if pane == '%17' else os.environ.get('TEST_SESSION', '$7')
+    print(session + ' ' + pane + ' 0')
 elif os.environ.get('SWITCH_FAILURE'):
     sys.exit(1)
 """)
@@ -59,6 +64,7 @@ elif os.environ.get('SWITCH_FAILURE'):
                               capture_output=True, text=True, env=dict(self.env, **env), timeout=5)
 
     def start_owner(self, **env):
+        (self.base / 'ready').unlink(missing_ok=True)
         owner = subprocess.Popen([str(ROOT / 'bin/agent-task'), 'edit'],
                                  env=dict(self.env, HOLD_EDITOR='1', **env),
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -75,24 +81,50 @@ elif os.environ.get('SWITCH_FAILURE'):
     def commands(self):
         return [json.loads(line) for line in (self.base / 'tmux.log').read_text().splitlines()]
 
-    def test_enter_and_y_switch_without_opening_editor(self):
+    def test_same_session_switches_without_confirmation(self):
         self.start_owner()
-        for answer in ('\n', 'y\n'):
+        for answer in ('', 'n\n'):
             with self.subTest(answer=answer):
-                result = self.launch(answer)
+                result = self.launch(answer, TMUX_PANE='%18')
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn('OCP is already running for this plan.', result.stdout)
+                self.assertNotIn('[Y/n]', result.stdout)
                 self.assertEqual(self.commands()[-3:], [['select-pane', '-t', '%17'],
                                  ['select-window', '-t', '%17'], ['switch-client', '-t', '$7']])
         self.assertEqual((self.base / 'editors').read_text().splitlines(), [str(self.workspace)])
         self.assertEqual(self.plan.read_text(), '# Unchanged plan\n')
 
-    def test_n_exits_without_switch_or_editor(self):
+    def test_different_sessions_have_concurrent_editors_and_sockets(self):
         self.start_owner()
-        result = self.launch('n\n')
+        self.start_owner(TEST_SESSION='$8', TMUX_PANE='%18')
+        self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
+        self.assertEqual(len(set((self.base / 'sockets').read_text().splitlines())), 2)
+        for session, pane in (('$7', '%17'), ('$8', '%18')):
+            result = self.launch(TEST_SESSION=session, TMUX_PANE=pane)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.commands()[-1], ['switch-client', '-t', session])
+        self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
+
+    def test_moved_owner_is_not_followed_to_another_session(self):
+        self.start_owner()
+        result = self.launch(TMUX_PANE='%18', MOVED_PANE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('moved to another session', result.stdout)
+        self.assertFalse(any(command[0] == 'switch-client' for command in self.commands()))
+
+    def test_moved_owner_is_reused_from_destination_session(self):
+        self.start_owner()
+        result = self.launch(TEST_SESSION='$8', TMUX_PANE='%18', MOVED_PANE='1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len(self.commands()), 1)
+        self.assertEqual(self.commands()[-3:], [['select-pane', '-t', '%17'],
+                         ['select-window', '-t', '%17'], ['switch-client', '-t', '$8']])
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 1)
+
+    def test_unavailable_other_session_owner_does_not_block_new_editor(self):
+        self.start_owner()
+        result = self.launch(TEST_SESSION='$8', TMUX_PANE='%18', MISSING_OWNER='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('ignoring its unrelated session lock', result.stdout)
+        self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
 
     def test_missing_pane_errors_before_prompt_and_editor(self):
         self.start_owner()
@@ -104,31 +136,31 @@ elif os.environ.get('SWITCH_FAILURE'):
 
     def test_owner_without_tmux_errors_before_editor(self):
         self.start_owner(TMUX='', TMUX_PANE='')
-        result = self.launch()
+        result = self.launch(TMUX='', TMUX_PANE='')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('tmux pane is unavailable', result.stdout)
         self.assertFalse((self.base / 'tmux.log').exists())
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 1)
 
-    def test_symlink_alias_detects_same_plan_and_other_plan_starts_normally(self):
+    def test_same_session_reuses_editor_even_for_another_plan(self):
         self.start_owner()
         alias = self.base / 'alias'
         alias.mkdir()
         (alias / 'plan.md').symlink_to(self.plan)
         result = self.launch('n\n', AGENT_CONFIG_DELEGATE_WORKSPACE=str(alias))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('[Y/n]', result.stdout)
+        self.assertNotIn('[Y/n]', result.stdout)
         other = self.base / 'other'
         result = self.launch(AGENT_CONFIG_DELEGATE_WORKSPACE=str(other))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((other / 'plan.md').read_text(), '# Plan\n\n')
-        self.assertEqual((self.base / 'editors').read_text().splitlines(), [str(self.workspace), str(other)])
+        self.assertFalse(other.exists(), 'Reusing a pane must not create another workspace')
+        self.assertEqual((self.base / 'editors').read_text().splitlines(), [str(self.workspace)])
 
     def test_exit_releases_lock_and_preserves_editor_exit_code(self):
         for code in ('3', '0'):
             result = self.launch(EDITOR_EXIT=code)
             self.assertEqual(result.returncode, int(code), result.stdout + result.stderr)
-        self.assertFalse((self.base / 'tmux.log').exists())
+        self.assertTrue(all(command[0] == 'display-message' for command in self.commands()))
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
 
     def test_real_tmux_switch_on_private_server(self):
@@ -166,6 +198,11 @@ elif os.environ.get('SWITCH_FAILURE'):
         self.assertEqual(run('list-clients', '-F', '#{client_session}'), 'owner')
         self.assertEqual(run('display-message', '-p', '-t', 'owner', '#{pane_id}'), pane)
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 1)
+        other_pane = run('display-message', '-p', '-t', 'other', '#{pane_id}')
+        result = self.launch(TMUX_PANE=other_pane)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
+        self.assertEqual(len(set((self.base / 'sockets').read_text().splitlines())), 2)
 
     def test_switch_failure_is_reported_without_editor(self):
         self.start_owner()

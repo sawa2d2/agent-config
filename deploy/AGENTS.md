@@ -40,6 +40,7 @@ These govern all coding and maintenance work and override the process any skill,
 - The parent defines the exact commands, working directory, and scope, reviews exit statuses and failure evidence, and handles fixes and Git operations.
 - If delegation of a check is unavailable or fails, run it inline or report the blocker and unrun checks; missing results never count as a pass.
 - Iterate through implementation, testing, diagnosis, and fixes while making meaningful progress, until relevant tests pass.
+- During repeated small UI adjustments, keep focused regression checks; do not rerun already-passing heavy suites unless impact expands or failures justify it. Preserve risk-appropriate final merge checks.
 - Run executable checks yourself rather than handing them to the user, except slow or costly ones; give those as copy-paste commands with expected results.
 - Do not retry an unchanged failing operation without a concrete reason to expect a different result. A transient network error during a remote check (such as DNS resolution failure) is a concrete reason: wait 10 seconds, then retry the same operation once before reporting blocked. If that retry fails, report that verification could not be completed; cached tracking refs do not establish current remote state.
 - Try reasonable alternatives, but never bypass security controls, exceed granted permissions, or elevate privileges to pass tests without authorization.

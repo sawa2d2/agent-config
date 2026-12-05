@@ -100,6 +100,86 @@ git('branch', '-D', branch)
         self.cli('bind', data['id'])
         return data
 
+    def worker(self, task_id=None):
+        ledger = self.repo / '.codex-tasks'
+        ledger.mkdir(exist_ok=True)
+        exclude = self.repo / self.git('rev-parse', '--git-path', 'info/exclude')
+        with exclude.open('a') as stream:
+            stream.write('\n.codex-tasks/\n')
+        data = dict(id='a' * 32, branch='fix/fixture', worktree=str(self.repo),
+                    plan_task=task_id, pane='%22', window='@8', pane_pid='456', tmux_server='123',
+                    report=dict(state='completed', summary='Worker done, not merged'))
+        path = ledger / (data['id'] + '.json')
+        path.write_text(json.dumps(data))
+        tmux = self.bin / 'tmux'
+        tmux.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                        "from pathlib import Path\n"
+                        "Path(os.environ['HOME'], 'cleanup.json').write_text(json.dumps(sys.argv[1:]))\n"
+                        "print('closed')\n")
+        tmux.chmod(0o755)
+        return path
+
+    def test_worker_cleanup_only_after_successful_finish(self):
+        task = self.bound()
+        path = self.worker(task['id'])
+        # Completed worker reports, failed merges and cancelled merges cannot clean.
+        result = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--cleanup-completed'],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+        self.cli('finish', '--fail', ok=False)
+        self.cli('finish', '--cancel')
+        self.assertFalse((self.base / 'cleanup.json').exists())
+        self.assertNotIn('finalized', json.loads(path.read_text()))
+        # An unrelated finalized worker must not be included in targeted cleanup.
+        other = dict(json.loads(path.read_text()), id='b' * 32, branch='other', pane='%33',
+                     finalized=dict(kind='git-squash', commit='c' * 40))
+        other_path = path.parent / ('b' * 32 + '.json')
+        other_path.write_text(json.dumps(other))
+        self.cli('finish', '-y')
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['cleanup'], 'closed')
+        self.assertEqual(saved['finalized']['commit'], self.git('rev-parse', 'HEAD'))
+        self.assertEqual(saved['report']['state'], 'completed')
+        self.assertEqual(json.loads(other_path.read_text()), other)
+        args = json.loads((self.base / 'cleanup.json').read_text())
+        self.assertEqual(args[:4], ['if-shell', '-F', '-t', '%22'])
+        for guard in ('#{pid},123', '#{@codex_delegate_task},' + 'a' * 32,
+                      '#{window_id},@8', '#{pane_pid},456', '#{window_panes},1'):
+            self.assertIn(guard, args[4])
+
+    def test_unbound_worker_cleanup_uses_explicit_launch_identity(self):
+        path = self.worker()
+        self.cli('finish', '-y')
+        self.assertEqual(json.loads(path.read_text())['cleanup'], 'closed')
+        self.assertFalse((self.base / 'state/agent-config/plan-tasks').exists())
+
+    def test_ambiguous_worker_is_retained(self):
+        path = self.worker()
+        duplicate = dict(json.loads(path.read_text()), id='b' * 32)
+        (path.parent / ('b' * 32 + '.json')).write_text(json.dumps(duplicate))
+        self.cli('finish', '-y')
+        self.assertFalse((self.base / 'cleanup.json').exists())
+        self.assertNotIn('finalized', json.loads(path.read_text()))
+
+    def test_finalization_failure_after_merge_retains_worker(self):
+        task = self.bound()
+        path = self.worker(task['id'])
+        command = self.bin / 'gfinish'
+        command.write_text(command.read_text() + "sys.exit(9)\n")
+        self.cli('finish', '-y', ok=False)
+        self.assertFalse((self.base / 'cleanup.json').exists())
+        self.assertNotIn('finalized', json.loads(path.read_text()))
+
+    def test_failed_plan_archive_retains_worker(self):
+        task = self.bound()
+        path = self.worker(task['id'])
+        self.plan.write_text('Missing task marker\n')
+        self.cli('finish', '-y', ok=False)
+        self.assertFalse((self.base / 'cleanup.json').exists())
+        self.assertNotIn('finalized', json.loads(path.read_text()))
+        self.assertTrue(json.loads(self.cli('list').stdout)[0]['merged'])
+
     def test_partial_selection_delivers_text_without_completion(self):
         request, _ = self.selected()
         for start, end, kind in [([6, 0], [6, 0], 'line'),
@@ -241,6 +321,7 @@ git('branch', '-D', branch)
         (self.bin / 'gfinish').unlink()
         (self.bin / 'gfinish').symlink_to(os.environ['REAL_GFINISH'])
         data = self.bound()
+        worker = self.worker(data['id'])
         remote = self.base / 'remote.git'
         self.git('init', '--bare', '-q', '-b', 'main', str(remote))
         self.git('remote', 'add', 'origin', str(remote))
@@ -249,6 +330,7 @@ git('branch', '-D', branch)
         before = self.plan.read_bytes(), self.done.read_bytes()
         result = self.cli('finish', '-y', ok=False)
         self.assertIn('approved first', result.stderr)
+        self.assertFalse((self.base / 'cleanup.json').exists())
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
         self.env.pop('AGENT_APPROVAL_DIR')
         cancelled = subprocess.run([str(ROOT / 'bin/agent-task'), 'finish', '-m', 'cancelled'],
@@ -260,6 +342,7 @@ git('branch', '-D', branch)
         self.assertEqual(self.git('branch', '--show-current'), 'main')
         self.assertIn(data['id'], self.done.read_text())
         self.assertNotIn(data['id'], self.plan.read_text())
+        self.assertEqual(json.loads(worker.read_text())['cleanup'], 'closed')
 
     @unittest.skipUnless(os.environ.get('LEGACY_GFINISH'), 'set LEGACY_GFINISH')
     def test_installed_old_integrated_finish_through_wrapper(self):

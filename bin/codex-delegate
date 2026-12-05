@@ -141,13 +141,13 @@ def observe(data, root):
     return result
 
 
-def cleanup_completed(context):
-    """Close only a still-owned sole pane; never remove durable reports."""
+def cleanup_completed(context, task_id=None):
+    """Close only finalized, still-owned sole panes; retain durable reports."""
     results = []
     with writing(*context) as state:
         for path in sorted(state.glob("*.json")):
             data = read(path)
-            if (data.get("report") or {}).get("state") != "completed":
+            if not data.get("finalized") or (task_id and data["id"] != task_id):
                 continue
             if not data.get("window") or not data.get("pane_pid") or data.get("cleanup") == "closed":
                 continue

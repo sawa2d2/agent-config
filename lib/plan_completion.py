@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import re
 import subprocess
@@ -282,10 +283,8 @@ def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
     return 0
 
 
-def legacy_receipt(task_id, evidence):
-    data = json.loads(record(task_id).read_text())
-    if evidence['id'] != task_id or evidence['branch'] != data['branch']:
-        raise ValueError('wrapper task identity disagrees')
+def squash_receipt(evidence):
+    """Verify the wrapper's successful result, including older gfinish versions."""
     if git('show-ref', '--verify', '--quiet', evidence['branch'], check=False).returncode != 1:
         raise ValueError('feature branch remains or its removal could not be verified')
     changed = []
@@ -296,7 +295,45 @@ def legacy_receipt(task_id, evidence):
             changed.append((ref, current.stdout.strip()))
     if len(changed) != 1:
         raise ValueError('cannot identify the successful squash; no receipt recorded')
-    finish_record(task_id, *changed[0], feature_sha=evidence['feature'])
+    default_ref, merge_sha = changed[0]
+    parents = git('rev-list', '--parents', '-n', '1', merge_sha).stdout.split()
+    if len(parents) != 2:
+        raise ValueError('successful finalization requires a single-parent squash')
+    expected = git('merge-tree', '--write-tree', parents[1], evidence['feature']).stdout.splitlines()[0]
+    actual = git('rev-parse', merge_sha + '^{tree}').stdout.strip()
+    if actual != expected or actual == git('rev-parse', parents[1] + '^{tree}').stdout.strip():
+        raise ValueError('squash tree does not integrate the finalized feature work')
+    return dict(kind='git-squash', default_ref=default_ref, commit=merge_sha, feature=evidence['feature'])
+
+
+def legacy_receipt(task_id, evidence):
+    data = json.loads(record(task_id).read_text())
+    if evidence['id'] != task_id or evidence['branch'] != data['branch']:
+        raise ValueError('wrapper task identity disagrees')
+    receipt = squash_receipt(evidence)
+    finish_record(task_id, receipt['default_ref'], receipt['commit'], feature_sha=evidence['feature'])
+
+
+def worker_association(primary, branch, task_id):
+    # The launch ledger explicitly records both worktree and branch. Never use
+    # the latest worker, selection text, or branch disappearance as association.
+    ledger = Path(primary) / '.codex-tasks'
+    if not ledger.exists():
+        return None
+    delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    delegate['no_symlink'](ledger)
+    worktree = git('rev-parse', '--show-toplevel').stdout.strip()
+    matches = []
+    for path in ledger.glob('*.json'):
+        data = delegate['read'](path)
+        if data.get('worktree') == worktree and data.get('branch') == branch.removeprefix('refs/heads/'):
+            if task_id and data.get('plan_task') != task_id:
+                continue
+            matches.append(data['id'])
+    if len(matches) != 1:
+        print('No unique explicit worker association; worker cleanup skipped.')
+        return None
+    return delegate, delegate['repository'](), matches[0]
 
 
 def finish_success(task_id):
@@ -325,19 +362,29 @@ def finish(args):
     branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
+    worker = worker_association(primary, branch, task_id)
     evidence = dict(id=task_id, branch=branch, feature=feature, refs=before)
     environment = dict(os.environ, AGENT_TASK_FINISH_CONTEXT=json.dumps(evidence))
     status = subprocess.run(['gfinish', *args], env=environment).returncode
     os.chdir(primary)
-    if status or not task_id:
+    if status:
         return status
-    data = json.loads(record(task_id).read_text())
-    if not data.get('merged'):
-        if git('show-ref', '--verify', '--quiet', branch, check=False).returncode == 0:
-            print('Branch remains; no plan completion recorded.')
-            return 0
-        legacy_receipt(task_id, evidence)
-    return finish_success(task_id)
+    # gfinish cancellation can return zero. A retained branch is not success.
+    if git('show-ref', '--verify', '--quiet', branch, check=False).returncode == 0:
+        print('Branch remains; no completion or worker cleanup recorded.')
+        return 0
+    if task_id:
+        data = json.loads(record(task_id).read_text())
+        if not data.get('merged'):
+            legacy_receipt(task_id, evidence)
+        finish_success(task_id)
+    if worker:
+        receipt = squash_receipt(evidence)
+        delegate, context, worker_id = worker
+        delegate['update'](context, worker_id, finalized=receipt)
+        for result in delegate['cleanup_completed'](context, worker_id):
+            print('Worker cleanup: ' + json.dumps(result))
+    return 0
 
 
 def retarget(task_id, repo):

@@ -16,7 +16,7 @@ function M.mark(request, task)
   local b = buffer(task.source)
   local dirty = vim.bo[b].modified
   local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
-  if not vim.deep_equal(lines, request.lines) then
+  if not vim.deep_equal(lines, request.editor_lines or request.lines) then
     error('Plan buffer changed during submission; review the selection again')
   end
   local i = task.start + 1

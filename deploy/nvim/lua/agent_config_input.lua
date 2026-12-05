@@ -1,6 +1,8 @@
 -- CodeCompanion keeps history and input in one buffer. Reject edits outside
 -- the current input body before either submission parsing or another render.
 local M = {}
+local readers = setmetatable({}, { __mode = 'k' })
+local parser_installed = false
 
 function M.attach(chat)
   local api, buffer = vim.api, chat.bufnr
@@ -10,13 +12,68 @@ function M.attach(chat)
   local body = chat.header_line -- 1-based heading equals 0-based first body row
   local trusted, pending = 0, false
   local submitted = false
+  if chat.parsers then
+    readers[chat] = function()
+      if not body then return nil end
+      local lines = api.nvim_buf_get_lines(buffer, body, -1, false)
+      lines = require('codecompanion.interactions.chat.helpers').strip_context(lines)
+      local content = vim.trim(table.concat(lines, '\n'))
+      return content ~= '' and { content = content } or nil
+    end
+    if not parser_installed then
+      local parser = require('codecompanion.interactions.chat.parser')
+      local messages = parser.messages
+      parser.messages = function(target, start)
+        if readers[target] then return readers[target]() end
+        return messages(target, start)
+      end
+      parser_installed = true
+    end
+  end
+  local sections = body and { { row = body - 1, user = true } } or {}
+  local rendering = false
+  local function colors()
+    api.nvim_set_hl(0, 'AgentCockpitMe', { bg = '#e6e6e6', fg = '#242424' })
+  end
+  colors()
+  api.nvim_create_autocmd('ColorScheme', { group = group, callback = colors })
+  -- Capture the renderer's actual role boundaries, never Markdown in content.
+  local set_header = chat.ui.set_header
+  if set_header then
+    function chat.ui:set_header(lines, role)
+      if rendering then
+        table.insert(sections, { row = #lines, user = role == self.roles.user })
+      end
+      return set_header(self, lines, role)
+    end
+  end
+  if chat.builder then
+    local write = chat.builder._write
+    function chat.builder:_write(lines, opts, change)
+      local result = { write(self, lines, opts, change) }
+      if change.role_changed then
+        table.insert(sections, { row = self.state.current_header_line,
+          user = self.state.last_role == 'user' })
+      end
+      return unpack(result)
+    end
+  end
 
   local function highlight()
     api.nvim_buf_clear_namespace(buffer, ns, 0, -1)
-    if body and body < api.nvim_buf_line_count(buffer) then
-      api.nvim_buf_set_extmark(buffer, ns, body, 0, {
-        end_row = api.nvim_buf_line_count(buffer), hl_group = 'ColorColumn',
-        hl_eol = true, priority = 90,
+    local count = api.nvim_buf_line_count(buffer)
+    for index, section in ipairs(sections) do
+      local last = sections[index + 1] and sections[index + 1].row or count
+      if section.user and section.row < count and last > section.row then
+        api.nvim_buf_set_extmark(buffer, ns, section.row, 0, {
+          end_row = math.min(last, count), hl_group = 'AgentCockpitMe',
+          hl_eol = true, priority = 110,
+        })
+      end
+    end
+    if body and body > 0 and body <= count then
+      api.nvim_buf_set_extmark(buffer, ns, body - 1, 0, {
+        virt_text = { { ' ‹ input', 'Comment' } }, virt_text_pos = 'eol', priority = 120,
       })
     end
   end
@@ -76,6 +133,7 @@ function M.attach(chat)
       if trusted == 0 then restore() end
       trusted = trusted + 1
       local opts = ...
+      if name == 'render' then sections = {}; rendering = true end
       local result = { pcall(function(...)
         if name == 'ready_for_input' and submitted and not (opts and opts.auto_submit)
             and chat._last_role == 'user' then
@@ -86,6 +144,7 @@ function M.attach(chat)
         end
         return original(self, ...)
       end, ...) }
+      if name == 'render' then rendering = false end
       trusted = trusted - 1
       if input_boundary then
         if name == 'ready_for_input' and opts and opts.auto_submit then

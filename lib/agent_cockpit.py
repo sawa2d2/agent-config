@@ -77,19 +77,19 @@ def send(task, completion=None):
 
 def edit():
     home = workspace()
-    home.mkdir(parents=True, exist_ok=True)
     note = home / "plan.md"
-    if note.is_symlink() and not note.exists():
-        raise ValueError(f"Broken plan.md symlink: {note}")
-    if not note.exists():
-        with note.open("x", encoding="utf-8") as stream:
-            stream.write("# Plan\n\n")
-    if not note.is_file():
-        raise ValueError(f"plan.md is not a file: {note}")
-    # Resolve cloud-note symlinks too: two workspaces may edit the same plan.
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
     state.mkdir(parents=True, exist_ok=True)
-    identity = hashlib.sha256(os.fsencode(note.resolve())).hexdigest()
+    running = dict(pane=os.environ.get("TMUX_PANE"), tmux=os.environ.get("TMUX"))
+    session = None
+    if running['tmux']:
+        _, session = pane_session(running)
+        # One editor per server/session, even when another workspace is requested.
+        key = json.dumps([running['tmux'].split(',')[:2], session]).encode()
+    else:
+        # Outside tmux retain the canonical-plan singleton (including symlinks).
+        key = os.fsencode(note.resolve())
+    identity = hashlib.sha256(key).hexdigest()
     with (state / (identity + ".lock")).open("a+") as owner:
         try:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -99,17 +99,48 @@ def edit():
                 running = json.load(owner)
             except json.JSONDecodeError:
                 raise ValueError("OCP is already running for this plan, but its tmux pane is unavailable")
-            return existing_pane(running)
+            return existing_pane(running, session)
+        if session is not None:
+            # A live owner may have moved panes since taking its session lock.
+            # Inspect only held locks on this server; stale records do not own UI.
+            for path in state.glob('*.lock'):
+                if path.name == identity + '.lock':
+                    continue
+                with path.open('r') as candidate:
+                    try:
+                        fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        try:
+                            other = json.load(candidate)
+                        except json.JSONDecodeError:
+                            continue  # Another launch has not written its pane yet.
+                        if (other.get('tmux') or '').split(',')[:2] != running['tmux'].split(',')[:2]:
+                            continue
+                        try:
+                            _, current_session = pane_session(other)
+                        except ValueError:
+                            print('OCP owner pane is unavailable; ignoring its unrelated session lock.')
+                            continue
+                        if current_session == session:
+                            return existing_pane(other, session)
+        home.mkdir(parents=True, exist_ok=True)
+        if note.is_symlink() and not note.exists():
+            raise ValueError(f"Broken plan.md symlink: {note}")
+        if not note.exists():
+            with note.open("x", encoding="utf-8") as stream:
+                stream.write("# Plan\n\n")
+        if not note.is_file():
+            raise ValueError(f"plan.md is not a file: {note}")
         owner.seek(0)
         owner.truncate()
         server = str(state / (identity[:16] + ".sock"))
-        json.dump(dict(pane=os.environ.get("TMUX_PANE"), tmux=os.environ.get("TMUX")), owner)
+        json.dump(running, owner)
         owner.flush()
         # Keep the lock for the editor's lifetime; process exit releases it.
         return open_editor(home, note, server)
 
 
-def existing_pane(running):
+def pane_session(running):
     pane, server = running.get("pane"), running.get("tmux")
     error = "OCP is already running for this plan, but its tmux pane is unavailable"
     if not pane or not server:
@@ -121,14 +152,24 @@ def existing_pane(running):
     fields = result.stdout.split()
     if result.returncode or len(fields) != 3 or fields[1:] != [pane, "0"]:
         raise ValueError(error)
-    try:
-        answer = input("OCP is already running for this plan. Switch to the existing pane? [Y/n] ")
-    except EOFError:
-        return 0
-    if answer.strip().lower() in ("", "y", "yes"):
-        for args in (["select-pane", "-t", pane], ["select-window", "-t", pane],
-                     ["switch-client", "-t", fields[0]]):
-            subprocess.run(command + args, check=True)
+    return command, fields[0]
+
+
+def existing_pane(running, session=None):
+    command, destination = pane_session(running)
+    if session is not None and destination != session:
+        raise ValueError("OCP tmux pane moved to another session; refusing to switch")
+    if session is None:
+        try:
+            answer = input("OCP is already running for this plan. Switch to the existing pane? [Y/n] ")
+        except EOFError:
+            return 0
+        if answer.strip().lower() not in ("", "y", "yes"):
+            return 0
+    pane = running['pane']
+    for args in (["select-pane", "-t", pane], ["select-window", "-t", pane],
+                 ["switch-client", "-t", destination]):
+        subprocess.run(command + args, check=True)
     return 0
 
 

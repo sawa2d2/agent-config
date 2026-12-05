@@ -63,18 +63,23 @@ class Progress(unittest.TestCase):
                             launch='verified', updated_at='2026-01-01T00:00:00+00:00',
                             report=dict(state=state, summary='Persisted summary 日本語', checks='fixture passed',
                                         commits=[], reported_at='2026-01-01T00:00:00+00:00'))
+                if state == 'completed': data['finalized'] = dict(kind='git-squash', commit='f' * 40)
                 def save():
                     (ledger / (task_id + '.json')).write_text(json.dumps(data))
                 save()
                 return data, save
             complete, _ = task()
+            completed_only, save = task()
+            completed_only.pop('finalized')
+            save()
             no_report, save = task()
             no_report['report'] = None
+            no_report.pop('finalized')
             save()
             split_delegate, save = task()
             split_delegate['window'] = None
             save()
-            protected = [no_report, split_delegate]
+            protected = [no_report, split_delegate, completed_only]
             for state in ('running', 'needs-input', 'failed'):
                 data, _ = task(state)
                 tmux('set-option', '-w', '-t', data['pane'], '@agent_status', 'done')

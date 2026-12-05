@@ -1,0 +1,58 @@
+-- Conversation identities belong to Markdown sections, independently of tasks.
+local M = {}
+
+function M.register(buffer, first, last)
+  local lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+  local section, owners, ids = nil, {}, {}
+  local fence, width
+  for row, line in ipairs(lines) do
+    local indent, marks, tail = line:match('^( *)([`~]+)(.*)$')
+    local fenced = indent and #indent <= 3 and #marks >= 3 and
+      (marks:match('^`+$') or marks:match('^~+$'))
+    if fence then
+      if fenced and marks:sub(1, 1) == fence and #marks >= width and tail:match('^%s*$') then
+        fence = nil
+      end
+    elseif fenced then
+      fence, width = marks:sub(1, 1), #marks
+    else
+      local space, hashes, title = line:match('^( *)(#+)(.*)$')
+      if space and #space <= 3 and #hashes <= 6 and (title == '' or title:match('^%s')) then
+        title = vim.trim(title)
+        if #hashes <= 3 then section = nil end
+        if #hashes == 3 then
+          local id = title:match('<!%-%- ocp:([%w_-]+) %-%->')
+          if id and ids[id] then
+            error('Duplicate ocp ID at lines ' .. ids[id] .. ' and ' .. row ..
+              '; remove the copied <!-- ocp:... --> marker and select again')
+          end
+          if id then ids[id] = row end
+          title = vim.trim(title:gsub('%s*<!%-%- ocp:[%w_-]+ %-%->', ''):gsub('%s+#+%s*$', ''))
+          section = { id = id, row = row, title = title }
+        end
+      end
+    end
+    owners[row] = section or false
+  end
+  section = owners[first]
+  for row = first, last do
+    if owners[row] ~= section then error('Select content within one ### section (or outside all sections)') end
+  end
+  local path = vim.api.nvim_buf_get_name(buffer)
+  path = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ':p')
+  if not section then return { key = path .. '\ndefault', title = 'Default' } end
+  if not section.id then
+    if vim.api.nvim_buf_get_name(buffer) == '' then error('Save the notes document before registering a section') end
+    section.id = vim.fn.sha256(path .. tostring(vim.uv.hrtime()) .. tostring(math.random())):sub(1, 24)
+    local dirty = vim.bo[buffer].modified
+    vim.api.nvim_buf_set_lines(buffer, section.row - 1, section.row, false,
+      { lines[section.row] .. ' <!-- ocp:' .. section.id .. ' -->' })
+    if not dirty then vim.api.nvim_buf_call(buffer, function() vim.cmd('silent update') end) end
+  end
+  section.key = path .. '\n' .. section.id
+  -- Identical titles remain distinguishable without making their position identity.
+  section.label = vim.fn.strcharpart(section.title, 0, 15) .. ' · ' .. section.id:sub(1, 6)
+  return section
+end
+
+return M
