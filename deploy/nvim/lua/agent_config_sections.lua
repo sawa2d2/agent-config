@@ -4,7 +4,7 @@ local M = {}
 local function scan(buffer)
   local lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
   local section, owners, ids, sections = nil, {}, {}, {}
-  local fence, width
+  local fence, width, parent
   for row, line in ipairs(lines) do
     local indent, marks, tail = line:match('^( *)([`~]+)(.*)$')
     local fenced = indent and #indent <= 3 and #marks >= 3 and
@@ -20,6 +20,8 @@ local function scan(buffer)
       if space and #space <= 3 and #hashes <= 6 and (title == '' or title:match('^%s')) then
         title = vim.trim(title)
         if #hashes <= 3 then section = nil end
+        if #hashes == 1 then parent = nil end
+        if #hashes == 2 then parent = vim.trim(title:gsub('%s+#+%s*$', '')) end
         if #hashes == 3 then
           local id = title:match('<!%-%- ocp:([%w_-]+) %-%->')
           if id and ids[id] then
@@ -28,7 +30,7 @@ local function scan(buffer)
           end
           if id then ids[id] = row end
           title = vim.trim(title:gsub('%s*<!%-%- ocp:[%w_-]+ %-%->', ''):gsub('%s+#+%s*$', ''))
-          section = { id = id, row = row, title = title }
+          section = { id = id, row = row, title = title, parent = parent }
           table.insert(sections, section)
         end
       end
@@ -43,7 +45,7 @@ local function identify(buffer, section)
   path = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ':p')
   section.key = path .. '\n' .. (section.id or 'default')
   if section.id then
-    section.label = vim.fn.strcharpart(section.title, 0, 15) .. ' · ' .. section.id:sub(1, 6)
+    section.label = section.parent and (section.parent .. '-' .. section.title) or section.title
   end
   return section
 end

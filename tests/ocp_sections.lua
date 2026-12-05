@@ -14,7 +14,8 @@ assert(sections.register(b, 5, 7).key == first.key, 'Nested/fenced headings reta
 assert(not sections.register(b, 10, 10).id, 'Higher heading ends section')
 assert(not pcall(sections.register, b, 8, 10), 'Cross-section selection rejected')
 local second = sections.register(b, 12, 12)
-assert(second.id ~= first.id and second.key ~= first.key and second.label ~= first.label)
+assert(second.id ~= first.id and second.key ~= first.key)
+assert(first.label == 'Same' and second.label == 'End-Same')
 local marked = vim.api.nvim_buf_get_lines(b, 0, -1, false)
 marked[2] = marked[2]:gsub('Same', 'Renamed')
 table.insert(marked, 1, 'unsaved prose')
@@ -35,4 +36,16 @@ vim.api.nvim_buf_set_lines(b, 0, -1, false, marked)
 local ok, err = pcall(sections.register, b, 4, 4)
 assert(not ok and tostring(err):find('Duplicate ocp ID', 1, true))
 assert(vim.deep_equal(marked, vim.api.nvim_buf_get_lines(b, 0, -1, false)))
+local hierarchy = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_buf_set_name(hierarchy, vim.env.TASK_BASE .. '/hierarchy.md')
+vim.api.nvim_buf_set_lines(hierarchy, 0, -1, false, {
+  '### Alone <!-- ocp:alone -->', '  ## Parent ##', '#### Nested',
+  '```markdown', '## Fake', '```', '### Child ### <!-- ocp:child -->',
+  '## Nearest', '### Next <!-- ocp:next -->', '# New root', '### Orphan <!-- ocp:orphan -->',
+})
+local labels = sections.saved(hierarchy)
+assert(labels[1].label == 'Alone')
+assert(labels[2].label == 'Parent-Child', 'Use existing fence, indent, and closing-hash conventions')
+assert(labels[3].label == 'Nearest-Next', 'Use nearest level-2 parent')
+assert(labels[4].label == 'Orphan', 'Level-1 heading ends parent scope')
 vim.cmd('qa!')

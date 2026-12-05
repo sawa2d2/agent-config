@@ -159,7 +159,21 @@ function M.open(fresh, section_key)
   require('codecompanion.config').display.chat.window.pertab = true
   local editor = vim.api.nvim_get_current_win()
   local tab = vim.api.nvim_get_current_tabpage()
-  plan_buffer = plan_buffer or vim.api.nvim_get_current_buf()
+  if not plan_buffer then
+    plan_buffer = vim.api.nvim_get_current_buf()
+    vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufWritePost' }, {
+      buffer = plan_buffer,
+      callback = function()
+        local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
+        if not ok then notify(tostring(sections)); return end
+        for _, section in ipairs(sections) do
+          local target = routes[section.key]
+          if target then target._cockpit.label = section.label end
+        end
+        vim.cmd('redrawtabline')
+      end,
+    })
+  end
   serial = serial + 1
   chat = cc.chat({
     params = { adapter = chosen },

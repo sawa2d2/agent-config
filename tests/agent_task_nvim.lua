@@ -190,18 +190,24 @@ if scenario == 'tabs' then
     vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { text })
   end
   draft(chat, 'First unsent draft')
-  local section_lines = { '# Target', '```agent-target', 'path: ' .. vim.env.TASK_REPO,
+  local section_lines = { '## Parent', '```agent-target', 'path: ' .. vim.env.TASK_REPO,
     'branch: feat/task', '```', '### UI', 'before 日本語 after', 'second line' }
   vim.api.nvim_buf_set_lines(plan, 0, -1, false, section_lines)
   local second = assert(module.route(plan, 7, 7))
+  assert(second._cockpit.label == 'Parent-UI')
+  assert(module.tabline():find(' Parent-UI %T', 1, true), 'Display hierarchy without identity suffix')
   left_layout(second)
   local registered = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
   assert(registered[6]:find('<!-- ocp:', 1, true))
   assert(vim.bo[plan].modified, 'Registration must preserve unsaved changes')
   assert(module.route(plan, 7, 7) == second, 'Repeated selection reuses the section')
   registered[6] = registered[6]:gsub('UI', 'Renamed')
+  registered[1] = '## New Parent ##'
   table.insert(registered, 6, 'Intro before moved section')
   vim.api.nvim_buf_set_lines(plan, 0, -1, false, registered)
+  vim.api.nvim_exec_autocmds('TextChanged', { buffer = plan })
+  assert(second._cockpit.label == 'New Parent-Renamed', 'Refresh parent and child renames without routing')
+  assert(module.tabline():find(' New Parent-Renamed %T', 1, true))
   assert(module.route(plan, 8, 8) == second, 'Rename/move must preserve conversation')
   assert(module.tabline():find('Renamed', 1, true))
   local second_tab = vim.api.nvim_get_current_tabpage()
