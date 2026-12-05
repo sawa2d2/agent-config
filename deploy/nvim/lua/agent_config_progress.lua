@@ -33,6 +33,7 @@ function M.watch(target)
   local api = vim.api
   local buffer = api.nvim_create_buf(false, true)
   vim.bo[buffer].bufhidden = 'hide'
+  vim.bo[buffer].undolevels = -1
   vim.bo[buffer].modifiable = false
   vim.b[buffer].agent_config_human_only = true
   vim.b[buffer].agent_config_worker_logs = true
@@ -49,8 +50,11 @@ function M.watch(target)
   require('agent_config_actions').watch(target, window)
   local timer = vim.uv.new_timer()
   local busy, stopped = false, false
+  local displayed_lines
   local function show(lines)
     if stopped or not api.nvim_buf_is_valid(buffer) then return end
+    if vim.deep_equal(lines, displayed_lines) then return end
+    displayed_lines = lines
     vim.bo[buffer].modifiable = true
     api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
     vim.bo[buffer].modifiable = false

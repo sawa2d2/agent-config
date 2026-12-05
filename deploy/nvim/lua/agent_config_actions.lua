@@ -7,6 +7,7 @@ function M.watch(target, log_window)
   local api = vim.api
   local buffer = api.nvim_create_buf(false, true)
   vim.bo[buffer].bufhidden = 'hide'
+  vim.bo[buffer].undolevels = -1
   vim.bo[buffer].modifiable = false
   vim.b[buffer].agent_config_human_only = true
   vim.b[buffer].agent_config_actions = true
@@ -21,9 +22,12 @@ function M.watch(target, log_window)
   vim.wo[window].wrap = true
   local rows, busy, stopped = {}, false, false
   local timer = vim.uv.new_timer()
+  local displayed_lines
   local function show(lines, mapped)
     if stopped or not api.nvim_buf_is_valid(buffer) then return end
     rows = mapped or {}
+    if vim.deep_equal(lines, displayed_lines) then return end
+    displayed_lines = lines
     vim.bo[buffer].modifiable = true
     api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
     vim.bo[buffer].modifiable = false

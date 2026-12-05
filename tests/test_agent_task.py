@@ -163,6 +163,12 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Broken plan.md symlink', result.stdout)
 
+    def test_display_refresh(self):
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                 str(ROOT / 'tests/ocp_display_refresh.lua')],
+                                cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_headless_nvim(self):
         self.headless_nvim()
 
