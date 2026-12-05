@@ -45,13 +45,10 @@ def selection(request, workspace, fenced_lines):
         return None
     start = roots[-1]
     end = subtree(lines, start)
-    if first != start or last != end - 1:
+    # Any selected text inside a task belongs to its whole bullet subtree.
+    # Crossing its boundary must never associate an adjacent task's text.
+    if not start <= first <= last < end:
         return None
-    if request['kind'] == 'character':
-        if request['start'][1] != 0:
-            return None
-        if request['end'][0] == last and request['end'][1] != len(lines[last].encode()):
-            return None
     match = MARKER.search(lines[start])
     return dict(source=str(Path(source).resolve()), start=start, end=end,
                 id=match[1] if match else None,

@@ -310,20 +310,62 @@ git('branch', '-D', branch)
         self.assertNotIn('finalized', json.loads(path.read_text()))
         self.assertTrue(json.loads(self.cli('list').stdout)[0]['merged'])
 
-    def test_partial_selection_delivers_text_without_completion(self):
-        request, _ = self.selected()
+    def test_selection_inside_bullet_retains_owning_identity(self):
+        request, original = self.selected()
+        self.mark(original)
+        request['lines'] = self.plan.read_text().splitlines()
         for start, end, kind in [([6, 0], [6, 0], 'line'),
                                  ([5, 0], [5, 0], 'line'),
                                  ([5, 2], [6, 9], 'character'),
                                  ([5, 0], [6, 3], 'character')]:
             request.update(start=start, end=end, kind=kind)
             task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
-            self.assertIsNone(task['completion'])
+            self.assertEqual(task['completion']['id'], original['id'])
+            self.assertEqual((task['completion']['start'], task['completion']['end']), (5, 7))
             self.assertTrue(task['prompt'])
             sent = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
-            self.assertNotIn('completion', sent)
+            self.assertEqual(sent['completion']['id'], original['id'])
+            self.assertTrue(sent['content'].endswith(task['prompt']))
         request.update(start=[5, 0], end=[7, 0], kind='character')
         self.assertIsNotNone(json.loads(self.cli('prepare', data=dict(request=request)).stdout)['completion'])
+
+    def test_nested_selection_owns_whole_bullet_and_adjacent_bullets_have_distinct_ids(self):
+        for root in ('- task', '- [ ] task'):
+            with self.subTest(root=root):
+                self.plan.write_text('## Tasks\n' + root + '\n  continuation\n\n'
+                                     '  - child\n    - grandchild\n  - child sibling\n' + root + '\n')
+                # First submission starts on unmarked continuation text.
+                request, original = self.selected(index=2)
+                self.assertEqual((original['start'], original['end']), (5, 11))
+                self.mark(original)
+                request['lines'] = self.plan.read_text().splitlines()
+                for line in (6, 8, 9, 10):
+                    request.update(start=[line, 2], end=[line, 5], kind='character')
+                    task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+                    self.assertEqual(task['prompt'], request['lines'][line][2:5])
+                    self.assertEqual(task['completion']['id'], original['id'])
+                    self.assertEqual((task['completion']['start'], task['completion']['end']), (5, 11))
+                # Half-open selection may end at the next root's first column.
+                request.update(start=[9, 4], end=[11, 0])
+                task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+                self.assertEqual(task['completion']['id'], original['id'])
+                request['end'] = [11, 1]
+                self.assertIsNone(json.loads(self.cli('prepare', data=dict(request=request)).stdout)['completion'])
+                _, adjacent = self.selected(index=7)
+                self.assertNotEqual(adjacent['id'], original['id'])
+                self.assertEqual((adjacent['start'], adjacent['end']), (11, 12))
+                new_plan, new_done = move(self.plan.read_text(), '', original['id'])
+                self.assertTrue(new_plan.endswith(root + '\n'))
+                self.assertNotIn('continuation', new_plan)
+                self.assertIn('  - child\n    - grandchild\n  - child sibling\n', new_done)
+
+    def test_text_outside_eligible_bullet_has_no_task_identity(self):
+        request, _ = self.selected()
+        request['lines'] += ['# Outside', 'ordinary prose', '  indented prose',
+                             '- [x] completed', '  completed detail']
+        for line in (10, 11, 12, 13, 14):
+            request.update(start=[line, 0], end=[line, 0])
+            self.assertIsNone(json.loads(self.cli('prepare', data=dict(request=request)).stdout)['completion'])
 
     def squash(self):
         self.git('switch', '-q', 'main')

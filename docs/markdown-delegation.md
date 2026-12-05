@@ -99,11 +99,14 @@ trailing blank separators stay in the plan. `DONE_FILE` overrides the
 `~/cockpit-workspace/done.md` default. This is an explicit CLI action; manually checking a box in
 Vim does not archive it automatically.
 
-Git selections covering the entire subtree of one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
+Git selections within one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
 task identity. On submission the editor appends `<!-- agent-task:ID -->` to that
 item, preserving its text and children. A previously clean plan buffer saves
 the marker; existing unsaved edits remain unsaved. Save those edits to retain
-the identity after editor exit. Child-only and partial selections still deliver the requested text without a completion ID. Arbitrary prose, multiple-item selections and directory work
+the identity after editor exit. Continuation text, nested bullets and partial selections
+retain the owning top-level item's ID and whole subtree boundaries; only the selected
+text is sent. Adjacent top-level bullets remain separate tasks. Arbitrary prose,
+multiple-item selections and directory work
 are not automatically associated with a task. The selected item's originating
 canonical plan path, `DONE_FILE` destination (or `~/cockpit-workspace/done.md`), repository and
 editor address are retained under the existing XDG state directory. No whole
