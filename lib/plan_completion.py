@@ -240,13 +240,14 @@ def write_text(path, content):
         stream.write(content)
 
 
-def complete(task_id):
+def complete(task_id, delegate=None):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
         if not data.get('merged'):
             raise ValueError('completion requires a verified merge receipt')
         if data.get('completed'):
+            reconcile_plan_workers(data, delegate=delegate)
             print('Plan task already completed: ' + task_id)
             return
         binding = Path(data['binding'])
@@ -275,6 +276,7 @@ def complete(task_id):
             binding.unlink()
         data['completed'] = True
         write(path, data)
+    reconcile_plan_workers(data, delegate=delegate)
     print('Completed plan task ' + task_id)
 
 
@@ -379,7 +381,7 @@ def worker_association(primary, branch, task_id):
     return delegate, delegate['repository'](), matches[0]
 
 
-def finish_success(task_id):
+def finish_success(task_id, delegate=None):
     # Called after full success; only a previously verified receipt can archive.
     data = json.loads(record(task_id).read_text())
     if not data.get('merged') or not data.get('receipt'):
@@ -391,7 +393,7 @@ def finish_success(task_id):
     if Path(data['binding']).parent != common:
         raise ValueError('plan task is not bound to this repository')
     try:
-        complete(task_id)
+        complete(task_id, delegate=delegate)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise ValueError('merge succeeded; plan completion pending. Retry `agent-task complete ' + task_id + '`: ' + str(error)) from error
     return 0
@@ -414,17 +416,7 @@ def worker_description(data):
     return 'description unavailable; branch: ' + data['branch']
 
 
-def complete_worker(worker_id, recovery=True, delegate=None):
-    """Record only an explicitly finalized, unbound worker; never read a plan."""
-    if not re.fullmatch('[0-9a-f]{32}', worker_id):
-        raise ValueError('invalid worker identity')
-    if delegate is None:
-        delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
-    primary, _, _ = delegate['repository']()
-    data = delegate['read'](primary / '.codex-tasks' / (worker_id + '.json'))
-    receipt = data.get('finalized') or {}
-    if data['id'] != worker_id or data.get('plan_task') or receipt.get('kind') != 'git-squash':
-        raise ValueError('requires an explicitly finalized worker without a plan task')
+def verify_worker_receipt(receipt):
     commit, feature, default_ref = (receipt[k] for k in ('commit', 'feature', 'default_ref'))
     if (not re.fullmatch('[0-9a-f]{40,64}', commit)
             or not re.fullmatch('[0-9a-f]{40,64}', feature)
@@ -438,6 +430,80 @@ def complete_worker(worker_id, recovery=True, delegate=None):
     actual = git('rev-parse', commit + '^{tree}').stdout.strip()
     if actual != expected or actual == git('rev-parse', parents[1] + '^{tree}').stdout.strip():
         raise ValueError('worker receipt does not integrate the recorded feature')
+
+
+def reconcile_plan_workers(task, worker_id=None, delegate=None):
+    """Project completed, explicitly bound plan evidence into the worker ledger."""
+    if not task.get('completed') or not task.get('merged'):
+        raise ValueError('worker reconciliation requires completed plan evidence')
+    if delegate is None:
+        delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    context = delegate['repository']()
+    primary, common, _ = context
+    if worker_id is None and not (primary / '.codex-tasks').exists():
+        return
+    # A deleted linked worktree cannot be reopened; the persisted binding
+    # still identifies its repository, independently of pane/worktree presence.
+    if (Path(task['binding']).parent != common
+            or (Path(task['repo']).is_dir() and Path(git(
+                'rev-parse', '--path-format=absolute', '--git-common-dir',
+                cwd=task['repo']).stdout.strip()) != common)):
+        raise ValueError('plan completion belongs to a different repository')
+    receipt = task.get('receipt') or {}
+    if receipt.get('kind') != 'git-squash':
+        if worker_id:
+            raise ValueError('worker reconciliation requires a git-squash receipt')
+        return
+    with delegate['writing'](*context) as ledger:
+        paths = [ledger / (worker_id + '.json')] if worker_id else sorted(ledger.glob('*.json'))
+        for path in paths:
+            worker = delegate['read'](path)
+            if worker.get('plan_task') != task['id'] or 'refs/heads/' + worker['branch'] != task['branch']:
+                if worker_id:
+                    raise ValueError('worker and completed plan association disagree')
+                continue
+            if worker['id'] != path.stem:
+                raise ValueError('worker identity changed')
+            verify_worker_receipt(receipt)
+            if worker.get('finalized'):
+                if any(worker['finalized'].get(k) != receipt.get(k)
+                       for k in ('kind', 'default_ref', 'commit', 'feature')):
+                    raise ValueError('worker already has different finalization evidence')
+                continue
+            worker.update(finalized=receipt, updated_at=delegate['now']())
+            delegate['replace'](path, worker)
+
+
+def reconcile_worker(worker_id):
+    if not re.fullmatch('[0-9a-f]{32}', worker_id):
+        raise ValueError('invalid worker identity')
+    delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    primary, _, _ = delegate['repository']()
+    worker = delegate['read'](primary / '.codex-tasks' / (worker_id + '.json'))
+    if worker['id'] != worker_id or not worker.get('plan_task'):
+        raise ValueError('worker reconciliation requires an explicit plan association')
+    with locked():
+        task = json.loads(record(worker['plan_task']).read_text())
+        if task['id'] != worker['plan_task']:
+            raise ValueError('plan identity changed')
+        reconcile_plan_workers(task, worker_id, delegate=delegate)
+    print('Reconciled finalized worker ' + worker_id)
+    return 0
+
+
+def complete_worker(worker_id, recovery=True, delegate=None):
+    """Record only an explicitly finalized, unbound worker; never read a plan."""
+    if not re.fullmatch('[0-9a-f]{32}', worker_id):
+        raise ValueError('invalid worker identity')
+    if delegate is None:
+        delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    primary, _, _ = delegate['repository']()
+    data = delegate['read'](primary / '.codex-tasks' / (worker_id + '.json'))
+    receipt = data.get('finalized') or {}
+    if data['id'] != worker_id or data.get('plan_task') or receipt.get('kind') != 'git-squash':
+        raise ValueError('requires an explicitly finalized worker without a plan task')
+    verify_worker_receipt(receipt)
+    commit, feature = receipt['commit'], receipt['feature']
     marker = ' <!-- agent-worker:' + worker_id + ' -->'
     with locked():
         done = done_path()
@@ -465,6 +531,9 @@ def finish(args):
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
     worker = worker_association(primary, branch, task_id)
+    # Retain executable helpers before gfinish can delete this source worktree.
+    delegate = worker[0] if worker else (runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)
     evidence = dict(id=task_id, branch=branch, feature=feature, refs=before)
     environment = dict(os.environ, AGENT_TASK_FINISH_CONTEXT=json.dumps(evidence))
     status = subprocess.run(['gfinish', *args], env=environment).returncode
@@ -479,7 +548,7 @@ def finish(args):
         data = json.loads(record(task_id).read_text())
         if not data.get('merged'):
             legacy_receipt(task_id, evidence)
-        finish_success(task_id)
+        finish_success(task_id, delegate=delegate)
     if worker:
         receipt = squash_receipt(evidence)
         delegate, context, worker_id = worker
@@ -600,6 +669,8 @@ def reconcile():
 def command(action, args):
     if action == 'migrate-history' and len(args) <= 1:
         return migrate_history(*args)
+    if action == 'reconcile-worker' and len(args) == 1:
+        return reconcile_worker(args[0])
     if action == 'complete-worker' and len(args) == 1:
         return complete_worker(args[0])
     if action == 'retarget' and len(args) == 2:

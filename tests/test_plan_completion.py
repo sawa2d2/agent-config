@@ -121,6 +121,46 @@ git('branch', '-D', branch)
         tmux.chmod(0o755)
         return path
 
+    def test_reconcile_stale_worker_from_completed_plan_receipt(self):
+        task = self.bound()
+        path = self.worker(task['id'])
+        data = json.loads(path.read_text())
+        data['report'] = dict(state='needs-input', summary='Await deployment')
+        data['notifications'] = [dict(state='needs-input', delivery='pending')]
+        path.write_text(json.dumps(data))
+        self.cli('reconcile-worker', data['id'], ok=False)
+        self.assertEqual(json.loads(path.read_text()), data)
+        self.cli('finish', '-y')
+        completed = json.loads(path.read_text())
+        self.assertEqual(completed['report'], data['report'])
+        self.assertEqual(completed['notifications'], data['notifications'])
+        self.assertEqual(completed['finalized']['commit'], self.git('rev-parse', 'main'))
+        # Reproduce the historical discrepancy after branch/worktree deletion.
+        stale = dict(completed, worktree=str(self.base / 'deleted-worktree'))
+        del stale['finalized']
+        path.write_text(json.dumps(stale))
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.cli('reconcile-worker', data['id'])
+        repaired = path.read_bytes()
+        self.cli('reconcile-worker', data['id'])
+        self.assertEqual(path.read_bytes(), repaired)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.assertEqual(json.loads(repaired)['report'], data['report'])
+        # Different explicit identity and corrupted Git evidence fail closed.
+        record = self.base / 'state/agent-config/plan-tasks' / (task['id'] + '.json')
+        evidence = json.loads(record.read_text())
+        for change in (dict(branch='refs/heads/other'), dict(repo=str(self.base)),
+                       dict(completed=False), dict(receipt=dict(evidence['receipt'], feature=self.git('rev-parse', 'main^')))):
+            record.write_text(json.dumps(dict(evidence, **change)))
+            self.cli('reconcile-worker', data['id'], ok=False)
+            self.assertEqual(path.read_bytes(), repaired)
+        record.write_text(json.dumps(evidence))
+        # The existing completion retry also repairs older records, without archival.
+        path.write_text(json.dumps(stale))
+        self.cli('complete', task['id'])
+        self.assertIn('finalized', json.loads(path.read_text()))
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+
     def test_worker_cleanup_only_after_successful_finish(self):
         task = self.bound()
         path = self.worker(task['id'])
@@ -212,7 +252,7 @@ git('branch', '-D', branch)
         # Run the CLI from tracked source that gfinish actually removes.
         for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
                      'lib/plan_completion.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py'):
+                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -252,6 +292,32 @@ git('branch', '-D', branch)
         for guard in ('#{pid},123', '#{@codex_delegate_task},' + data['id'],
                       '#{window_id},@8', '#{pane_pid},456', '#{window_panes},1'):
             self.assertIn(guard, args[4])
+
+    def test_bound_worker_finish_after_source_worktree_removal(self):
+        task = self.bound()
+        for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
+                     'lib/plan_completion.py', 'lib/delegate_startup.py',
+                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py'):
+            target = self.repo / name
+            target.parent.mkdir(exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        self.git('add', 'bin', 'lib')
+        self.git('commit', '-qm', 'fixture source')
+        self.git('switch', '-q', 'main')
+        linked = self.base / 'linked'
+        self.git('worktree', 'add', '-q', str(linked), 'fix/fixture')
+        path = self.worker(task['id'])
+        data = json.loads(path.read_text())
+        data['worktree'] = str(linked)
+        path.write_text(json.dumps(data))
+        result = subprocess.run(['./bin/agent-task', 'finish', '-y'], cwd=linked,
+                                env=dict(self.env, PYTHONDONTWRITEBYTECODE='1'),
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(linked.exists())
+        self.assertEqual(json.loads(path.read_text())['finalized']['commit'], self.git('rev-parse', 'main'))
+        self.assertEqual(self.done.read_text().count('agent-task:' + task['id']), 1)
+        self.assertNotIn(task['id'], self.plan.read_text())
 
     def test_default_registration_and_pending_history_migration(self):
         self.env.pop('DONE_FILE')

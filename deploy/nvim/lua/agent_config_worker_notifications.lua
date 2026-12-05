@@ -75,7 +75,7 @@ function M.watch(target, watch_queue)
           if action == 'snapshot' then
             for _, worker in ipairs(vim.json.decode(result.stdout)) do
               local report = worker.report ~= vim.NIL and worker.report or nil
-              vim.notify('agent-task: Recovered worker ' .. worker.worker .. ' [last report: ' ..
+              vim.notify('agent-task: Recovered worker ' .. worker.worker .. ' [current state: ' ..
                 (report and report.state or 'unreported') .. ']: ' ..
                 vim.fn.strcharpart(report and report.summary or 'No explicit worker report; inspect before acting', 0, 1000) ..
                 '\nRepository: ' .. worker.repo ..

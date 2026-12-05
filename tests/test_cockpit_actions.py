@@ -86,6 +86,12 @@ class Actions(unittest.TestCase):
             self.assertEqual(len(call(**listing)), 1, 'Worker activity must not clear an action')
             tmux.write_text('#!/bin/sh\nprintf "999\\twrong\\t8\\n"\n')
             self.assertIsNone(call(**listing)[0]['window'])
+            records = {p.name: p.read_bytes() for p in Path(str(origin) + '.actions').glob('*.json')}
+            task['finalized'] = dict(kind='git-squash', commit='b' * 40)
+            path.write_text(json.dumps(task))
+            self.assertEqual(call(**listing), [])
+            self.assertEqual({p.name: p.read_bytes() for p in Path(str(origin) + '.actions').glob('*.json')}, records)
+
 
 
 if __name__ == '__main__':

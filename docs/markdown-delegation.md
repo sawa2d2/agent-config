@@ -429,6 +429,20 @@ When authorized, orchestration uses `codex-delegate --repo ROOT
 with `--worktree-subdir`. Directory work uses `--cwd PATH`; explicit sessions
 use `--session ID`. Existing delegate prompt-argv limits still apply.
 
+Newly discovered TODOs or unresolved follow-ups must be appended to the user's
+`plan.md` with sufficient context, preserving live buffers and user edits and
+avoiding duplicates. Read only relevant items. The user decides whether to keep
+or delete them; recording does not authorize execution or change approved
+completion archival. Do not copy all task history into the plan.
+
+After bound plan completion, the worker ledger is reconciled from the explicit
+plan association and verified squash receipt. Recover older stale workers with
+`agent-task reconcile-worker WORKER_ID` from the matching repository. This does
+not merge, archive or clean panes. Historical reports remain available;
+`codex-delegate --status` exposes `current_report`, and notification snapshots
+and Action Required omit obsolete requests after finalization. A missing pane
+or worktree, or a `completed` worker report, never proves finalization.
+
 Focused tests use isolated HOME/XDG directories, real Git and headless Neovim,
 and the installed CodeCompanion with a fake ACP server (no paid agent calls):
 
@@ -673,9 +687,9 @@ reopening the conversation retries polling after the cause is resolved. No
 automatic cleanup or transcript fallback is performed.
 
 On restoring a conversation, `codex-delegate --ocp snapshot` reads only its
-explicit origin index and worker reports. OCP shows the latest reported state
-(or `unreported`) to the user once; `running` is a last report, not proof of
-current process progress. This inspection neither submits model input nor
+explicit origin index and worker ledger. OCP shows verified `finalized` state
+when recorded, otherwise the latest report (or `unreported`) once; `running`
+is a last report, not proof of current process progress. This inspection neither submits model input nor
 changes notification delivery state. The existing poll/claim/complete/fail
 path then resumes pending completion delivery. Independent tmux workers are
 not stopped, restarted or duplicated when the plan editor exits. No pane

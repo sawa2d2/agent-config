@@ -36,6 +36,11 @@ and resolution. Unrelated input, worker completion, or navigation never resolves
 an item. Withdraw obsolete requests explicitly. Do not register ordinary work,
 status reports, synthetic checks already covered, or hypothetical approvals.
 These records grant no authorization; preserve the existing merge checks.
+Append newly discovered TODOs or unresolved follow-up work to the user's plan.md
+with enough context to resume, preserving editor buffers and user edits and
+avoiding duplicate entries. Record only real new follow-ups, not task history.
+The user decides whether to retain or delete them; do not silently drop or
+automatically execute them. Keep approved completion archival unchanged.
 Selection submission starts a conversation;
 it is not blanket authorization to implement or delegate every idea.
 """

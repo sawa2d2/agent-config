@@ -116,7 +116,7 @@ def update(context, task_id, **fields):
 
 
 def observe(data, root):
-    result = dict(data)
+    result = dict(data, current_report=worker_notifications.current_report(data))
     directory = data.get("worktree")
     result["worktree_exists"] = bool(directory and Path(directory).is_dir())
     result["pane_observation"] = "unavailable"
@@ -521,7 +521,8 @@ def main():
     if args.cleanup_completed:
         print(json.dumps(cleanup_completed(context), ensure_ascii=False, indent=2))
     elif args.list:
-        print(json.dumps([read(path) for path in sorted(state.glob("*.json"))], ensure_ascii=False, indent=2))
+        print(json.dumps([dict(data, current_report=worker_notifications.current_report(data))
+                          for path in sorted(state.glob("*.json")) for data in [read(path)]], ensure_ascii=False, indent=2))
     elif args.log or args.status or args.report:
         task_id = args.log or args.status or args.report
         if not re.fullmatch(r"[0-9a-f]{32}", task_id):

@@ -53,6 +53,7 @@ These govern all coding and maintenance work and override the process any skill,
 - When a multi-step command sequence recurs, propose a script so later runs cost one call.
 
 ## Handoff
+- Append real TODOs or unresolved follow-up work discovered during work to the user's `plan.md` with enough context to resume. Preserve live editor buffers and user edits, avoid duplicate entries, and read only relevant items. The user decides whether to retain or delete them; never silently drop or automatically execute them. Record newly discovered follow-ups, not all task history; keep approved completion archival unchanged.
 - For user-authorized future-task storage or consultation, read and follow the `backlog` skill and use `agent-backlog`; reading the backlog does not authorize starting its tasks.
 - Every turn resends the whole conversation: when a task is finished and the next request is unrelated, suggest a new session.
 - Keep work state in the repository (commits, plan files) so another agent or session can continue without the transcript.

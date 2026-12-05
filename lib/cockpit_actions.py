@@ -97,7 +97,8 @@ def command(request):
                 item = read(entry)
                 if item['origin'] != name:
                     raise ValueError('Action origin association changed')
-                if item['status'] == 'open':
+                if (item['status'] == 'open' and not (item.get('worker')
+                        and worker(name, item['worker']).get('finalized'))):
                     item['destination'] = identity
                     item['window'] = window(name, item['worker']) if item.get('worker') else None
                     items.append(item)

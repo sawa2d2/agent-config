@@ -32,6 +32,12 @@ def record(data, report):
             reported_at=report['reported_at'], delivery='pending'))
 
 
+def current_report(data):
+    if data.get('finalized'):
+        return dict(state='finalized', summary='Verified finalization: ' + data['finalized']['commit'])
+    return data.get('report')
+
+
 def command(api, action, request):
     if not isinstance(request, dict) or not isinstance(request.get('origin'), str):
         raise ValueError('Notification request requires an origin file')
@@ -46,9 +52,11 @@ def command(api, action, request):
         if data.get('ocp_origin') != name or data['id'] != binding['id']:
             raise ValueError('Worker origin association changed')
         if action == 'snapshot':
-            results.append(dict(worker=data['id'], repo=binding['repo'], report=data.get('report')))
+            results.append(dict(worker=data['id'], repo=binding['repo'], report=current_report(data), finalized=data.get('finalized')))
             continue
         if action == 'poll':
+            if data.get('finalized'):
+                continue
             for item in data.get('notifications', []):
                 if item['delivery'] != 'delivered':
                     results.append(dict(item, worker=data['id'], repo=binding['repo']))
@@ -59,6 +67,8 @@ def command(api, action, request):
         with api.writing(*api.repository()) as state:
             path = state / (data['id'] + '.json')
             data = api.read(path)
+            if action == 'claim' and data.get('finalized'):
+                raise ValueError('Worker finalized; notification is historical')
             item = next((n for n in data.get('notifications', []) if n['id'] == request['id']), None)
             if item is None:
                 raise ValueError('Unknown worker notification')

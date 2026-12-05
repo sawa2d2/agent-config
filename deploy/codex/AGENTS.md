@@ -53,6 +53,7 @@ These govern all coding and maintenance work and override the process any skill,
 - When a multi-step command sequence recurs, propose a script so later runs cost one call.
 
 ## Handoff
+- Append real TODOs or unresolved follow-up work discovered during work to the user's `plan.md` with enough context to resume. Preserve live editor buffers and user edits, avoid duplicate entries, and read only relevant items. The user decides whether to retain or delete them; never silently drop or automatically execute them. Record newly discovered follow-ups, not all task history; keep approved completion archival unchanged.
 - For user-authorized future-task storage or consultation, read and follow the `backlog` skill and use `agent-backlog`; reading the backlog does not authorize starting its tasks.
 - Every turn resends the whole conversation: when a task is finished and the next request is unrelated, suggest a new session.
 - Keep work state in the repository (commits, plan files) so another agent or session can continue without the transcript.
@@ -66,6 +67,13 @@ These govern all coding and maintenance work and override the process any skill,
 - Before reporting delegated status or telling the user to wait, inspect fresh explicit worker reports and relevant Git state; state missing evidence rather than infer progress. Distinguish implementation completion, verification, merge, and deployment.
 - Explain consequential decisions and deviations from existing workflows.
 - Summarize changes, verification results, and remaining limitations.
+
+## Cockpit Action Required
+
+- When an exact OCP origin is supplied, maintain user-action entries with `agent-task action` (JSON on stdin). Before asking for merge approval, implementation permission, a specification/design decision, or real user verification, send `{"op":"set","origin":"/exact/origin.json","title":"Task title","category":"decision","request":"Exact requested decision/action"}`. Categories are `merge`, `permission`, `decision`, `verification`. For verification include the operation and expected result; do not request synthetic checks already automated.
+- On resumption list the origin (`{"op":"list","origin":"/exact/origin.json"}`) to recover open IDs and avoid duplicates. Retain the returned action `id`; repeat `set` with that ID to update the same request. Include `worker` only for an explicitly associated worker. Pre-delegation discussions have no worker or plan requirement. Do not infer plan associations.
+- After handling the user's response to that item, send `{"op":"resolve","origin":"/exact/origin.json","id":"ACTION_ID","resolution":"Handled response and outcome"}`. Resolve withdrawals explicitly too. Unrelated messages, navigation, worker completion, stopping, and log prose must not create or clear entries. Keep unresolved items through pauses/restarts; mention IDs in handoffs.
+- Selecting an entry only opens its reply conversation. Registration/resolution never grants permission, sends a response, or changes the existing merge-approval checks. Without an exact origin, do not invent one. See `docs/markdown-delegation.md` for the protocol.
 
 ## Codex
 
