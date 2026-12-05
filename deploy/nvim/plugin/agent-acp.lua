@@ -189,6 +189,6 @@ codecompanion.setup({
   } },
 })
 
-vim.keymap.set("n", "<leader>a", "<cmd>CodeCompanionChat Toggle<cr>", {
+vim.keymap.set("n", "<leader>aa", "<cmd>CodeCompanionChat Toggle<cr>", {
   desc = "Toggle AI chat",
 })

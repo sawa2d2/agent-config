@@ -174,7 +174,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                    XDG_STATE_HOME=str(self.base/'state'), XDG_DATA_HOME=str(self.base/'data'),
                    XDG_CONFIG_HOME=str(self.base/'config'), XDG_CACHE_HOME=str(self.base/'cache'))
         cases = [('bob', scenario) for scenario in (
-            'resume', 'new', 'load-failure', 'list-failure', 'close-plan', 'close-plan-window',
+            'resume', 'new', 'editor-prefix', 'auto-send', 'auto-send-zero',
+            'load-failure', 'list-failure', 'close-plan', 'close-plan-window',
             'close-acp', 'close-acp-window', 'close-acp-chat', 'cancel-normal', 'cancel-insert',
             'reset', 'reset-failure', 'login', 'login-failure', 'login-unsupported', 'activity', 'prompt-error')]
         cases += [(choice, 'new') for choice in ('codex', 'claude', 'claude_code')]
@@ -198,6 +199,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                         env=selected_env,
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if scenario == 'editor-prefix':
+                    self.assertTrue((self.base/'prefix-completed').exists(), 'Editor exited at the partial <Space>a sequence')
                 if scenario == 'no-agent':
                     self.assertFalse(started.exists(), 'No agent process may start')
                     self.assertFalse(log.exists())
@@ -214,7 +217,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), int(scenario in ('new', 'reset', 'reset-failure')))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith('cancel-') or scenario in ('reset', 'activity', 'prompt-error'))
+                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith(('cancel-', 'auto-send')) or scenario in ('reset', 'activity', 'prompt-error'))
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

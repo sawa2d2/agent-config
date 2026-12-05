@@ -17,12 +17,15 @@ Listing/loading failures stop explicitly; they never fall back to a fresh sessio
 The adapter must support ACP `session/list` and `session/load`. Equal update
 timestamps are resolved by session ID. Other workspaces are excluded.
 
-Select a sentence with `V` (or characters with `v`), press `<Space>ad`, review,
-then press Enter, `y` or `yes` at `[Y/n]` to submit once to that chat.
-`n`, `no`, Escape, Ctrl+C and `q` cancel.
+Select a sentence with `V` (or characters with `v`) and press `<Space>ad` to
+submit once to that chat without confirmation by default. Set
+`AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
+selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
+`n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
+Normal-mode `<Space>aa` toggles the chat; `<Space>a` is only a key prefix.
 The chat remains available for follow-up conversation; repeated selections use
 the same ACP session. Sending an idea is not blanket implementation permission.
-The orchestration/delegation instructions accompany a confirmed selection only.
+The orchestration/delegation instructions accompany a submitted selection only.
 No tmux pane is created to open the editor/chat. tmux is still needed for actual
 downstream delegation or explicit `session` validation.
 
@@ -199,9 +202,11 @@ Use `command -v plan` to check the active entry point.
 
 ## Delivery and verification limits
 
-The preview shows the entire selected text, adapter, CodeCompanion buffer,
+With `AGENT_CONFIG_DELEGATE_CONFIRM=1`, the preview shows the entire selected
+text, adapter, CodeCompanion buffer,
 canonical path, Git routing/authorization, branch, downstream tmux session and
-source lines. Enter/`y`/`yes` revalidates routing and submits routing metadata plus exactly
+source lines. Submission (automatic by default, or Enter/`y`/`yes` with confirmation enabled)
+revalidates routing and submits routing metadata plus exactly
 the selected text, never surrounding prose. JSON is passed to the CLI on stdin;
 Neovim adds the resulting content directly to chat history and submits it without
 reparsing Markdown as CodeCompanion context tokens. A busy, closed, changed
@@ -243,7 +248,8 @@ cockpit window, startup without prompts, workspace resume, empty history, strict
 selection delivery, cancellation and changed/busy session rejection. Live agent
 authentication, capability support and acceptance remain unverified.
 
-For an authorized live manual check, open the sample, confirm no startup prompt
+For an authorized live manual check with `AGENT_CONFIG_DELEGATE_CONFIRM=1`, open
+the sample, confirm no startup prompt
 and the previous workspace history, cancel a selection, then submit a read-only
 question with `y`. Close and reopen to verify the same workspace conversation.
 

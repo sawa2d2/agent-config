@@ -49,7 +49,7 @@ Optional extras:
 ```bash
 bash scripts/install-bob-shell                    # IBM Bob Shell
 bash scripts/install-bob-ralph                    # experimental Bob Ralph runner
-bash scripts/install-nvim-acp && bash nix/apply   # Neovim CodeCompanion chat (<leader>a)
+bash scripts/install-nvim-acp && bash nix/apply   # Neovim CodeCompanion chat (<leader>aa)
 ```
 
 `scripts/install-nix-tools` (also run by `./install`) manages `claude-code`,
@@ -134,7 +134,8 @@ Further documentation:
 ## Delegation from Markdown
 
 Use `agent-task` and the on-demand Neovim `agent_config_delegate.visual()` module
-to review and send an exact Visual selection to the agent beside `plan.md`.
+to send an exact Visual selection to the agent beside `plan.md`. Set
+`AGENT_CONFIG_DELEGATE_CONFIRM=1` to enable the optional confirmation preview.
 `plan` (also `plan edit`) opens the note and a CodeCompanion ACP side chat, automatically
 resuming the previous workspace session without sending a startup prompt. The
 installer supplies the plan CLI and managed runtime link; dotfiles supplies the

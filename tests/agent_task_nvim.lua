@@ -1,6 +1,7 @@
 vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
 vim.opt.runtimepath:prepend(vim.env.CODECOMPANION_RUNTIME)
 vim.opt.runtimepath:prepend(vim.env.PLENARY_RUNTIME)
+vim.g.mapleader = ' '
 local messages = {}
 vim.notify = function(s) table.insert(messages, s) end
 vim.cmd('runtime plugin/agent-acp.lua')
@@ -79,6 +80,19 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario == 'editor-prefix' then
+  -- A partial leader sequence must not toggle the chat and close the cockpit.
+  keys('<Space>a')
+  vim.wait(50, function() return false end)
+  assert(vim.api.nvim_win_is_valid(plan_window) and vim.api.nvim_win_is_valid(chat.ui.winnr))
+  local completed = false
+  vim.keymap.set('n', '<Space>aX', function() completed = true end)
+  keys('<Space>aX')
+  assert(completed, 'The complete editor mapping must run')
+  vim.fn.writefile({ 'completed' }, vim.env.TASK_BASE .. '/prefix-completed')
+  vim.cmd('qa!')
+  return
+end
 if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 then
   vim.api.nvim_set_current_win(chat.ui.winnr)
   for _, key in ipairs({ '<Space>ac', '<Space>al' }) do
@@ -251,6 +265,21 @@ vim.fn.setreg('"', 'register stays')
 vim.fn.setreg('a', 'named register stays')
 local original, original_lines = source()
 vim.api.nvim_win_set_cursor(0, { 6, 7 })
+if scenario:find('auto-send', 1, true) == 1 then
+  vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = scenario == 'auto-send-zero' and '0' or nil
+  vim.keymap.set('x', '<Space>ad', module.visual)
+  keys('vll<Space>ad')
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
+  wait_for(function() return not chat.current_request end)
+  assert(not preview(), 'Default submission must skip the confirmation buffer')
+  local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+  assert(logged:sub(-#'日本語') == '日本語', 'Send exactly the selected text')
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(original, 0, -1, false), original_lines))
+  assert(vim.fn.getreg('"') == 'register stays' and vim.fn.getreg('a') == 'named register stays')
+  vim.cmd('qa!')
+  return
+end
+vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '1'
 keys('vllgD')
 prompt('日本語')
 keys('no')

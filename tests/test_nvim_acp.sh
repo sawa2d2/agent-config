@@ -23,19 +23,20 @@ fi
 command -v nvim > /dev/null || { echo 'SKIP: nvim configuration checks (nvim unavailable)'; exit 0; }
 cat > "$tmp/check.lua" <<'LUA'
 local source = assert(vim.env.ACP_SOURCE)
+vim.g.mapleader = " "
 local captured, messages
 package.loaded.codecompanion = { setup = function(config) captured = config end }
 vim.notify = function(message) table.insert(messages, message) end
 vim.fn.executable = function() error("Agent availability must not select an adapter") end
 local function check(choice, expected)
   captured, messages = nil, {}
-  pcall(vim.keymap.del, "n", "<leader>a")
+  pcall(vim.keymap.del, "n", "<leader>aa")
   vim.env.AGENT_CONFIG_ACP_AGENT = choice
   dofile(source)
   if not expected then
     assert(captured == nil, "must not configure an agent: " .. tostring(choice))
     assert(#messages == 1 and messages[1]:find("set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}", 1, true))
-    assert(vim.fn.maparg("<leader>a", "n") == "", "must not map chat without an agent")
+    assert(vim.fn.maparg("<leader>aa", "n") == "", "must not map chat without an agent")
     -- The cockpit must reject before loading/resolving CodeCompanion's default,
     -- even when the plugin configuration was not loaded or the workspace is bad.
     package.loaded.codecompanion = nil
@@ -52,7 +53,7 @@ local function check(choice, expected)
   assert(#messages == 0)
   local bob = captured.adapters.acp.bob()
   assert(vim.deep_equal(bob.commands.default, { "bob", "acp" }))
-  assert(vim.fn.maparg("<leader>a", "n"):find("CodeCompanionChat Toggle", 1, true))
+  assert(vim.fn.maparg("<leader>aa", "n"):find("CodeCompanionChat Toggle", 1, true))
 end
 package.loaded["codecompanion.adapters.acp.helpers"] = {}
 package.loaded["codecompanion.adapters"] = {
@@ -71,6 +72,18 @@ check("codex", "codex")
 check("claude", "claude_code")
 check("claude_code", "claude_code")
 check("bob", "bob")
+local toggles = 0
+vim.api.nvim_create_user_command("CodeCompanionChat", function(opts)
+  assert(opts.args == "Toggle")
+  toggles = toggles + 1
+end, { nargs = 1 })
+local function keys(s)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(s, true, false, true), "xt", false)
+end
+keys("<Space>a")
+assert(toggles == 0, "Partial <Space>a must not toggle chat")
+keys("<Space>aa")
+assert(toggles == 1, "Complete <Space>aa must toggle chat once")
 LUA
 ACP_SOURCE="$root/deploy/nvim/plugin/agent-acp.lua" ACP_COCKPIT="$root/deploy/nvim/lua/agent_config_delegate.lua" nvim --headless -u NONE -i NONE -l "$tmp/check.lua"
 echo 'PASS: Neovim ACP selection and isolated installation'

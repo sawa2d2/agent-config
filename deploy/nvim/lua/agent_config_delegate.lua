@@ -115,23 +115,13 @@ local function available(target, adapter, session)
   return true
 end
 
-local function preview(request, task, target, adapter, session, ticket)
-  local lines = {
-    'Send to cockpit? [Y/n] — Enter / y / yes sends; n / no / Esc / Ctrl+C cancels',
-    'Agent: ' .. adapter.name .. '  CodeCompanion buffer: ' .. target.bufnr,
-    'Path: ' .. task.path .. '  Routing: ' .. task.mode,
-    'Session: ' .. (task.session ~= vim.NIL and task.session or '(current session)') .. '  Branch: ' .. (task.branch ~= vim.NIL and task.branch or '(agent chooses if delegating)'),
-    'Source: ' .. task.source .. '  Lines: ' .. (task.start[1] + 1) .. '-' .. (task['end'][1] + 1),
-    'Git authorization: ' .. task.git_authorization,
-    'y submits once to the persistent CodeCompanion chat.', 'Full prompt:',
-  }
-  vim.list_extend(lines, vim.split(task.prompt, '\n', { plain = true }))
-  local buffer = scratch(lines)
+local function confirm_or_send(request, task, target, adapter, session, ticket)
+  local buffer
   local consumed = false
   local function answer(yes)
     if consumed then return end
     consumed = true
-    if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
+    if buffer and vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
     if not yes then notify('Cancelled'); return end
     if ticket ~= submission then notify('Cancelled'); return end
     if not available(target, adapter, session) then return end
@@ -151,6 +141,21 @@ local function preview(request, task, target, adapter, session, ticket)
       if not ok then notify('Submission failed; inspect chat before retrying: ' .. tostring(err)) end
     end)
   end
+  if vim.env.AGENT_CONFIG_DELEGATE_CONFIRM ~= '1' then
+    answer(true)
+    return
+  end
+  local lines = {
+    'Send to cockpit? [Y/n] — Enter / y / yes sends; n / no / Esc / Ctrl+C cancels',
+    'Agent: ' .. adapter.name .. '  CodeCompanion buffer: ' .. target.bufnr,
+    'Path: ' .. task.path .. '  Routing: ' .. task.mode,
+    'Session: ' .. (task.session ~= vim.NIL and task.session or '(current session)') .. '  Branch: ' .. (task.branch ~= vim.NIL and task.branch or '(agent chooses if delegating)'),
+    'Source: ' .. task.source .. '  Lines: ' .. (task.start[1] + 1) .. '-' .. (task['end'][1] + 1),
+    'Git authorization: ' .. task.git_authorization,
+    'y submits once to the persistent CodeCompanion chat.', 'Full prompt:',
+  }
+  vim.list_extend(lines, vim.split(task.prompt, '\n', { plain = true }))
+  buffer = scratch(lines)
   for _, key in ipairs({ 'y', 'yes', '<CR>' }) do
     vim.keymap.set('n', key, function() answer(true) end, { buffer = buffer })
   end
@@ -201,7 +206,7 @@ function M.visual()
       if task.prompt ~= table.concat(selected, '\n') then
         notify('Selection could not be represented exactly; nothing was sent'); return
       end
-      preview(request, task, target, adapter, session, ticket)
+      confirm_or_send(request, task, target, adapter, session, ticket)
     end)
   end
   resolve()
