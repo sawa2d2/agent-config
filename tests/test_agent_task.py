@@ -225,6 +225,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_request_queue(self):
         self.headless_nvim([('bob', case) for case in ('request-queue', 'request-rapid', 'queue-cli-error', 'queue-submit-error', 'queue-acp-error', 'queue-session-change')])
 
+    def test_queue_cancel_recovery(self):
+        self.headless_nvim([('bob', case) for case in ('recovery-failed', 'cancel-recovery', 'cancel-normal', 'cancel-insert')])
+
     def test_live_input_queue(self):
         self.headless_nvim([('bob', 'live-input')])
 
@@ -308,7 +311,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
+                expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

@@ -148,7 +148,7 @@ for line in sys.stdin:
                         time.sleep(0.01)
                 print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                     sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))))), flush=True)
-        if os.environ.get('ACP_SCENARIO', '').startswith('cancel-'):
+        if scenario.startswith('cancel-') and not (scenario == 'cancel-recovery' and cancellations):
             pending_prompt = request['id']
             continue
         result = dict(stopReason='end_turn')

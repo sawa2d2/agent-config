@@ -90,6 +90,10 @@ function M.queue()
     table.insert(lines, index .. '. ' .. entry.state .. (entry.error and (': ' .. entry.error) or ''))
     vim.list_extend(lines, vim.split(entry.prompt, '\n', { plain = true }))
   end
+  for index, entry in ipairs(target._cockpit.cancelled or {}) do
+    table.insert(lines, 'Cancelled ' .. index .. (entry.error and (': ' .. entry.error) or ''))
+    vim.list_extend(lines, vim.split(entry.prompt, '\n', { plain = true }))
+  end
   scratch(lines)
 end
 
@@ -270,10 +274,28 @@ function M.open(fresh, section_key)
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
     target._cockpit.sending = false
-    for _, entry in ipairs(target._cockpit.queue) do
-      failed(target, entry, 'Cancelled; inspect chat before resubmitting')
+    if target._cockpit.queue_timer then
+      target._cockpit.queue_timer:stop()
+      target._cockpit.queue_timer:close()
+      target._cockpit.queue_timer = nil
     end
+    local cancelled = target._cockpit.queue
+    -- Detach before stop() can complete a request: cancellation is not delivery.
+    target._cockpit.queue = {}
+    target._cockpit.cancelled = target._cockpit.cancelled or {}
+    for _, entry in ipairs(cancelled) do
+      if entry.state ~= 'Failed' then
+        failed(target, entry, 'Cancelled; inspect chat before resubmitting')
+      end
+      entry.state = 'Cancelled'
+      table.insert(target._cockpit.cancelled, entry)
+    end
+    -- ACP may have received these messages even without a completed response.
+    -- Keep them in history, but exclude them from the next prompt.
+    target:label_sent_items()
     if target.current_request or target.tool_orchestrator then target:stop() end
+    target.ui:unlock_buf()
+    vim.cmd('redrawtabline')
     vim.cmd('stopinsert')
     vim.cmd('normal! ' .. string.char(27))
   end, { buffer = target.bufnr, desc = 'Cancel ACP and return to Normal mode' })

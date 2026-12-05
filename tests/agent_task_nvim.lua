@@ -537,6 +537,72 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   vim.cmd('qa!')
   return
 end
+if scenario == 'recovery-failed' or scenario == 'cancel-recovery' then
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  local function compose(content)
+    vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { content })
+  end
+  local function prompts()
+    local result = {}
+    for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+      local event = vim.json.decode(line)
+      if event.method == 'session/prompt' then result[#result + 1] = event.params.prompt end
+    end
+    return result
+  end
+  local failed_entry, active_entry
+  local failures, completions = 0, 0
+  if scenario == 'recovery-failed' then
+    failed_entry = { prompt = 'Uncertain worker notification', content = 'Uncertain worker notification',
+      adapter = chat.adapter, session = 'previous', state = 'Failed',
+      error = 'Worker notification failed; inspect conversation and worker evidence before any manual resend' }
+    table.insert(chat._cockpit.queue, failed_entry)
+    assert(not chat.current_request and not chat._cockpit.sending and vim.bo[chat.bufnr].modifiable)
+  else
+    -- Deliver a queued entry so cancellation must fail, rather than complete, its notification.
+    compose('Active request')
+    chat._cockpit.sending = true
+    table.insert(chat._cockpit.queue, { prompt = 'Block drain', state = 'Failed' })
+    keys('<C-s>')
+    table.remove(chat._cockpit.queue, 1)
+    active_entry = chat._cockpit.queue[1]
+    active_entry.claim = function() end
+    active_entry.fail = function() failures = failures + 1 end
+    active_entry.complete = function() completions = completions + 1 end
+    chat._cockpit.sending = false
+    wait_for(function() return chat.current_request and #prompts() == 1 end)
+  end
+  compose('Queued user input 日本語')
+  keys('<C-s>')
+  assert(#chat._cockpit.queue == 2)
+  compose('Unsent draft 日本語')
+  keys('i<C-c>')
+  wait_for(function() return not chat.current_request and chat.status == '' end)
+  assert(#chat._cockpit.queue == 0, 'Ctrl+C must release the failed/active head and queued input')
+  assert(not chat._cockpit.sending and vim.bo[chat.bufnr].modifiable and vim.fn.mode() == 'n')
+  assert(require('agent_config_input').message(chat).content == 'Unsent draft 日本語', 'Keep draft in Me')
+  assert(not module.tabline():find('Queued', 1, true) and not module.tabline():find('Failed', 1, true))
+  if active_entry then assert(failures == 1 and completions == 0, 'Cancellation must not acknowledge delivery') end
+  vim.cmd('CockpitQueue')
+  local recovered = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  assert(recovered:find('Cancelled', 1, true) and recovered:find('Queued user input 日本語', 1, true))
+  if failed_entry then assert(recovered:find(failed_entry.error, 1, true), 'Keep uncertain delivery evidence') end
+  vim.cmd('close')
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  keys('<C-c>') -- Repeated cancellation must retain the recoverable text.
+  compose('Fresh request after cancellation')
+  keys('<C-s>')
+  wait_for(function() return not chat.current_request and #prompts() == (active_entry and 2 or 1) end)
+  local sent = prompts()
+  assert(#sent == (active_entry and 2 or 1), 'Never resend cancelled requests')
+  assert(#sent[#sent] == 1 and sent[#sent][1].text == 'Fresh request after cancellation', vim.inspect(sent))
+  assert(#chat._cockpit.cancelled == 2)
+  assert(chat._cockpit.cancelled[2].prompt == 'Queued user input 日本語')
+  if active_entry then assert(failures == 1 and completions == 0) end
+  assert(require('agent_config_input').message(chat) == nil, 'New send must finish with usable empty Me')
+  vim.cmd('qa!')
+  return
+end
 if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   vim.api.nvim_set_current_win(chat.ui.winnr)
   local message = { role = 'user', content = 'Cancel this fake response' }
