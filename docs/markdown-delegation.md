@@ -352,8 +352,20 @@ source lines. Submission (automatic by default, or Enter/`y`/`yes` with confirma
 revalidates routing and submits routing metadata plus exactly
 the selected text, never surrounding prose. JSON is passed to the CLI on stdin;
 Neovim adds the resulting content directly to chat history and submits it without
-reparsing Markdown as CodeCompanion context tokens. A busy, closed, changed
-adapter or changed ACP session is rejected. Cancellation does not submit.
+reparsing Markdown as CodeCompanion context tokens. Busy conversations retain
+additional selections in submission order. Eligible plan selections register their
+existing/new task identity and add the marker on acceptance, before waiting for ACP.
+The tab shows `Queued N` (excluding the running request); `:CockpitQueue` shows
+pending text and failures. Delivery resumes in the selected conversation after the
+current turn finishes, even if another tab is active. No worker is launched by
+queueing: the existing conversation still decides delegation under the usual rules.
+
+CLI, submission, ACP and changed-session failures remain visible and stop that
+conversation's queue. Requests are not retried automatically: inspect the chat and
+`:CockpitQueue` before resubmitting to avoid duplicate work. Ctrl+C cancels the
+current request and marks pending selections cancelled. The queue is editor-local
+and is not restored after closing Neovim; task identity records/markers persist
+under the existing save rules (unsaved plan edits remain unsaved).
 
 `agent-task prepare` accepts `{"request": ...}` on stdin: `lines`, `kind`
 (`line`/`character`), `start`/`end` (`[zero-based line, UTF-8 byte column]`,
@@ -389,7 +401,8 @@ If unavailable, that integration test reports a skip. It covers rejection of
 unset/empty/invalid agent selections, all explicit selections, the side-by-side
 layout, response cancellation with Ctrl+C, chat cleanup when closing either
 cockpit window, startup without prompts, workspace resume, empty history, strict list/load failure, persistent
-selection delivery, cancellation and changed/busy session rejection. Section tests cover
+selection delivery, cancellation, changed-session rejection, busy FIFO queueing,
+rapid submissions, persisted markers, background-tab delivery and visible failures. Section tests cover
 registration, rename/move, duplicate IDs, scope/fences, same-name separation,
 concurrent distinct sessions and drafts, destination review, and renderer-based
 history highlighting/edit rejection. Live agent

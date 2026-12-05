@@ -539,6 +539,98 @@ vim.fn.setreg('"', 'register stays')
 vim.fn.setreg('a', 'named register stays')
 local original, original_lines = source()
 vim.api.nvim_win_set_cursor(0, { 6, 7 })
+if scenario == 'request-queue' or scenario == 'request-rapid' or scenario:find('queue-', 1, true) == 1 then
+  vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = nil
+  -- Hold an actual ACP prompt open before selecting two additional plan tasks.
+  keys('VgD')
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
+  assert(chat.current_request)
+  vim.api.nvim_set_current_win(editor)
+  local plan = vim.fn.bufadd(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
+  vim.fn.bufload(plan)
+  vim.api.nvim_win_set_buf(editor, plan)
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, {
+    '# Tasks', '```agent-target', 'path: ' .. vim.env.TASK_REPO, '```', '- First queued task', '- Second queued task',
+  })
+  vim.cmd('write!')
+  local system = vim.system
+  if scenario == 'queue-cli-error' then
+    vim.system = function(command, opts, callback)
+      if command[2] == 'send' then
+        callback({ code = 1, stdout = '{"error":"test CLI failure"}', stderr = '' })
+        return {}
+      end
+      return system(command, opts, callback)
+    end
+  end
+  for row = 5, 6 do
+    vim.api.nvim_win_set_cursor(editor, { row, 0 })
+    keys('VgD')
+    if scenario ~= 'request-rapid' then wait_for(function()
+      if scenario == 'queue-cli-error' then return chat._cockpit.queue[#chat._cockpit.queue].error end
+      return vim.api.nvim_buf_get_lines(plan, row - 1, row, false)[1]:find('agent-task:', 1, true)
+    end) end
+  end
+  if scenario == 'request-rapid' then
+    vim.cmd('tabnew') -- Switch before either asynchronous registration finishes.
+    wait_for(function()
+      local lines = vim.api.nvim_buf_get_lines(plan, 4, 6, false)
+      return lines[1]:find('agent-task:', 1, true) and lines[2]:find('agent-task:', 1, true)
+    end)
+  end
+  assert(module.tabline():find('Queued 2', 1, true), module.tabline())
+  if scenario ~= 'queue-cli-error' then
+    local saved = vim.fn.readfile(vim.api.nvim_buf_get_name(plan))
+    local ids = {}
+    for row = 5, 6 do
+      local id = assert(saved[row]:match('agent%-task:([0-9a-f]+)'))
+      assert(not ids[id], 'Distinct selected tasks must have distinct identities')
+      ids[id] = true
+      local record = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. id .. '.json'
+      local task = vim.json.decode(table.concat(vim.fn.readfile(record), '\n'))
+      assert(task.id == id and task.source == vim.api.nvim_buf_get_name(plan))
+    end
+    assert(#vim.fn.glob(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/*.json', false, true) == 2,
+      'Ordinary prose must not create a speculative task identity')
+  end
+  vim.system = system
+  if scenario == 'queue-submit-error' then chat.submit = function() error('test submit failure') end end
+  if scenario == 'queue-session-change' then chat.acp_connection.session_id = 'changed' end
+  -- Delivery must not redirect to the active tab or steal focus.
+  vim.cmd('tabnew')
+  local other_tab = vim.api.nvim_get_current_tabpage()
+  vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/release-previous')
+  if scenario ~= 'request-queue' and scenario ~= 'request-rapid' then
+    wait_for(function() return chat._cockpit.queue[1].error and not chat.current_request end)
+    assert(#chat._cockpit.queue == 2)
+    assert(module.tabline():find('Failed', 1, true))
+  else
+    wait_for(function() return #chat._cockpit.queue == 0 and not chat.current_request end)
+  end
+  assert(vim.api.nvim_get_current_tabpage() == other_tab)
+  local prompts = {}
+  for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+    local event = vim.json.decode(line)
+    if event.method == 'session/prompt' then table.insert(prompts, vim.inspect(event.params.prompt)) end
+  end
+  if scenario ~= 'request-queue' and scenario ~= 'request-rapid' then
+    assert(#prompts == (scenario == 'queue-acp-error' and 2 or 1), vim.inspect(prompts))
+    vim.api.nvim_set_current_tabpage(chat._cockpit.tab)
+    vim.cmd('CockpitQueue')
+    local shown = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+    assert(shown:find('Failed', 1, true) and shown:find('First queued task', 1, true) and shown:find('Second queued task', 1, true))
+    vim.wait(150, function() return false end)
+    assert(#chat._cockpit.queue == 2)
+    vim.cmd('qa!')
+    return
+  end
+  assert(#prompts == 3, vim.inspect(prompts))
+  assert(prompts[2]:find('First queued task', 1, true) and prompts[3]:find('Second queued task', 1, true))
+  vim.wait(150, function() return false end)
+  assert(#chat._cockpit.queue == 0)
+  vim.cmd('qa!')
+  return
+end
 if scenario:find('auto-send', 1, true) == 1 then
   vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = scenario == 'auto-send-zero' and '0' or nil
   vim.keymap.set('x', '<Space>ad', module.visual)

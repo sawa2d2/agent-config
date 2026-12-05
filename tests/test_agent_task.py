@@ -177,6 +177,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_section_restart(self):
         self.headless_nvim([('bob', case) for case in ('restart-create', 'restart-resume', 'restart-failure')])
 
+    def test_request_queue(self):
+        self.headless_nvim([('bob', case) for case in ('request-queue', 'request-rapid', 'queue-cli-error', 'queue-submit-error', 'queue-acp-error', 'queue-session-change')])
+
     def test_input_protection(self):
         self.headless_nvim([('bob', 'input-protection'), ('bob', 'input-protection-empty')])
 
@@ -209,9 +212,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 log.unlink(missing_ok=True)
                 started = self.base/'started'
                 started.unlink(missing_ok=True)
-                for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2'):
+                for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
+                if scenario in ('request-queue', 'request-rapid') or scenario.startswith('queue-'):
+                    selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + scenario))
                 selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
                 if choice is not None:
                     selected_env['AGENT_CONFIG_ACP_AGENT'] = choice
@@ -243,7 +248,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), (3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
+                expected_prompts = (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

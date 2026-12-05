@@ -5,6 +5,10 @@ local conversations = {}
 local serial = 0
 local routes = {}
 local default_chat
+local function pending(target)
+  local queue = target._cockpit.queue
+  return #queue - (queue[1] and queue[1].state == 'Sending' and 1 or 0)
+end
 local function active()
   return conversations[vim.api.nvim_get_current_tabpage()]
 end
@@ -19,7 +23,9 @@ function M.tabline()
       name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
       local selected = tab == vim.api.nvim_get_current_tabpage()
       table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'TabLine') .. '# ' ..
-        name .. (target.current_request and ' *' or '') .. ' %T')
+        name .. (target.current_request and ' *' or '') ..
+        (pending(target) > 0 and (' Queued ' .. pending(target)) or '') ..
+        (target._cockpit.queue[1] and target._cockpit.queue[1].error and ' Failed' or '') .. ' %T')
     end
   end
   return table.concat(labels) .. '%#TabLineFill#%=%@v:lua.AgentCockpitNew@ + %X'
@@ -36,24 +42,22 @@ local function notify(message)
   vim.notify('agent-task: ' .. message, vim.log.levels.INFO)
 end
 
-local function run(target, action, data, callback)
+local function run(action, data, callback, failure)
   local ok, err = pcall(vim.system, { 'agent-task', action }, {
     stdin = vim.json.encode(data), text = true,
   }, function(result)
     vim.schedule(function()
       local decoded, value = pcall(vim.json.decode, result.stdout or '')
       if not decoded then
-        target._cockpit.sending = false
-        notify('CLI failed: ' .. (result.stderr or '') .. (result.stdout or ''))
-      elseif value.error then
-        target._cockpit.sending = false
-        notify(value.error)
+        failure('CLI failed: ' .. (result.stderr or '') .. (result.stdout or ''))
+      elseif result.code ~= 0 or value.error then
+        failure(value.error or result.stderr or 'CLI failed')
       else
         callback(value, result.code)
       end
     end)
   end)
-  if not ok then target._cockpit.sending = false; notify(tostring(err)) end
+  if not ok then failure(tostring(err)) end
 end
 
 local function scratch(lines)
@@ -65,6 +69,67 @@ local function scratch(lines)
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   vim.bo[buffer].modifiable = false
   return buffer
+end
+
+local function failed(target, entry, reason)
+  entry.error = tostring(reason)
+  entry.state = 'Failed'
+  notify('Queued request failed: ' .. entry.error .. '; inspect :CockpitQueue (not retried automatically)')
+  vim.cmd('redrawtabline')
+end
+
+function M.queue()
+  local target = active()
+  if not target then return end
+  local lines = { 'Queued requests: ' .. #target._cockpit.queue }
+  for index, entry in ipairs(target._cockpit.queue) do
+    table.insert(lines, index .. '. ' .. entry.state .. (entry.error and (': ' .. entry.error) or ''))
+    vim.list_extend(lines, vim.split(entry.prompt, '\n', { plain = true }))
+  end
+  scratch(lines)
+end
+
+-- Keep the selected conversation even when another tab becomes active. Only the
+-- head can run; uncertain failures stay here to prevent automatic duplicate sends.
+local function drain(target)
+  local entry = target._cockpit.queue[1]
+  if not entry or entry.state ~= 'Queued' or target._cockpit.sending or target.current_request then return end
+  if not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= entry.adapter or
+      not target.acp_connection or target.acp_connection.session_id ~= entry.session or
+      not target.acp_connection:is_connected() then
+    failed(target, entry, 'Selected ACP conversation closed or changed'); return
+  end
+  entry.state = 'Sending'
+  target._cockpit.sending = true
+  local ok, err = pcall(function()
+    local draft = vim.api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
+    target.ui:unlock_buf()
+    vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { '' })
+    target._cockpit.draft = draft
+    local message = { role = 'user', content = entry.content }
+    target:add_message(message)
+    target:add_buf_message(message)
+    notify('Sending to ' .. (target._cockpit.label or target.title or 'Chat') .. ' [ACP ' .. entry.session .. ']')
+    target:submit({ auto_submit = true })
+    if not target.current_request and entry.state == 'Sending' then error('ACP submission did not start') end
+  end)
+  target._cockpit.sending = false
+  if not ok then failed(target, entry, err) end
+  vim.cmd('redrawtabline')
+end
+
+local function watch_queue(target)
+  if target._cockpit.queue_timer then return end
+  local timer = vim.uv.new_timer()
+  target._cockpit.queue_timer = timer
+  timer:start(50, 50, vim.schedule_wrap(function()
+    local entry = target._cockpit.queue[1]
+    if not entry or entry.error then
+      timer:stop(); timer:close(); target._cockpit.queue_timer = nil
+      return
+    end
+    drain(target)
+  end))
 end
 
 -- Opening authenticates/resumes ACP, but never submits a user message.
@@ -99,7 +164,7 @@ function M.open(fresh, section_key)
       opts = { number = false, relativenumber = false },
     },
     callbacks = { on_created = { function(created)
-      created._cockpit = { sending = false, submission = 0, number = serial,
+      created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
         label = serial == 1 and 'Default' or nil }
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key)
       local ready = created.ready_for_input
@@ -112,6 +177,25 @@ function M.open(fresh, section_key)
           created._cockpit.draft = nil
         end
       end
+    end }, on_closed = { function(target)
+      target._cockpit.submission = target._cockpit.submission + 1
+      if target._cockpit.queue_timer then
+        target._cockpit.queue_timer:stop()
+        target._cockpit.queue_timer:close()
+        target._cockpit.queue_timer = nil
+      end
+      for _, entry in ipairs(target._cockpit.queue) do
+        failed(target, entry, 'Conversation closed; undelivered selection: ' .. entry.prompt)
+      end
+    end }, on_completed = { function(target, result)
+      local entry = target._cockpit.queue[1]
+      if not entry or entry.state ~= 'Sending' then return end
+      if result.error or result.status == 'error' then
+        failed(target, entry, result.error or 'ACP request failed')
+      else
+        table.remove(target._cockpit.queue, 1)
+      end
+      vim.cmd('redrawtabline')
     end } },
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
@@ -125,11 +209,15 @@ function M.open(fresh, section_key)
   vim.o.tabline = '%!v:lua.AgentCockpitTabline()'
   if vim.fn.exists(':CockpitNew') == 0 then
     vim.api.nvim_create_user_command('CockpitNew', M.new, {})
+    vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
   end
   local target = chat
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
     target._cockpit.sending = false
+    for _, entry in ipairs(target._cockpit.queue) do
+      failed(target, entry, 'Cancelled; inspect chat before resubmitting')
+    end
     if target.current_request or target.tool_orchestrator then target:stop() end
     vim.cmd('stopinsert')
     vim.cmd('normal! ' .. string.char(27))
@@ -176,57 +264,65 @@ function M.route(buffer, first, last)
   return target
 end
 
-local function available(target, adapter, session)
-  if active() ~= target or not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= adapter then
+local function available(target, adapter, session, reviewing)
+  if (reviewing and active() ~= target) or not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= adapter then
     notify('Reviewed CodeCompanion chat closed or adapter changed; review again'); return false
   end
   if session and (not target.acp_connection or target.acp_connection.session_id ~= session) then
     notify('Reviewed ACP session changed; review again'); return false
   end
-  if target._cockpit.sending or target.current_request then notify('CodeCompanion is busy; wait and review again'); return false end
   if not target.acp_connection or not target.acp_connection:is_connected() then
     notify('ACP workspace session is not ready; nothing sent'); return false
   end
   return true
 end
 
-local function confirm_or_send(request, task, target, adapter, session, ticket)
+local function confirm_or_send(request, task, target, adapter, session, ticket, entry)
   local buffer
   local consumed = false
+  local reviewing = vim.env.AGENT_CONFIG_DELEGATE_CONFIRM == '1'
   local function answer(yes)
     if consumed then return end
     consumed = true
     if buffer and vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
-    if not yes then notify('Cancelled'); return end
-    if ticket ~= target._cockpit.submission then notify('Cancelled'); return end
-    if not available(target, adapter, session) then return end
-    target._cockpit.sending = true
-    run(target, 'send', { request = request, reviewed = task, confirmed = true }, function(result)
+    local function remove_review()
+      for i, item in ipairs(target._cockpit.queue) do
+        if item == entry then table.remove(target._cockpit.queue, i); break end
+      end
+    end
+    if not yes then remove_review(); notify('Cancelled'); return end
+    if ticket ~= target._cockpit.submission then return end
+    if not available(target, adapter, session, reviewing) then
+      if reviewing then remove_review() else failed(target, entry, 'Selected conversation unavailable') end
+      return
+    end
+    run('send', { request = request, reviewed = task, confirmed = true }, function(result)
       if ticket ~= target._cockpit.submission then return end
-      target._cockpit.sending = false
-      if not available(target, adapter, session) then return end
       if result.completion then
         local ok, err = pcall(require('agent_config_plan').mark, request, result.completion)
-        if not ok then notify(tostring(err)); return end
+        if not ok then failed(target, entry, err); return end
+        -- Our own marker insertion must not invalidate another rapid selection.
+        local original = request.editor_lines
+        local updated = vim.deepcopy(original)
+        local row = result.completion.start + 1
+        local marker = ' <!-- agent-task:' .. result.completion.id .. ' -->'
+        if not updated[row]:find(marker, 1, true) then updated[row] = updated[row] .. marker end
+        for _, conversation in pairs(conversations) do
+          for _, queued in ipairs(conversation._cockpit.queue) do
+            local other = queued.request
+            if other.source == request.source and vim.deep_equal(other.editor_lines, original) then
+              other.editor_lines = updated
+            end
+          end
+        end
       end
-      require('codecompanion.interactions.chat').open({ ui = target.ui })
-      vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
-      -- Bypass buffer parsing so Markdown tokens and UTF-8 stay literal. The
-      -- exact reviewed payload is added to history and displayed separately.
-      local draft = vim.api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
-      local message = { role = 'user', content = result.content }
-      -- Auto-submit bypasses parsing; keep the draft out of the sent history.
-      target.ui:unlock_buf()
-      vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { '' })
-      target._cockpit.draft = draft
-      notify('Sending to ' .. (target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)) .. ' [ACP ' .. tostring(session) .. ']')
-      target:add_message(message)
-      target:add_buf_message(message)
-      local ok, err = pcall(target.submit, target, { auto_submit = true })
-      if not ok then notify('Submission failed; inspect chat before retrying: ' .. tostring(err)) end
-    end)
+      entry.content, entry.session, entry.state = result.content, session, 'Queued'
+      notify('Queued (' .. pending(target) .. ' pending): ' .. entry.prompt)
+      vim.cmd('redrawtabline')
+      watch_queue(target)
+    end, function(err) failed(target, entry, err) end)
   end
-  if vim.env.AGENT_CONFIG_DELEGATE_CONFIRM ~= '1' then
+  if not reviewing then
     answer(true)
     return
   end
@@ -289,30 +385,31 @@ function M.visual()
   target = destination
   request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
   local adapter = target.adapter
-  target._cockpit.submission = target._cockpit.submission + 1
   local ticket = target._cockpit.submission
+  local entry = { prompt = table.concat(selected, '\n'), adapter = adapter, state = 'Preparing', request = request }
+  table.insert(target._cockpit.queue, entry)
+  watch_queue(target)
   local function resolve()
     local session = target.acp_connection and target.acp_connection.session_id
-    if not available(target, adapter, session) then return end
-    run(target, 'prepare', { request = request }, function(task)
+    run('prepare', { request = request }, function(task)
       if ticket ~= target._cockpit.submission then return end
       if task.prompt ~= table.concat(selected, '\n') then
-        notify('Selection could not be represented exactly; nothing was sent'); return
+        failed(target, entry, 'Selection could not be represented exactly'); return
       end
-      confirm_or_send(request, task, target, adapter, session, ticket)
-    end)
+      confirm_or_send(request, task, target, adapter, session, ticket, entry)
+    end, function(err) failed(target, entry, err) end)
   end
   local timer = vim.uv.new_timer()
   local attempts = 0
   timer:start(0, 50, vim.schedule_wrap(function()
     attempts = attempts + 1
-    if ticket ~= target._cockpit.submission or active() ~= target then
+    if ticket ~= target._cockpit.submission then
       timer:stop(); timer:close(); return
     end
     if target.acp_connection and target.acp_connection:is_connected() then
       timer:stop(); timer:close(); resolve()
     elseif attempts >= 200 then
-      timer:stop(); timer:close(); notify('Section ACP session is not ready; select again')
+      timer:stop(); timer:close(); failed(target, entry, 'Section ACP session is not ready')
     end
   end))
 end

@@ -96,7 +96,7 @@ for line in sys.stdin:
         with open(output, 'w') as stream:
             json.dump(text, stream)
         os.replace(output, os.environ['TASK_LOG'])
-        if scenario == 'tabs' and session_id == 'previous':
+        if (scenario == 'tabs' and session_id == 'previous') or scenario in ('request-queue', 'request-rapid') or scenario.startswith('queue-'):
             deadline = time.monotonic() + 10
             while not os.path.exists(os.environ['TASK_BASE'] + '/release-previous'):
                 if time.monotonic() > deadline: raise AssertionError('First chat not released')
@@ -108,7 +108,7 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
                                                 content=dict(type='text', text='New protected answer'))))), flush=True)
-        if scenario == 'prompt-error':
+        if scenario == 'prompt-error' or (scenario == 'queue-acp-error' and 'First queued task' in text):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='prompt failed'))), flush=True)
             continue
         if scenario == 'activity':
