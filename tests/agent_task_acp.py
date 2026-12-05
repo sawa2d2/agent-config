@@ -80,6 +80,10 @@ for line in sys.stdin:
         text = '\n'.join(part['text'] for part in params['prompt'])
         with open(os.environ['TASK_LOG'], 'w') as stream:
             json.dump(text, stream)
+        if scenario == 'input-protection':
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
+                                                content=dict(type='text', text='New protected answer'))))), flush=True)
         if scenario == 'prompt-error':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='prompt failed'))), flush=True)
             continue

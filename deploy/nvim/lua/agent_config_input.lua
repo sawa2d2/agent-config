@@ -1,0 +1,126 @@
+-- CodeCompanion keeps history and input in one buffer. Reject edits outside
+-- the current input body before either submission parsing or another render.
+local M = {}
+
+function M.attach(chat)
+  local api, buffer = vim.api, chat.bufnr
+  local ns = api.nvim_create_namespace('AgentCockpitInput')
+  local group = api.nvim_create_augroup('AgentCockpitInput' .. buffer, { clear = true })
+  local snapshot = api.nvim_buf_get_lines(buffer, 0, -1, false)
+  local body = chat.header_line -- 1-based heading equals 0-based first body row
+  local trusted, pending = 0, false
+  local submitted = false
+
+  local function highlight()
+    api.nvim_buf_clear_namespace(buffer, ns, 0, -1)
+    if body and body < api.nvim_buf_line_count(buffer) then
+      api.nvim_buf_set_extmark(buffer, ns, body, 0, {
+        end_row = api.nvim_buf_line_count(buffer), hl_group = 'ColorColumn',
+        hl_eol = true, priority = 90,
+      })
+    end
+  end
+
+  local function restore()
+    if not pending or not api.nvim_buf_is_valid(buffer) then return end
+    pending = false
+    trusted = trusted + 1
+    local modifiable = vim.bo[buffer].modifiable
+    vim.bo[buffer].modifiable = true
+    -- Keep a rejected edit and its repair in the same undo entry. After an
+    -- undo/redo Vim forbids joining (E790), so that repair needs its own entry.
+    local ok, err = pcall(api.nvim_buf_call, buffer, function() vim.cmd('undojoin') end)
+    if not ok and not tostring(err):find('E790:', 1, true) then error(err) end
+    api.nvim_buf_set_lines(buffer, 0, -1, false, snapshot)
+    vim.bo[buffer].modifiable = modifiable
+    trusted = trusted - 1
+    highlight()
+  end
+
+  -- on_lines runs under textlock. Keep the last valid contents there, and
+  -- restore at the next safe point; never use :undo (it may undo valid input).
+  api.nvim_buf_attach(buffer, false, { on_lines = function()
+    if trusted > 0 then return end
+    local lines = api.nvim_buf_get_lines(buffer, 0, -1, false)
+    local valid = body ~= nil and #lines >= body
+    for row = 1, body or #snapshot do
+      if lines[row] ~= snapshot[row] then valid = false; break end
+    end
+    if valid then
+      snapshot = lines
+      pending = false
+      if #lines == body then
+        -- Deleting the entire draft still needs one empty composition line.
+        snapshot[#snapshot + 1] = ''
+        pending = true
+        vim.schedule(restore)
+      else
+        vim.schedule(function()
+          if api.nvim_buf_is_valid(buffer) then highlight() end
+        end)
+      end
+    else
+      pending = true
+      vim.schedule(restore)
+    end
+  end })
+  api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'TextChangedP', 'InsertLeave' }, {
+    group = group, buffer = buffer, callback = restore,
+  })
+
+  -- Only these synchronous CodeCompanion mutation boundaries may replace
+  -- history. Nesting is intentional: ready/clear/submit call render methods.
+  local function wrap(object, name, input_boundary)
+    local original = object[name]
+    object[name] = function(self, ...)
+      if trusted == 0 then restore() end
+      trusted = trusted + 1
+      local opts = ...
+      local result = { pcall(function(...)
+        if name == 'ready_for_input' and submitted and not (opts and opts.auto_submit)
+            and chat._last_role == 'user' then
+          -- An empty/cancelled response has no assistant section. Upstream would
+          -- reuse the sent user section; give the next draft its own heading.
+          chat:add_buf_message({ role = 'user', content = '' }, { force_role = true })
+          chat.header_line = chat.builder.state.current_header_line + 1
+        end
+        return original(self, ...)
+      end, ...) }
+      trusted = trusted - 1
+      if input_boundary then
+        if name == 'ready_for_input' and opts and opts.auto_submit then
+          body = nil
+        else
+          body = chat.header_line
+          submitted = false
+        end
+      elseif chat._last_role ~= 'user' then
+        body = nil
+      end
+      if trusted == 0 and api.nvim_buf_is_valid(buffer) then
+        snapshot = api.nvim_buf_get_lines(buffer, 0, -1, false)
+        highlight()
+      end
+      if not result[1] then error(result[2]) end
+      return unpack(result, 2)
+    end
+  end
+  wrap(chat.ui, 'render', true)
+  wrap(chat, 'clear', true)
+  wrap(chat, 'ready_for_input', true)
+  wrap(chat, 'add_buf_message')
+  wrap(chat, 'update_buf_line')
+  wrap(chat, 'submit')
+  chat:add_callback('on_submitted', function()
+    submitted = true
+    body = nil
+    highlight()
+  end)
+  api.nvim_create_autocmd('BufWipeout', {
+    group = group, buffer = buffer, once = true,
+    callback = function() api.nvim_del_augroup_by_id(group) end,
+  })
+  highlight()
+end
+
+return M

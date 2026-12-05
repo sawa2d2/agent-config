@@ -163,6 +163,12 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertIn('Broken plan.md symlink', result.stdout)
 
     def test_headless_nvim(self):
+        self.headless_nvim()
+
+    def test_input_protection(self):
+        self.headless_nvim([('bob', 'input-protection'), ('bob', 'input-protection-empty')])
+
+    def headless_nvim(self, selected_cases=None):
         (self.base / 'agent-task').symlink_to(CLI)
         if not PLUGIN.is_dir():
             self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
@@ -183,6 +189,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         cases += [(choice, scenario) for choice in ('codex', 'claude') for scenario in ('reset', 'login', 'login-failure', 'login-unsupported')]
         cases += [('claude', scenario) for scenario in ('login-remote', 'login-cancel')]
         cases += [(choice, 'no-agent') for choice in (None, '', 'invalid')]
+        if selected_cases is not None:
+            cases = selected_cases
         for choice, scenario in cases:
             with self.subTest(choice=choice, scenario=scenario):
                 log = self.base/'acp.log'
@@ -218,7 +226,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), int(scenario in ('new', 'reset', 'reset-failure')))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith(('cancel-', 'auto-send')) or scenario in ('reset', 'activity', 'prompt-error'))
+                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection')) or scenario in ('reset', 'activity', 'prompt-error'))
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

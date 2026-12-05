@@ -95,6 +95,7 @@ local function presentation(chat)
 end
 
 function M.attach(chat, workspace)
+  require('agent_config_input').attach(chat)
   presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
   local job = connection.methods.job

@@ -80,6 +80,80 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario:find('input-protection', 1, true) == 1 then
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  local function lines() return vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false) end
+  local function settle() vim.wait(30, function() return false end) end
+  local original = lines()
+  local heading = chat.header_line
+  assert(original[heading]:find('## Me', 1, true), vim.inspect(original))
+  local function unchanged(command, row)
+    vim.api.nvim_win_set_cursor(0, { row or 1, 0 })
+    keys(command)
+    settle()
+    assert(vim.deep_equal(lines(), original), command .. ' changed protected text: ' .. vim.inspect(lines()))
+  end
+  unchanged('dd')
+  unchanged('x', 3) -- body of the historical sent ## Me section
+  unchanged('dG')
+  unchanged('dd', heading)
+  unchanged('iBROKEN<Esc>', heading)
+  unchanged('VGd', heading)
+  unchanged('dgg', #original)
+
+  vim.api.nvim_win_set_cursor(0, { heading + 1, 0 })
+  keys('iDraft 日本語<CR>second line<Esc>')
+  settle()
+  local draft = lines()
+  assert(table.concat(draft, '\n'):find('Draft 日本語\nsecond line', 1, true))
+  keys('dd')
+  settle()
+  assert(not table.concat(lines(), '\n'):find('second line', 1, true), 'Input dd must work')
+  keys('u')
+  settle()
+  assert(vim.deep_equal(lines(), draft), 'Input undo must work')
+  original = draft
+  unchanged('i<BS><Esc>', heading + 1)
+  unchanged('vggd', #draft)
+  vim.api.nvim_win_set_cursor(0, { heading + 1, 0 })
+  keys('dG')
+  settle()
+  assert(#lines() == heading + 1 and lines()[heading + 1] == '', 'Allow deleting the whole draft')
+  keys('u')
+  settle()
+  assert(vim.deep_equal(lines(), draft), 'Undo must restore a cleared draft: ' .. vim.inspect(lines()) .. ' expected ' .. vim.inspect(draft))
+  -- Even before a scheduled rollback, a programmatic update must see intact history.
+  vim.cmd('normal! ggdd')
+  vim.api.nvim_set_current_win(plan_window)
+  chat:update_buf_line(3, 'Updated historical question')
+  assert(vim.api.nvim_get_current_win() == plan_window, 'Background updates must keep editor focus')
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  settle()
+  original[3] = 'Updated historical question'
+  assert(vim.deep_equal(lines(), original), 'Log update must preserve input and undo rejected deletion')
+  local ns = vim.api.nvim_get_namespaces().AgentCockpitInput
+  local marks = vim.api.nvim_buf_get_extmarks(chat.bufnr, ns, 0, -1, { details = true })
+  assert(#marks == 1 and marks[1][2] == heading, vim.inspect(marks))
+  assert(marks[1][4].hl_group == 'ColorColumn' and marks[1][4].hl_eol)
+  assert(marks[1][4].end_row == #original)
+  -- Submit immediately after another forbidden edit, exercising the parser boundary.
+  vim.cmd('normal! ggdd')
+  keys('<C-s>')
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
+  local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+  assert(logged == 'Draft 日本語\nsecond line', logged)
+  if scenario == 'input-protection' then
+    assert(table.concat(lines(), '\n'):find('New protected answer', 1, true))
+  end
+  original = lines()
+  unchanged('dd', heading + 2) -- the just-sent body is now history
+  vim.api.nvim_win_set_cursor(0, { #original, 0 })
+  keys('iNext draft<Esc>')
+  settle()
+  assert(lines()[#lines()] == 'Next draft', vim.inspect(lines()))
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'editor-prefix' then
   -- A partial leader sequence must not toggle the chat and close the cockpit.
   keys('<Space>a')
