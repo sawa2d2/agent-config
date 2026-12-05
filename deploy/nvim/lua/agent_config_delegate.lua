@@ -128,6 +128,7 @@ local function watch_queue(target)
   local timer = vim.uv.new_timer()
   target._cockpit.queue_timer = timer
   timer:start(50, 50, vim.schedule_wrap(function()
+    if timer:is_closing() then return end
     local entry = target._cockpit.queue[1]
     if not entry or entry.error then
       timer:stop(); timer:close(); target._cockpit.queue_timer = nil
@@ -185,7 +186,7 @@ function M.open(fresh, section_key)
     callbacks = { on_created = { function(created)
       created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
         label = serial == 1 and 'Default' or nil }
-      require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key)
+      require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1)
       local submit = created.submit
       function created:submit(opts)
         if not (opts and opts.auto_submit) and (self.current_request or #self._cockpit.queue > 0) then

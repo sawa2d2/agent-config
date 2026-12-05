@@ -107,6 +107,7 @@ local function acp_action(chat, action)
       end
       if action == "clear" then
         -- Chat:clear() alone keeps the agent's context. Bypass workspace resume.
+        if connection._agent_config_save_session then connection._agent_config_save_session(result.sessionId) end
         connection.session_id = result.sessionId
         connection:_apply_config_options(result.configOptions or {})
         require("codecompanion.interactions.chat.acp.commands").link_buffer_to_session(chat.bufnr, result.sessionId)

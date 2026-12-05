@@ -54,6 +54,8 @@ for line in sys.stdin:
             dict(sessionId='other-workspace', cwd=os.environ['TASK_REPO'], updatedAt='2026-12-06T00:00:00Z'),
             dict(sessionId='older', cwd=os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE'], updatedAt='2026-12-01T00:00:00Z'),
             dict(sessionId='previous', cwd=os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE'], updatedAt='2026-12-05T00:00:00Z')])
+        if os.environ.get('ACP_NEWER_SESSION'):
+            result['sessions'].append(dict(sessionId='unrelated-newer', cwd=os.getcwd(), updatedAt='2026-12-09T00:00:00Z'))
         if scenario.startswith('restart-'):
             result['sessions'] += [dict(sessionId=value, cwd=os.getcwd(), updatedAt='2026-12-07T00:00:00Z') for value in section_sessions()]
         if os.environ.get('ACP_SCENARIO') == 'new':

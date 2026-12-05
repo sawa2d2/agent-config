@@ -37,6 +37,24 @@ if scenario == 'real' then
   local text = table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n')
   assert(text:find('NEXT_ACTION_EVIDENCE', 1, true), text)
   vim.fn.writefile({ text }, vim.env.TASK_BASE .. '/real-response')
+elseif scenario == 'active-exit' then
+  json(vim.env.TASK_REPO .. '/.codex-tasks/' .. id .. '.json', {
+    id = id, branch = 'feat/worker', worktree = vim.env.TASK_REPO, ocp_origin = origin,
+  })
+  json(origin .. '.workers/' .. id .. '.json', { id = id, repo = vim.env.TASK_REPO })
+  command({ 'codex-delegate', '--report', id, 'running', '--summary', 'Independent worker active' })
+  chat:add_message({ role = 'user', content = 'Busy request interrupted' })
+  chat:add_buf_message({ role = 'user', content = 'Busy request interrupted' })
+  chat:submit({ auto_submit = true })
+  wait(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
+  vim.api.nvim_set_current_win(chat._cockpit.editor)
+  vim.cmd('close')
+  vim.wait(1000, function() return false end, 10)
+  error('Closing plan should exit while ACP is active')
+elseif scenario == 'active-resume' then
+  wait(function() return table.concat(messages, '\n'):find('Independent worker active', 1, true) end)
+  assert(chat.acp_connection.session_id == 'previous')
+  assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Interrupted request replayed')
 elseif scenario == 'first' then
   -- A real assigned-branch report, with no model/tmux worker launch.
   json(vim.env.TASK_REPO .. '/.codex-tasks/' .. id .. '.json', {

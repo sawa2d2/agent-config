@@ -216,6 +216,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_conversation_tabs(self):
         self.headless_nvim([('bob', 'tabs'), ('bob', 'message-boundaries')])
 
+    def test_saved_default_reset(self):
+        self.headless_nvim([('bob', 'reset'), ('bob', 'reset-failure'), ('codex', 'reset'), ('claude', 'reset')])
+
     def test_section_restart(self):
         self.headless_nvim([('bob', case) for case in ('restart-create', 'restart-resume', 'restart-failure')])
 
@@ -267,8 +270,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
-                if scenario in ('request-queue', 'request-rapid') or scenario.startswith('queue-'):
-                    selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + scenario))
+                if not scenario.startswith('restart-'):
+                    selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + str(choice) + '-' + scenario))
                 selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
                 if choice is not None:
                     selected_env['AGENT_CONFIG_ACP_AGENT'] = choice

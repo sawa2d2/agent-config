@@ -90,10 +90,17 @@ class Notifications(unittest.TestCase):
         ledger.mkdir()
         path = ledger / (worker + '.json')
         path.write_text(json.dumps(dict(id=worker, branch='feat/worker', worktree=str(self.repo), ocp_origin=str(origin))))
+        snapshot = self.cli('--ocp', 'snapshot', request=dict(origin=str(origin)))
+        self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+        self.assertIsNone(json.loads(snapshot.stdout)[0]['report'])
+        self.assertNotIn('notifications', json.loads(path.read_text()))
         for state in ('completed', 'completed', 'running', 'needs-input', 'failed'):
             result = self.cli('--report', worker, state, '--summary', state, '--checks', 'fixture')
             self.assertEqual(result.returncode, 0, result.stderr)
         request = dict(origin=str(origin))
+        snapshot = self.cli('--ocp', 'snapshot', request=request)
+        self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+        self.assertEqual(json.loads(snapshot.stdout)[0]['report']['state'], 'failed')
         result = self.cli('--ocp', 'poll', request=request)
         self.assertEqual(result.returncode, 0, result.stderr)
         events = json.loads(result.stdout)
@@ -120,6 +127,67 @@ class Notifications(unittest.TestCase):
         result = self.cli('--ocp', 'poll', request=dict(origin=str(origin)))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('codex-delegate:', result.stderr)
+
+    def test_active_shutdown_restart(self):
+        if not PLUGIN.is_dir() or not shutil.which('tmux'):
+            self.skipTest('CodeCompanion and tmux are required')
+        self.prepare()
+        self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
+        env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
+                   XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   ACP_SCENARIO='notifications')
+        # A separate real tmux worker survives the editor and its ACP process.
+        # No provider CLI, user tmux server, or installed settings are touched.
+        worker = self.base/'independent-worker'
+        worker.write_text('#!/usr/bin/env python3\n' +
+            'import os, pathlib, subprocess, time\n' +
+            'base = pathlib.Path(os.environ["TASK_BASE"])\n' +
+            '(base/"worker-ready").touch()\n' +
+            'while not (base/"worker-release").exists(): time.sleep(0.02)\n' +
+            'subprocess.run(["codex-delegate", "--report", "' + 'a'*32 + '", "completed", '
+            '"--summary", "Independent worker completed offline", "--checks", "fixture"], '
+            'cwd=os.environ["TASK_REPO"], check=True)\n' +
+            '(base/"worker-completed").touch()\n')
+        worker.chmod(0o755)
+        socket = str(self.base/'worker.sock')
+        tmux = [shutil.which('tmux'), '-S', socket]
+        subprocess.run([*tmux, 'new-session', '-d', '-s', 'fixture', str(worker)],
+                       env=env, check=True, capture_output=True)
+        self.addCleanup(lambda: subprocess.run([*tmux, 'kill-server'], capture_output=True))
+
+        def wait_file(name):
+            deadline = time.monotonic() + 5
+            while not (self.base/name).exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue((self.base/name).exists(), name)
+
+        def nvim(case, newer=False):
+            (self.base/'sent').unlink(missing_ok=True)
+            (self.base/'acp.log').unlink(missing_ok=True)
+            result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')],
+                                    env=dict(env, NOTIFICATION_CASE=case, ACP_NEWER_SESSION='1' if newer else ''),
+                                    text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return [json.loads(line) for line in (self.base/'acp.log').read_text().splitlines()]
+
+        wait_file('worker-ready')
+        events = nvim('active-exit')
+        self.assertEqual(sum(e.get('method') == 'session/prompt' for e in events), 1)
+        self.assertFalse((self.base/'worker-completed').exists())
+        # Explicit running report is reconciled without replaying the interrupted prompt.
+        events = nvim('active-resume', newer=True)
+        self.assertFalse(any(e.get('method') == 'session/prompt' for e in events))
+        (self.base/'worker-release').touch()
+        wait_file('worker-completed')
+        events = nvim('pending', newer=True)
+        prompts = [e for e in events if e.get('method') == 'session/prompt']
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(prompts[0]['params']['sessionId'], 'previous')
+        self.assertIn('Independent worker completed offline', json.dumps(prompts))
+        self.assertFalse(any(e.get('method') == 'session/prompt' for e in nvim('delivered', newer=True)))
 
     def test_report_delivery_restart(self):
         if not PLUGIN.is_dir():

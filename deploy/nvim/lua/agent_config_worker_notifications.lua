@@ -39,6 +39,7 @@ end
 
 function M.watch(target, watch_queue)
   local seen, polling, stopped = {}, false, false
+  local reconciled = false
   local timer = vim.uv.new_timer()
   local function stop()
     if stopped then return end
@@ -57,8 +58,11 @@ function M.watch(target, watch_queue)
       vim.notify('agent-task: Worker notifications stopped: ' .. tostring(err), vim.log.levels.ERROR)
     end
     if not ok then error_message(origin); return end
+    -- No registered workers means there is no restart state to reconcile.
+    if not reconciled and not vim.uv.fs_stat(origin .. '.workers') then reconciled = true end
+    local action = not reconciled and target.acp_connection._agent_config_restored and 'snapshot' or 'poll'
     local session = target.acp_connection.session_id
-    local started, err = pcall(vim.system, { 'codex-delegate', '--ocp', 'poll' }, {
+    local started, err = pcall(vim.system, { 'codex-delegate', '--ocp', action }, {
       text = true, stdin = vim.json.encode({ origin = origin }),
     }, function(result)
       vim.schedule(function()
@@ -67,6 +71,19 @@ function M.watch(target, watch_queue)
         local success, failure = pcall(function()
           assert(result.code == 0, result.stderr)
           assert(target.acp_connection.session_id == session, 'ACP conversation changed during poll')
+          if action == 'snapshot' then
+            for _, worker in ipairs(vim.json.decode(result.stdout)) do
+              local report = worker.report ~= vim.NIL and worker.report or nil
+              vim.notify('agent-task: Recovered worker ' .. worker.worker .. ' [last report: ' ..
+                (report and report.state or 'unreported') .. ']: ' ..
+                vim.fn.strcharpart(report and report.summary or 'No explicit worker report; inspect before acting', 0, 1000) ..
+                '\nRepository: ' .. worker.repo ..
+                '\nWorkers run independently. Pending notifications will use the existing queue; ' ..
+                'uncertain deliveries require review. Interrupted ACP operations are not replayed.')
+            end
+            reconciled = true
+            return
+          end
           for _, item in ipairs(vim.json.decode(result.stdout)) do
             if not seen[item.id] then
               seen[item.id] = true
@@ -96,7 +113,8 @@ function M.watch(target, watch_queue)
           end
           vim.cmd('redrawtabline')
         end)
-        if not success then error_message(failure) end
+        if not success then error_message(failure)
+        elseif action == 'snapshot' then poll() end
       end)
     end)
     if not started then error_message(err) end

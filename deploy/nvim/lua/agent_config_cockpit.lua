@@ -103,7 +103,7 @@ function M.has_section(adapter, key)
   return vim.uv.fs_stat(section_directory(adapter) .. '/' .. vim.fn.sha256(key) .. '.json') ~= nil
 end
 
-function M.attach(chat, workspace, fresh, section_key)
+function M.attach(chat, workspace, fresh, section_key, default)
   require('agent_config_input').attach(chat)
   presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
@@ -129,30 +129,36 @@ function M.attach(chat, workspace, fresh, section_key)
     end
     local directory = section_directory(chat.adapter.name)
     local saved, association
-    if section_key then
-      association = directory .. '/' .. vim.fn.sha256(section_key) .. '.json'
+    local key = section_key
+    if default and not fresh then
+      directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/defaults/' .. vim.fn.sha256(chat.adapter.name)
+      key = workspace
+    end
+    if key then
+      association = directory .. '/' .. vim.fn.sha256(key) .. '.json'
       if vim.uv.fs_stat(association) then
         local ok, record = pcall(function()
           return vim.json.decode(table.concat(vim.fn.readfile(association), '\n'))
         end)
-        if not ok or type(record) ~= 'table' or record.key ~= section_key or
-            type(record.sessionId) ~= 'string' or record.sessionId == '' or type(record.cwd) ~= 'string' then
-          return fail('Invalid section session association: ' .. association)
+        if not ok or type(record) ~= 'table' or record.key ~= key or
+            type(record.sessionId) ~= 'string' or record.sessionId == '' or type(record.cwd) ~= 'string' or
+            (default and record.cwd ~= workspace) then
+          return fail('Invalid cockpit session association: ' .. association)
         end
-        if not self:can_load_session() then return fail('ACP agent must support session/load for section resume') end
+        if not self:can_load_session() then return fail('ACP agent must support session/load for saved cockpit resume') end
         saved = record
         workspace = record.cwd
         self._agent_config_workspace = workspace
       end
     end
-    if not fresh and (not self:can_list_sessions() or not self:can_load_session()) then
+    if not fresh and not saved and (not self:can_list_sessions() or not self:can_load_session()) then
       return fail('ACP agent must support session/list and session/load for workspace resume')
     end
     local latest, cursor = saved, nil
     -- Default workspace resume must not attach a second chat to a section session.
     local sections = {}
-    if not fresh then
-      for _, path in ipairs(vim.fn.glob(directory .. '/*.json', false, true)) do
+    if not fresh and not saved then
+      for _, path in ipairs(vim.fn.glob(section_directory(chat.adapter.name) .. '/*.json', false, true)) do
         local ok, record = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
         if not ok or type(record) ~= 'table' or type(record.sessionId) ~= 'string' then
           return fail('Invalid section session association: ' .. path)
@@ -160,7 +166,7 @@ function M.attach(chat, workspace, fresh, section_key)
         if record.cwd == workspace then sections[record.sessionId] = true end
       end
     end
-    if not fresh then
+    if not fresh and not saved then
       repeat
         local result = self:send_rpc_request(self.METHODS.SESSION_LIST, { cwd = workspace, cursor = cursor })
         if not result or type(result.sessions) ~= 'table' then return fail('Cannot list ACP sessions; no fallback') end
@@ -210,13 +216,25 @@ function M.attach(chat, workspace, fresh, section_key)
         local fd, message = vim.uv.fs_open(association, 'wx', 384)
         assert(fd, message)
         local bytes, write_error = vim.uv.fs_write(fd, vim.json.encode({
-          key = section_key, sessionId = result.sessionId, cwd = workspace,
+          key = key, sessionId = latest and latest.sessionId or result.sessionId, cwd = workspace,
         }), 0)
         vim.uv.fs_close(fd)
         assert(bytes, write_error)
       end)
-      if not ok then return fail('Cannot save section session association: ' .. tostring(err)) end
+      if not ok then return fail('Cannot save cockpit session association: ' .. tostring(err)) end
     end
+    if association then
+      -- An explicit conversation reset must move its saved route as well.
+      self._agent_config_save_session = function(session)
+        local temporary = association .. '.tmp-' .. vim.fn.getpid()
+        assert(vim.fn.writefile({ vim.json.encode({ key = key, sessionId = session, cwd = workspace }) }, temporary) == 0,
+          'Cannot write cockpit session association')
+        assert(vim.fn.setfperm(temporary, 'rw-------') == 1, 'Cannot protect cockpit session association')
+        local renamed, err = vim.uv.fs_rename(temporary, association)
+        assert(renamed, err)
+      end
+    end
+    self._agent_config_restored = latest ~= nil
     self.session_id = latest and latest.sessionId or result.sessionId
     local ok, err = pcall(require('agent_config_progress').origin, chat)
     if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end

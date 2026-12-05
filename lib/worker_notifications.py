@@ -35,7 +35,7 @@ def record(data, report):
 def command(api, action, request):
     if not isinstance(request, dict) or not isinstance(request.get('origin'), str):
         raise ValueError('Notification request requires an origin file')
-    if action != 'poll' and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
+    if action not in ('poll', 'snapshot') and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
         raise ValueError('Notification request requires worker and notification IDs')
     name = origin(api, request['origin'])
     results = []
@@ -45,6 +45,9 @@ def command(api, action, request):
         data = api.read(path)
         if data.get('ocp_origin') != name or data['id'] != binding['id']:
             raise ValueError('Worker origin association changed')
+        if action == 'snapshot':
+            results.append(dict(worker=data['id'], repo=binding['repo'], report=data.get('report')))
+            continue
         if action == 'poll':
             for item in data.get('notifications', []):
                 if item['delivery'] != 'delivered':
@@ -65,6 +68,8 @@ def command(api, action, request):
             item['delivery'] = {'claim': 'sending', 'complete': 'delivered', 'fail': 'failed'}[action]
             api.replace(path, data)
         return {}
-    if action != 'poll':
+    if action not in ('poll', 'snapshot'):
         raise ValueError('No worker associated with this origin')
+    if action == 'snapshot':
+        return results
     return sorted(results, key=lambda n: (n['reported_at'], n['id']))

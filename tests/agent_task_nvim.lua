@@ -447,6 +447,10 @@ if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 
       assert(messages[#messages]:find('clear failed', 1, true))
     else
       assert(chat.acp_connection.session_id == 'fresh', 'Reset must replace ACP session, bypassing latest-session resume')
+      local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/defaults/' .. vim.fn.sha256(chat.adapter.name)
+      local association = directory .. '/' .. vim.fn.sha256(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE) .. '.json'
+      local saved = vim.json.decode(table.concat(vim.fn.readfile(association), '\n'))
+      assert(saved.sessionId == 'fresh', 'Explicit reset must update the saved default route')
       assert(#chat.context_items == 0)
       assert(not vim.inspect(chat.messages):find('Old conversation secret', 1, true))
       assert(not table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find('Old conversation secret', 1, true))

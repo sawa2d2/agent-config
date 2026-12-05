@@ -11,10 +11,14 @@ clears activity. Submission and every incoming output update show the latest
 output at the bottom, even after scrolling up to inspect earlier messages.
 Closing either the plan window or the ACP chat also closes its companion and
 exits Neovim when no other windows remain. The initial default conversation connects and automatically resumes
-the most recently updated ACP session for that exact canonical workspace and configured adapter, excluding sessions associated with subsections. It sends **no prompt on opening**.
+its saved default ACP session for that exact canonical workspace and configured adapter.
+On first use only, it selects the most recently updated workspace session,
+excluding sessions associated with subsections, then saves that association.
+A newer unrelated session cannot redirect worker notifications after restart.
+Opening itself sends **no prompt**; pending worker notifications can submit through the existing FIFO.
 If there is no previous workspace session, it creates an empty session.
 Listing/loading failures stop explicitly; they never fall back to a fresh session.
-The adapter must support ACP `session/list` and `session/load`. Equal update
+Initial discovery requires ACP `session/list` and `session/load`; a saved association requires `session/load`. Equal update
 timestamps are resolved by session ID. Other workspaces are excluded.
 
 Select a sentence with `V` (or characters with `v`) and press `<Space>ad` to
@@ -299,6 +303,8 @@ the real-plugin test below.
 In the ACP chat buffer, normal-mode `<Space>ac` starts a new conversation with
 `session/new`, then clears local messages and context. It keeps the cockpit
 workspace even after `:lcd` changes, and bypasses automatic workspace resume.
+An explicit reset also updates the saved default/section association; workers
+from the old conversation keep their original notification origin.
 The old session remains available in the agent's history. The stock `gx` only
 clears local messages and does not reset the agent's conversation.
 
@@ -395,7 +401,11 @@ protocol is not an authentication boundary.
 Delivery is not proof of agent acceptance or task completion. Inspect the chat
 after errors before retrying; there is no automatic resend. Closing Neovim
 ends its ACP client process. Reopening resumes the previous workspace session
-from the agent's stored sessions, without sending a startup message.
+from the agent's stored sessions. This restores provider-persisted history,
+not an interrupted inference or tool execution. No interrupted prompt, tool
+operation, or unsaved user queue is automatically replayed. Provider support
+for `session/load` and the history it actually persisted bound what can be
+restored; unsupported/failed loads stop rather than silently starting over.
 
 When authorized, orchestration uses `codex-delegate --repo ROOT
 --worktree-subdir RELATIVE BRANCH PROMPT`, or Claude/Bob's delegate from ROOT
@@ -575,6 +585,44 @@ the conversation and explicit worker/Git evidence before manually deciding the
 next action. Poll/identity/persistence errors are visible and stop that watcher;
 reopening the conversation retries polling after the cause is resolved. No
 automatic cleanup or transcript fallback is performed.
+
+On restoring a conversation, `codex-delegate --ocp snapshot` reads only its
+explicit origin index and worker reports. OCP shows the latest reported state
+(or `unreported`) to the user once; `running` is a last report, not proof of
+current process progress. This inspection neither submits model input nor
+changes notification delivery state. The existing poll/claim/complete/fail
+path then resumes pending completion delivery. Independent tmux workers are
+not stopped, restarted or duplicated when the plan editor exits. No pane
+existence or disappearance is used to infer completion. If work has no new
+terminal report, no extra model turn is started just to ask whether it finished.
+
+Recovery covers the default association and saved sections still present in
+the plan. Anonymous `+` tabs are not automatically reconstructed; their origins
+and pending notifications remain stored, but require their exact session to be
+reopened. A deliberate conversation reset likewise leaves old workers bound to
+the old session. The initial association cannot retroactively identify an older
+orchestrator if unrelated sessions were already newer before this version first
+saved its default route. These cases are not repaired by guessing worker owners.
+
+Integration with `fix/ocp-me-message-queue`: land queue first, then recovery.
+Recovery changes the `attach` call in `agent_config_delegate.lua` to identify
+the default route. Its existing queue timer callback also returns immediately
+if the timer is already closing, because scheduled callbacks can outlive timer
+shutdown. This one-line lifecycle guard overlaps the queue owner's code; input
+capture and FIFO delivery remain unchanged.
+`agent_config_worker_notifications.watch(target, watch_queue)` still uses queue
+entries with `adapter`, `session`, `claim`, `complete`, and `fail`; the queue must
+claim before submission, acknowledge only successful completion, and retain
+unsent notifications on close. Review overlaps in that watcher, the attach call,
+`agent-acp.lua` reset hook, and shared fixture/docs files when integrating. The
+new read-only `snapshot` CLI action does not replace any delivery API.
+
+The active-shutdown fixture uses a separate real tmux socket and a scripted
+worker, closes the plan while fake ACP is waiting for a response, restarts with
+a newer unrelated provider session, observes an explicit running report, then
+lets the independent worker report completion while OCP is down. It verifies
+notification delivery to the original session once and no interrupted prompt
+replay. No paid provider or user configuration is used.
 
 `python3 tests/test_worker_notifications.py Notifications -q` exercises real
 worker reports, Neovim and CodeCompanion with an isolated fake ACP server,
