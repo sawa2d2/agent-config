@@ -67,7 +67,7 @@ for line in sys.stdin:
             result['sessions'] = []
     elif method == 'session/new':
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs')
+        assert scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs')
         if scenario == 'reset-failure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue

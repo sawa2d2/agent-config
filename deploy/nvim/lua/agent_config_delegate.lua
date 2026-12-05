@@ -249,10 +249,16 @@ function M.open(fresh, section_key)
   end, { buffer = target.bufnr, desc = 'Cancel ACP and return to Normal mode' })
   vim.api.nvim_create_autocmd('WinClosed', {
     pattern = { tostring(editor), tostring(target.ui.winnr) }, once = true,
-    callback = function()
+    callback = function(event)
       -- Wait until either window is gone before closing the cockpit.
       vim.schedule(function()
         if conversations[tab] ~= target then return end
+        if event.match == tostring(editor) then
+          -- Check every tab's unsaved buffers before leaving; ACP's exit hooks
+          -- disconnect chats without removing their saved session associations.
+          vim.cmd('confirm qall')
+          return
+        end
         local windows = vim.tbl_filter(function(win)
           return not vim.b[vim.api.nvim_win_get_buf(win)].agent_config_human_only
         end, vim.api.nvim_list_wins())

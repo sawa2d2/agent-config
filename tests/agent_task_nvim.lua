@@ -159,6 +159,11 @@ if scenario:find('restart-', 1, true) == 1 then
   else
     assert(module.tabline():find('Renamed', 1, true))
   end
+  if scenario == 'restart-create' then
+    vim.cmd('close')
+    vim.wait(1000, function() return false end)
+    error('Closing plan must exit before restoring saved section sessions')
+  end
   vim.cmd('qa!')
   return
 end
@@ -530,6 +535,54 @@ if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   vim.cmd('qa!')
   return
 end
+if scenario:find('close-plan-tabs', 1, true) == 1 then
+  local plan = vim.api.nvim_win_get_buf(plan_window)
+  local targets = { chat, module.new(), module.new() }
+  for _, target in ipairs(targets) do
+    wait_for(function() return target.acp_connection:is_connected() end)
+    local disconnect = target.acp_connection.disconnect
+    target.acp_connection.disconnect = function(connection)
+      target.test_disconnected = true
+      return disconnect(connection)
+    end
+  end
+  -- A human-only log view must not keep the plan instance alive.
+  vim.cmd('botright new')
+  vim.bo.buftype, vim.bo.bufhidden = 'nofile', 'wipe'
+  vim.b.agent_config_human_only = true
+  local selected = scenario:find('first', 1, true) and targets[1] or targets[3]
+  vim.api.nvim_set_current_win(selected._cockpit.editor)
+  if scenario:find('unsaved', 1, true) then
+    local edited = plan
+    if scenario:find('other', 1, true) then
+      edited = vim.fn.bufadd(vim.env.TASK_BASE .. '/other.md')
+      vim.fn.bufload(edited)
+    end
+    vim.api.nvim_buf_set_lines(edited, 0, -1, false, { 'Keep unsaved edits' })
+    vim.cmd('close')
+    local settled = false
+    vim.schedule(function() settled = true end)
+    wait_for(function() return settled end)
+    assert(vim.bo[edited].modified, 'Cancel must preserve unsaved edits')
+    assert(vim.api.nvim_buf_get_lines(edited, 0, -1, false)[1] == 'Keep unsaved edits')
+    for _, target in ipairs(targets) do
+      assert(not target.test_disconnected, 'Cancel must not disconnect ACP')
+      assert(vim.api.nvim_buf_is_valid(target.bufnr) and target.acp_connection:is_connected(),
+        'Cancel must leave every chat intact')
+    end
+    vim.api.nvim_buf_call(edited, function() vim.cmd('silent write') end)
+    vim.api.nvim_set_current_win(targets[2]._cockpit.editor)
+  end
+  vim.api.nvim_create_autocmd('VimLeavePre', { callback = function()
+    for _, target in ipairs(targets) do
+      assert(target.test_disconnected, 'Exit must disconnect every ACP chat')
+    end
+    vim.fn.writefile({ 'closed' }, vim.env.TASK_BASE .. '/closed')
+  end })
+  vim.cmd('close')
+  vim.wait(1000, function() return false end)
+  error('Closing plan must exit all tabs and log views')
+end
 if vim.env.ACP_SCENARIO:find('close-', 1, true) == 1 then
   local disconnected = false
   local disconnect = chat.acp_connection.disconnect
@@ -538,7 +591,9 @@ if vim.env.ACP_SCENARIO:find('close-', 1, true) == 1 then
     return disconnect(connection)
   end
   vim.api.nvim_create_autocmd('VimLeavePre', { callback = function()
-    assert(not vim.api.nvim_buf_is_valid(chat.bufnr), 'Closing either cockpit window must close ACP')
+    if not scenario:find('close-plan', 1, true) then
+      assert(not vim.api.nvim_buf_is_valid(chat.bufnr), 'Closing chat must remove its buffer')
+    end
     assert(disconnected, 'Closing ACP must disconnect the agent')
     vim.fn.writefile({ 'closed' }, vim.env.TASK_BASE .. '/closed')
   end })

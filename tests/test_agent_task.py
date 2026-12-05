@@ -222,6 +222,12 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_input_protection(self):
         self.headless_nvim([('bob', 'input-protection'), ('bob', 'input-protection-empty')])
 
+    def test_plan_close(self):
+        self.headless_nvim([('bob', case) for case in (
+            'close-plan', 'close-plan-window', 'close-acp', 'close-acp-window', 'close-acp-chat',
+            'close-plan-tabs-first', 'close-plan-tabs-last',
+            'close-plan-tabs-unsaved', 'close-plan-tabs-unsaved-other')])
+
     def headless_nvim(self, selected_cases=None):
         (self.base / 'agent-task').symlink_to(CLI)
         (self.base / 'codex-delegate').symlink_to(ROOT / 'bin/codex-delegate')
@@ -261,7 +267,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if choice is not None:
                     selected_env['AGENT_CONFIG_ACP_AGENT'] = choice
                 result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                         str(ROOT/'tests/agent_task_nvim.lua')],
+                                         str(ROOT / 'tests' / ('agent_task_close_ui.lua' if 'unsaved' in scenario else 'agent_task_nvim.lua'))],
                                         env=selected_env,
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -275,6 +281,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if scenario.startswith('close-'):
                     self.assertTrue((self.base/'closed').exists(), result.stdout + result.stderr)
                     self.assertEqual((self.base/'closed').read_text(), 'closed\n')
+                    tmux_log = self.base / 'tmux.log'
+                    if tmux_log.exists():
+                        for line in tmux_log.read_text().splitlines():
+                            self.assertEqual(json.loads(line)[0], 'display-message',
+                                             'Closing the editor must not control tmux workers')
                 command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
                            'claude_code': 'claude-agent-acp'}[choice]
                 self.assertEqual(Path(started.read_text()).name, command)
@@ -285,7 +296,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 3, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs'))))
+                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') else 3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
