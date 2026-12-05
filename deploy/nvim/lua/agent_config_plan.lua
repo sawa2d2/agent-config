@@ -55,36 +55,93 @@ local function replace(b, text)
   vim.bo[b].endofline = eol
 end
 
+-- Keep conflicts blocked across retries until an explicit editor read/write
+-- reconciles them. checktime itself acknowledges the new disk timestamp.
+local conflicts = {}
+local function check_disk(b)
+  if conflicts[b] then error('Disk conflict for ' .. vim.api.nvim_buf_get_name(b)) end
+  local event = vim.api.nvim_create_autocmd('FileChangedShell', {
+    buffer = b,
+    callback = function()
+      vim.v.fcs_choice = ''
+      conflicts[b] = true
+      vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
+        buffer = b, once = true, callback = function() conflicts[b] = nil end,
+      })
+    end,
+  })
+  local autoread = vim.bo[b].autoread
+  vim.bo[b].autoread = false
+  local ok, err = pcall(vim.cmd, 'silent checktime ' .. b)
+  vim.bo[b].autoread = autoread
+  vim.api.nvim_del_autocmd(event)
+  if not ok then error(err) end
+  if conflicts[b] then error('Disk conflict for ' .. vim.api.nvim_buf_get_name(b)) end
+end
+
+local function disk(path)
+  local fd, err, code = vim.uv.fs_open(path, 'r', 0)
+  if not fd then
+    if code == 'ENOENT' then return { exists = false } end
+    error(err)
+  end
+  local ok, result = pcall(function()
+    local stat = assert(vim.uv.fs_fstat(fd))
+    return { exists = true, content = assert(vim.uv.fs_read(fd, stat.size, 0)) }
+  end)
+  assert(vim.uv.fs_close(fd))
+  if not ok then error(result) end
+  return result
+end
+
+local function snapshot(task, plan, done)
+  local root = (vim.env.XDG_STATE_HOME or (vim.env.HOME .. '/.local/state'))
+    .. '/agent-config/plan-tasks/editor-snapshots'
+  vim.fn.mkdir(root, 'p', 448)
+  local directory = assert(vim.uv.fs_mkdtemp(root .. '/' .. task.id .. '-XXXXXX'))
+  local path = directory .. '/before.json'
+  local data = { plan = { path = task.source, disk = disk(task.source), buffer = content(plan) },
+    done = { path = task.done, disk = disk(task.done), buffer = content(done) } }
+  if vim.fn.writefile({ vim.json.encode(data) }, path, 's') ~= 0 then
+    error('Cannot preserve editor completion snapshot: ' .. path)
+  end
+  return path
+end
+
 function M.complete(encoded)
+  local saved
   local ok, result = pcall(function()
     local task = vim.json.decode(encoded)
     if task.source == task.done then error('plan and done must be different files') end
     local plan, done = buffer(task.source), buffer(task.done)
-    local plan_dirty, done_dirty = vim.bo[plan].modified, vim.bo[done].modified
     local original_plan, original_done = content(plan), content(done)
     local process = vim.system({ 'agent-task', 'archive' }, {
       text = true, stdin = vim.json.encode({ id = task.id, plan = original_plan, done = original_done }),
     }):wait()
     local changed = vim.json.decode(process.stdout)
     if process.code ~= 0 then error(changed.error or process.stderr) end
-    -- Done first, matching the CLI's retry-safe ordering. Never save unrelated
-    -- unsaved buffer edits; the user retains control of those writes.
-    if changed.done ~= original_done then replace(done, changed.done) end
-    if not done_dirty and vim.bo[done].modified then
-      vim.fn.mkdir(vim.fn.fnamemodify(task.done, ':h'), 'p')
-      vim.api.nvim_buf_call(done, function() vim.cmd('silent update') end)
+    saved = snapshot(task, plan, done)
+    check_disk(done)
+    check_disk(plan)
+    if content(plan) ~= original_plan or content(done) ~= original_done then
+      error('Plan/done buffers changed during completion; retry with current content')
     end
-    if changed.plan ~= original_plan then replace(plan, changed.plan) end
-    if not plan_dirty and vim.bo[plan].modified then
-      vim.api.nvim_buf_call(plan, function() vim.cmd('silent update') end)
-    end
-    if vim.bo[plan].modified or vim.bo[done].modified then
-      vim.notify('Plan task completed in buffers; save plan/done to persist existing unsaved edits.')
-      return 'pending'
+    -- Done first: both live buffers and disk remain retry-safe after a failed
+    -- plan write. Save unrelated edits too, with their original snapshots kept.
+    for _, entry in ipairs({ { done, changed.done }, { plan, changed.plan } }) do
+      local b, text = entry[1], entry[2]
+      if text ~= content(b) then replace(b, text) end
+      if vim.bo[b].modified then
+        check_disk(b)
+        vim.fn.mkdir(vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':h'), 'p')
+        vim.api.nvim_buf_call(b, function() vim.cmd('silent update') end)
+        if vim.bo[b].modified then error('Editor write did not persist ' .. vim.api.nvim_buf_get_name(b)) end
+      end
     end
     return 'ok'
   end)
-  return ok and result or ('error: ' .. tostring(result))
+  if ok then return result end
+  return 'error: ' .. tostring(result) .. (saved and ('; recovery snapshot: ' .. saved) or '')
 end
 
 return M

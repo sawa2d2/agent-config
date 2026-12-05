@@ -863,32 +863,158 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         self.cli('complete', data['id'])
         self.assertEqual(self.done.read_text(), archived)
 
+    def start_editor(self):
+        server = str(self.base / 'nvim.sock')
+        process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '--listen', server],
+                                   cwd=self.workspace, env=self.env, stdin=subprocess.PIPE,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: process.wait(timeout=5))
+        self.addCleanup(lambda: process.terminate() if process.poll() is None else None)
+        self.addCleanup(process.stdin.close)
+        self.addCleanup(process.stderr.close)
+        for _ in range(100):
+            if Path(server).exists():
+                return process
+            if process.poll() is not None:
+                break
+            time.sleep(.02)
+        process.terminate()
+        _, errors = process.communicate(timeout=5)
+        self.fail("Neovim socket startup failed: " + errors.decode(errors="replace"))
+
+    def lua(self, code):
+        result = subprocess.run(['nvim', '--server', str(self.base / 'nvim.sock'), '--remote-expr', 'luaeval(' + json.dumps(code) + ')'],
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def snapshots(self):
+        root = self.base / 'state/agent-config/plan-tasks/editor-snapshots'
+        return [json.loads(path.read_text()) for path in root.glob('*/before.json')]
+
+    def dirty_editor_task(self):
+        self.start_editor()
+        self.lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
+        request, data = self.selected(server=str(self.base / 'nvim.sock'))
+        self.lua("require('agent_config_plan').mark(" + 'vim.json.decode(' + json.dumps(json.dumps(request)) + '), vim.json.decode(' + json.dumps(json.dumps(data)) + '))')
+        for path, text in ((self.plan, 'unsaved plan'), (self.done, 'unsaved done')):
+            self.lua("vim.fn.bufload(vim.fn.bufadd(" + json.dumps(str(path)) + "))")
+            self.lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr(" + json.dumps(str(path)) + "), -1, -1, false, {" + json.dumps(text) + "})")
+        self.cli('bind', data['id'])
+        return data
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_editor_write_failure_retains_receipt_and_retries_without_remerge(self):
+        data = self.dirty_editor_task()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        event = self.lua("vim.api.nvim_create_autocmd('BufWritePre', {buffer=vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), callback=function() error('fixture write failure') end})")
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('fixture write failure', result.stdout)
+        self.assertIn('recovery snapshot:', result.stdout)
+        self.assertEqual(self.plan.read_bytes(), before[0])
+        self.assertIn('unsaved done', self.done.read_text())
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        receipt = json.loads(self.cli('list').stdout)[0]
+        self.assertTrue(receipt['merged'])
+        self.assertFalse(receipt.get('completed'))
+        head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(receipt['receipt']['commit'], head)
+        self.cli('complete', data['id'], ok=False)
+        self.lua('vim.api.nvim_del_autocmd(' + event + ')')
+        self.cli('complete', data['id'])
+        self.cli('complete', data['id'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertNotIn(data['id'], self.plan.read_text())
+        self.assertIn('unsaved plan', self.plan.read_text())
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        snapshots = self.snapshots()
+        self.assertTrue(any(snap['plan']['disk']['content'] == before[0].decode()
+                            and snap['done']['disk']['content'] == before[1].decode()
+                            and 'unsaved plan' in snap['plan']['buffer']
+                            and 'unsaved done' in snap['done']['buffer'] for snap in snapshots))
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_editor_disk_conflict_preserves_both_versions_until_reconciled(self):
+        data = self.dirty_editor_task()
+        original = self.plan.read_text()
+        external = original + 'external disk edit\n'
+        self.plan.write_text(external)
+        # Ensure Neovim sees a real timestamp change, even on coarse filesystems.
+        stat = self.plan.stat()
+        os.utime(self.plan, (stat.st_atime, stat.st_mtime + 10))
+        done_before = self.done.read_bytes()
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('Disk conflict', result.stdout)
+        self.assertEqual(self.plan.read_text(), external)
+        self.assertEqual(self.done.read_bytes(), done_before)
+        snap = self.snapshots()[0]
+        self.assertEqual(snap['plan']['disk']['content'], external)
+        self.assertEqual(snap['plan']['buffer'], original + 'unsaved plan\n')
+        head = self.git('rev-parse', 'HEAD')
+        self.cli('complete', data['id'], ok=False)
+        self.assertEqual(self.plan.read_text(), external)
+        # Explicit reconciliation in the owning editor releases the conflict.
+        self.lua("vim.api.nvim_buf_call(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), function() vim.cmd('edit!') end)")
+        self.lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), -1, -1, false, {'unsaved plan'})")
+        self.cli('complete', data['id'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertIn('external disk edit', self.plan.read_text())
+        self.assertIn('unsaved plan', self.plan.read_text())
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_editor_readonly_done_is_not_forced_and_can_retry(self):
+        data = self.dirty_editor_task()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.lua("(function() vim.bo[vim.fn.bufnr(" + json.dumps(str(self.done)) + ")].readonly = true end)()")
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('readonly', result.stdout)
+        self.assertIn('recovery snapshot:', result.stdout)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.assertEqual(self.snapshots()[0]['done']['buffer'], before[1].decode() + 'unsaved done\n')
+        self.lua("(function() vim.bo[vim.fn.bufnr(" + json.dumps(str(self.done)) + ")].readonly = false end)()")
+        self.cli('complete', data['id'])
+        self.assertIn('unsaved plan', self.plan.read_text())
+        self.assertIn('unsaved done', self.done.read_text())
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_editor_clean_autoread_buffer_does_not_lose_disk_changes(self):
+        data = self.dirty_editor_task()
+        # A clean buffer with autoread enabled must not silently reload after
+        # the archive result has already been calculated from its old content.
+        self.lua("vim.api.nvim_buf_call(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), function() vim.cmd('write'); vim.bo.autoread = true end)")
+        external = self.plan.read_text() + 'external disk edit\n'
+        self.plan.write_text(external)
+        stat = self.plan.stat()
+        os.utime(self.plan, (stat.st_atime, stat.st_mtime + 10))
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('Disk conflict', result.stdout)
+        self.assertEqual(self.plan.read_text(), external)
+        self.assertEqual(self.done.read_text(), '# Done\n')
+        self.assertEqual(self.lua("vim.bo[vim.fn.bufnr(" + json.dumps(str(self.plan)) + ")].autoread"), 'true')
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_editor_snapshot_failure_does_not_change_buffers_or_files(self):
+        data = self.dirty_editor_task()
+        root = self.base / 'state/agent-config/plan-tasks/editor-snapshots'
+        root.write_text('fixture blocks snapshot directory')
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('editor completion failed', result.stdout)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        for path, text in ((self.plan, 'unsaved plan'), (self.done, 'unsaved done')):
+            live = self.lua("table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr(" + json.dumps(str(path)) + "), 0, -1, false), '\\n')")
+            self.assertIn(text, live)
+        root.unlink()
+        self.cli('complete', data['id'])
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
     def test_editor_preserves_unsaved_plan_and_done_content(self):
         server = str(self.base / 'nvim.sock')
-        def start_editor():
-            process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '--listen', server],
-                                       cwd=self.workspace, env=self.env, stdin=subprocess.PIPE,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            self.addCleanup(lambda: process.wait(timeout=5))
-            self.addCleanup(lambda: process.terminate() if process.poll() is None else None)
-            self.addCleanup(process.stdin.close)
-            self.addCleanup(process.stderr.close)
-            for _ in range(100):
-                if Path(server).exists():
-                    return process
-                if process.poll() is not None:
-                    break
-                time.sleep(.02)
-            process.terminate()
-            _, errors = process.communicate(timeout=5)
-            self.fail("Neovim socket startup failed: " + errors.decode(errors="replace"))
+        start_editor, lua = self.start_editor, self.lua
         process = start_editor()
-        def lua(code):
-            result = subprocess.run(['nvim', '--server', server, '--remote-expr', 'luaeval(' + json.dumps(code) + ')'],
-                                    env=self.env, text=True, capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return result.stdout.strip()
         lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
         request, data = self.selected(server=server)
         lua("require('agent_config_plan').mark(" + 'vim.json.decode(' + json.dumps(json.dumps(request)) + '), vim.json.decode(' + json.dumps(json.dumps(data)) + '))')
@@ -906,9 +1032,21 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr(" + json.dumps(str(self.done)) + "), -1, -1, false, {'unsaved done'})")
         disk = self.plan.read_bytes(), self.done.read_bytes()
         self.cli('bind', data['id'])
-        result = self.cli('finish', '-y', ok=False)
-        self.assertIn('save plan/done', result.stdout)
-        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), disk)
+        original_plan = self.plan.read_text() + 'unsaved plan\n'
+        original_done = self.done.read_text() + 'unsaved done\n'
+        unrelated = self.base / 'unrelated.md'
+        unrelated.write_text('saved unrelated\n')
+        lua("vim.fn.bufload(vim.fn.bufadd(" + json.dumps(str(unrelated)) + "))")
+        lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr(" + json.dumps(str(unrelated)) + "), 0, -1, false, {'unsaved unrelated'})")
+        self.cli('finish', '-y')
+        snapshots = self.snapshots()
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0]['plan']['disk']['content'], disk[0].decode())
+        self.assertEqual(snapshots[0]['done']['disk']['content'], disk[1].decode())
+        self.assertEqual(snapshots[0]['plan']['buffer'], original_plan)
+        self.assertEqual(snapshots[0]['done']['buffer'], original_done)
+        self.assertEqual(unrelated.read_text(), 'saved unrelated\n')
+        self.assertEqual(lua("vim.bo[vim.fn.bufnr(" + json.dumps(str(unrelated)) + ")].modified"), 'true')
         plan = lua("table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), 0, -1, false), '\\n')")
         done = lua("table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr(" + json.dumps(str(self.done)) + "), 0, -1, false), '\\n')")
         self.assertIn('unsaved plan', plan)
@@ -916,10 +1054,11 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         self.assertEqual(plan.count('- [ ] same task'), 1)
         self.assertIn('unsaved done', done)
         self.assertIn(data['id'], done)
-        self.cli('complete', data['id'], ok=False)
-        lua("vim.api.nvim_buf_call(vim.fn.bufnr(" + json.dumps(str(self.done)) + "), function() vim.cmd('write') end)")
-        lua("vim.api.nvim_buf_call(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), function() vim.cmd('write') end)")
+        self.assertEqual(lua("vim.bo[vim.fn.bufnr(" + json.dumps(str(self.plan)) + ")].modified"), 'false')
+        self.assertEqual(lua("vim.bo[vim.fn.bufnr(" + json.dumps(str(self.done)) + ")].modified"), 'false')
+        before = self.plan.read_bytes(), self.done.read_bytes()
         self.cli('complete', data['id'])
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
         self.assertIn('unsaved plan', self.plan.read_text())
         self.assertEqual(self.done.read_text().count(data['id']), 1)
         # Previously clean live buffers persist completion automatically.

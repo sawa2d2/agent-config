@@ -171,9 +171,15 @@ approval markers or infer a merge from branch disappearance alone.
 
 Completion uses the owning cockpit editor when it is open, including after
 reopening the cockpit. It preserves unrelated content and unsaved edits in both
-plan and done buffers. Previously clean buffers are saved; buffers with existing
-unsaved changes remain modified, with a nonzero pending-completion result asking
-the user to save them and retry. When the
+plan and done buffers, saving their existing edits automatically during completion.
+Before changing or writing either file, it preserves both disk and buffer content
+in a private `before.json` under
+`$XDG_STATE_HOME/agent-config/plan-tasks/editor-snapshots/` (default
+`~/.local/state/agent-config/plan-tasks/editor-snapshots/`). Disk conflicts and
+write failures stop completion visibly without forced overwrites; errors include
+the recovery snapshot path. Reconcile disk conflicts in the owning editor before
+retrying. A partial save retains the merge receipt and can be retried without
+merging or appending the task twice. When the
 editor is closed, completion uses the saved task marker. A missing or duplicated
 marker fails safely. If archival fails after a successful merge, the error prints
 `agent-task complete ID` for an archival-only retry; never merge again just to

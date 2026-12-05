@@ -259,7 +259,7 @@ def complete(task_id):
             if result.returncode or result.stdout.strip() not in ('ok', 'pending'):
                 raise ValueError('editor completion failed; merge succeeded, retain receipt and retry: ' + result.stdout + result.stderr)
             if result.stdout.strip() == 'pending':
-                raise ValueError('save plan/done editor buffers, then retry agent-task complete ' + task_id)
+                raise ValueError('editor completion is still pending; update the editor completion module and retry agent-task complete ' + task_id)
         else:
             plan, done = Path(data['source']), Path(data['done'])
             if plan.resolve() == done.resolve():
