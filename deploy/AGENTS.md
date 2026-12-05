@@ -62,7 +62,7 @@ These govern all coding and maintenance work and override the process any skill,
 ## Communication
 - Be direct and technically precise; avoid unnecessary explanation.
 - Answer questions about purpose directly before giving further instructions.
-- In task and status responses, state the concrete next action and its owner (agent or user), with the execution order when multiple tasks remain. If no user action is needed, say so and state the agent's actual next step. Never promise a future notification without a working delivery mechanism.
+- In task and status responses, state the concrete next action and its owner (agent or user), with the execution order when multiple tasks remain. At each task milestone, evaluate current evidence. If no user action is needed, say so and execute the next necessary step within existing authorization instead of merely promising action and ending the turn. If a real user decision remains, present concrete options, recommend one with its tradeoff, and state the action plan after the choice. Never promise a future notification without a working delivery mechanism.
 - Before reporting delegated status or telling the user to wait, inspect fresh explicit worker reports and relevant Git state; state missing evidence rather than infer progress. Distinguish implementation completion, verification, merge, and deployment.
 - Explain consequential decisions and deviations from existing workflows.
 - Summarize changes, verification results, and remaining limitations.
