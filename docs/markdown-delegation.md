@@ -734,3 +734,56 @@ is the opt-in real Codex ACP check: it copies authentication into a disposable
 CODEX_HOME, opens a new conversation, limits the model to read-only fixture
 inspection, and checks the response and persisted tool calls. It never submits
 to existing conversations or changes the user's notes/settings.
+
+
+## Plan progress projection
+
+For an explicitly identified plan task, the orchestrator records meaningful
+transitions with `agent-task progress` (JSON on stdin), for example:
+
+```sh
+printf '%s\n' '{"id":"EXPLICIT_PLAN_ID","state":"running","actor":"coordinator","summary":"Worker checks passed","next":"Review diff and reported checks"}' | agent-task progress
+```
+
+The existing plan-task record owns `progress`; no additional state store exists.
+`pending`, `running`, and coordinator/worker-owned `blocked` require a concrete
+`next` action and do not request user input. A completed worker report, ended
+turn, absent pane, or pushed branch never implies done or a merge request.
+Only existing authorized finalization owns task completion and archival.
+
+For real user input, set/update an existing Action Required item first, retain
+its returned ID, then submit `actor: "user"`, exact `origin`, and
+`actions: ["ACTION_ID"]` instead of `next`. `needs-decision` requires decision
+items; `needs-verification` requires verification items. User-owned `blocked`
+can reference any real actionable category, including an already warranted
+permission or merge request. The displayed next action is the exact current
+Action Required request, including verification commands and expected results.
+A worker-associated action must belong to this exact plan ID. No progress update
+creates, resolves, or grants an action/approval. Resolve only the handled action,
+then update progress to the actual next actor. Coordinator review remains
+coordinator work. Never manufacture checks or approval requests to fill a state.
+
+The original trailing `<!-- agent-task:ID -->` stays unchanged. One indented
+`Progress: STATE — SUMMARY; Next: ACTOR — ACTION` line carries a separate
+`<!-- agent-progress:{...} -->` JSON comment with `id`, `state`, `actor`,
+`actions`, and a `text` digest protecting edits to generated prose. The digest
+is a conflict check, not task state. Projected comments never drive lifecycle.
+`agent-task project` accepts `{ "id": "ID", "plan": "current buffer text" }`
+and returns transformed text from authoritative records without writing files.
+It preserves neighboring bullets and user details; an edited or duplicate
+projection fails instead of overwriting user content. Legacy ID-only items
+remain unchanged until their actual progress is explicitly recorded.
+
+`progress` records the state, then asks the registered owning Neovim server to
+project into its current buffer. Dirty buffers stay unsaved; clean buffers save
+the projection. Disk conflicts block writes. If the editor is unavailable or a
+projection conflicts, the command reports that state was recorded but projection
+failed; reopen/reselect the same task and retry after reconciling edits. It never
+falls back to overwriting disk behind a live editor. Action updates/resolutions
+require the orchestrator to refresh progress; there is no background watcher.
+No selected plan ID means no binding or progress update, including follow-ups.
+These operations add no merge permission and never automatically finalize.
+
+Focused checks: `python3 tests/test_plan_progress.py -q` exercises identity,
+state/action correspondence, action updates/resolution, legacy tasks, edited
+projection conflicts, neighboring content, and live unsaved Neovim buffers.

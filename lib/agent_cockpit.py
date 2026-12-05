@@ -36,6 +36,23 @@ and resolution. Unrelated input, worker completion, or navigation never resolves
 an item. Withdraw obsolete requests explicitly. Do not register ordinary work,
 status reports, synthetic checks already covered, or hypothetical approvals.
 These records grant no authorization; preserve the existing merge checks.
+For an explicitly selected plan ID, maintain progress and next actor using
+`agent-task progress` with JSON on stdin: id, state, actor, summary, and next.
+States: pending, running, needs-decision, needs-verification, blocked. Actors:
+coordinator, worker, user. Coordinator review/testing is coordinator-owned work,
+not user waiting. Pending/running never creates user requests. For user waiting,
+first create or update the real Action Required item using its retained ID,
+then pass actor=user, exact origin and actions=[existing action IDs]; the next
+text comes from those requests. Decision/verification states require matching
+categories; blocked may be coordinator/worker-owned or genuinely user-actionable.
+After handling a response, resolve that same action and update progress to the
+actual next owner/action. Update on meaningful transitions, not pane liveness or
+worker turn-end. Worker completion means coordinator review, never automatic
+approval requests or done. Only existing authorized finalization completes tasks.
+Existing task records are authoritative; HTML comments are only projections.
+No explicit plan ID means no association or progress update. Leave legacy ID-only
+tasks alone until their actual state is established. The owning editor preserves
+unsaved changes; if projection fails, report it and retry after reconciliation.
 Append newly discovered TODOs or unresolved follow-up work to the user's plan.md
 with enough context to resume, preserving editor buffers and user edits and
 avoiding duplicate entries. Record only real new follow-ups, not task history.

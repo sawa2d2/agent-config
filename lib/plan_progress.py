@@ -1,0 +1,121 @@
+"""Explicit progress in existing plan records; editor-owned, disposable projection."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+import cockpit_actions
+import plan_completion as plans
+
+STATES = ('pending', 'running', 'needs-decision', 'needs-verification', 'blocked')
+PROJECTION = re.compile(r'^(  Progress: .*?) <!-- agent-progress:(\{.*\}) -->$')
+
+
+def progress(data):
+    value = dict(data['progress'])
+    if data.get('completed'):
+        return dict(state='done', actor='none', summary=value['summary'], next='None', actions=[])
+    actions = value.get('actions', [])
+    if value['actor'] == 'user':
+        available = {a['id']: a for a in cockpit_actions.command(dict(op='list', origin=value['origin']))}
+        selected = []
+        for identity in actions:
+            if identity not in available:
+                raise ValueError('Progress action is no longer open; update progress: ' + identity)
+            action = available[identity]
+            if action.get('worker'):
+                worker = cockpit_actions.worker(value['origin'], action['worker'])
+                if worker.get('plan_task') != data['id']:
+                    raise ValueError('Action worker belongs to a different plan task')
+            selected.append(action)
+        category = {'needs-decision': 'decision', 'needs-verification': 'verification'}.get(value['state'])
+        if category and any(a['category'] != category for a in selected):
+            raise ValueError('Progress state and Action Required category differ')
+        value['next'] = ' / '.join(a['request'] for a in selected)
+    return value
+
+
+def set_progress(request):
+    with plans.locked():
+        path = plans.record(request['id'])
+        data = json.loads(path.read_text())
+        if data.get('merged') or data.get('completed'):
+            raise ValueError('Finalization owns completed task state')
+        value = {key: request[key] for key in ('state', 'actor', 'summary')}
+        if value['state'] not in STATES or value['actor'] not in ('coordinator', 'worker', 'user'):
+            raise ValueError('Invalid progress state or next actor')
+        summary = value['summary']
+        if not isinstance(summary, str) or not summary.strip() or any(c in summary for c in '\r\n\0'):
+            raise ValueError('Progress summary must be a nonempty single line')
+        actions = request.get('actions', [])
+        if not isinstance(actions, list) or any(not isinstance(a, str) for a in actions) or len(set(actions)) != len(actions):
+            raise ValueError('actions must be distinct existing action IDs')
+        if value['actor'] == 'user':
+            if value['state'] not in ('needs-decision', 'needs-verification', 'blocked') or not actions:
+                raise ValueError('User waiting requires real open actions and a waiting state')
+            value.update(actions=actions, origin=cockpit_actions.origin(request))
+        else:
+            if actions or value['state'] in ('needs-decision', 'needs-verification'):
+                raise ValueError('User decision/verification requires user actor and existing actions')
+            next_action = request.get('next')
+            if not isinstance(next_action, str) or not next_action.strip() or any(c in next_action for c in '\r\n\0'):
+                raise ValueError('Describe the next coordinator/worker action on one line')
+            value.update(actions=[], next=next_action)
+        data['progress'] = value
+        progress(data)  # Validate against authoritative action records before saving.
+        plans.write(path, data)
+        return data
+
+
+def render(data):
+    value = progress(data)
+    # Requests can contain commands/newlines; keep one Markdown-owned line.
+    visible = '  Progress: ' + value['state'] + ' — ' + value['summary'] + '; Next: ' + value['actor'] + ' — ' + value['next']
+    visible = visible.replace('<!--', '&lt;!--').replace('-->', '--&gt;')
+    visible = '<br>'.join(visible.splitlines())
+    metadata = dict(id=data['id'], state=value['state'], actor=value['actor'], actions=value['actions'],
+                    text=hashlib.sha256(visible.encode()).hexdigest())
+    return visible + ' <!-- agent-progress:' + json.dumps(metadata, separators=(',', ':')) + ' -->'
+
+
+def project(request):
+    data = json.loads(plans.record(request['id']).read_text())
+    text = request['plan']
+    if not data.get('progress'):
+        return text  # Legacy ID-only tasks convey no inferred progress.
+    lines = text.splitlines(keepends=True)
+    matches = [i for i, line in enumerate(lines) if (plans.MARKER.search(line.rstrip('\r\n')) and
+               plans.MARKER.search(line.rstrip('\r\n'))[1] == data['id'])]
+    if len(matches) != 1 or not plans.ITEM.match(lines[matches[0]]):
+        raise ValueError('Expected exactly one matching plan task bullet')
+    start = matches[0]
+    end = plans.subtree(lines, start)
+    owned = [i for i in range(start + 1, end) if '<!-- agent-progress:' in lines[i]]
+    if len(owned) > 1:
+        raise ValueError('Duplicate progress projection; preserve and reconcile edits')
+    newline = '\r\n' if lines[start].endswith('\r\n') else '\n'
+    rendered = render(data) + newline
+    if owned:
+        match = PROJECTION.fullmatch(lines[owned[0]].rstrip('\r\n'))
+        old = json.loads(match[2]) if match else {}
+        if old.get('id') != data['id'] or old.get('text') != hashlib.sha256(match[1].encode()).hexdigest():
+            raise ValueError('Progress projection was edited; preserve and reconcile edits')
+        lines[owned[0]] = rendered
+    else:
+        if not lines[start].endswith('\n'):
+            lines[start] += newline
+        lines.insert(start + 1, rendered)
+    return ''.join(lines)
+
+
+def update(request):
+    data = set_progress(request)
+    if not data.get('server') or not Path(data['server']).exists():
+        raise ValueError('Progress recorded; owning editor unavailable. Reopen/reselect this task and retry; plan untouched')
+    expression = "luaeval(\"require('agent_config_plan').progress(_A)\", " + json.dumps(json.dumps(data)) + ')'
+    result = subprocess.run(['nvim', '--server', data['server'], '--remote-expr', expression],
+                            capture_output=True, text=True, timeout=15)
+    if result.returncode or result.stdout.strip() != 'ok':
+        raise ValueError('Progress recorded; editor projection failed: ' + result.stdout + result.stderr)
+    return dict(id=data['id'], progress=progress(data))

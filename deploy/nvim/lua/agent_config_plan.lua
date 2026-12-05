@@ -108,6 +108,28 @@ local function snapshot(task, plan, done)
   return path
 end
 
+function M.progress(encoded)
+  local ok, result = pcall(function()
+    local task = vim.json.decode(encoded)
+    local b = buffer(task.source)
+    check_disk(b)
+    local original, dirty = content(b), vim.bo[b].modified
+    local process = vim.system({ 'agent-task', 'project' }, {
+      text = true, stdin = vim.json.encode({ id = task.id, plan = original }),
+    }):wait()
+    local changed = vim.json.decode(process.stdout)
+    if process.code ~= 0 then error(changed.error or process.stderr) end
+    check_disk(b)
+    if content(b) ~= original then error('Plan buffer changed; retry progress projection') end
+    if changed.plan ~= original then replace(b, changed.plan) end
+    if not dirty then
+      vim.api.nvim_buf_call(b, function() vim.cmd('silent update') end)
+    end
+    return 'ok'
+  end)
+  return ok and result or ('error: ' .. tostring(result))
+end
+
 function M.complete(encoded)
   local saved
   local ok, result = pcall(function()

@@ -132,6 +132,12 @@ def prepare(request):
 def main():
     try:
         action = sys.argv[1] if len(sys.argv) >= 2 else ""
+        if action in ("progress", "project") and len(sys.argv) == 2:
+            import plan_progress
+            request = json.load(sys.stdin)
+            result = plan_progress.update(request) if action == "progress" else dict(plan=plan_progress.project(request))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         if action == "action" and len(sys.argv) == 2:
             print(json.dumps(cockpit_actions.command(json.load(sys.stdin)), ensure_ascii=False))
             return 0
@@ -145,7 +151,7 @@ def main():
         if action == "edit" and len(sys.argv) == 2:
             return edit()
         require(action in ("prepare", "send") and len(sys.argv) == 2,
-                "Usage: agent-task edit | action < action.json | prepare|send < request.json | list | bind|complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
+                "Usage: agent-task edit | progress|project < progress.json | action < action.json | prepare|send < request.json | list | bind|complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
             print(json.dumps({"cancelled": True}))

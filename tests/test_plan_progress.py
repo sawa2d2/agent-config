@@ -1,0 +1,192 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'lib'))
+import plan_completion as plans
+import plan_progress as progress
+import cockpit_actions
+
+
+class Progress(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.env = patch.dict(os.environ, XDG_STATE_HOME=str(self.root / 'state'))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.identity = 'a' * 32
+        self.source = self.root / 'plan.md'
+        self.original = '- first <!-- agent-task:' + self.identity + ' -->\n  user details\n- neighbor <!-- agent-task:' + 'b' * 32 + ' -->\n'
+        self.source.write_text(self.original)
+        plans.write(plans.record(self.identity), dict(id=self.identity, source=str(self.source)))
+        self.origin = self.root / 'origin.json'
+        self.origin.write_text(json.dumps(dict(workspace=str(self.root), adapter='codex', session='discussion')))
+
+    def set(self, **values):
+        request = dict(id=self.identity, state='running', actor='coordinator', summary='Tests passed', next='Review results')
+        request.update(values)
+        return progress.set_progress(request)
+
+    def project(self, text=None):
+        return progress.project(dict(id=self.identity, plan=self.original if text is None else text))
+
+    def action(self, **values):
+        request = dict(op='set', origin=str(self.origin), title='Exact task', category='verification', request='Run preview; expect export button')
+        request.update(values)
+        return cockpit_actions.command(request)
+
+    def test_identity_roundtrip_and_neighbors(self):
+        self.assertEqual(self.project(), self.original)
+        self.set()
+        projected = self.project()
+        self.assertIn('Next: coordinator — Review results', projected)
+        self.assertIn('  user details\n- neighbor <!-- agent-task:' + 'b' * 32 + ' -->\n', projected)
+        selected = plans.selection(dict(source=str(self.source), lines=projected.splitlines(), start=[1, 0], end=[1, 0], kind='line'), self.root, set())
+        self.assertEqual(selected['id'], self.identity)
+        metadata = json.loads(progress.PROJECTION.fullmatch(projected.splitlines()[1])[2])
+        self.assertEqual((metadata['id'], metadata['state'], metadata['actor'], metadata['actions']), (self.identity, 'running', 'coordinator', []))
+        self.assertEqual(self.project(projected), projected)
+        self.set(state='blocked', next='Diagnose CI failure')
+        updated = self.project(projected)
+        self.assertIn('Next: coordinator — Diagnose CI failure', updated)
+        with self.assertRaisesRegex(ValueError, 'edited'):
+            self.project(projected.replace('Tests passed', 'User correction'))
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            self.project(self.original + self.original)
+        remaining, done = plans.move(updated, '', self.identity)
+        self.assertEqual(remaining, self.original.split('  user details\n')[1])
+        self.assertIn('agent-task:' + self.identity, done)
+
+    def test_actions_updates_resolutions_and_no_synthetic_approval(self):
+        for state in ('pending', 'running', 'blocked'):
+            self.set(state=state)
+            self.project()
+        self.assertEqual(cockpit_actions.command(dict(op='list', origin=str(self.origin))), [])
+        for state in ('pending', 'running', 'needs-decision', 'needs-verification', 'done'):
+            with self.assertRaises(ValueError):
+                self.set(state=state, actor='user')
+        item = self.action()
+        self.set(state='needs-verification', actor='user', actions=[item['id']], origin=str(self.origin))
+        projected = self.project()
+        self.assertIn('Next: user — ' + item['request'], projected)
+        self.assertIn(item['id'], projected)
+        item = self.action(id=item['id'], request='Run updated preview; expect CSV')
+        self.assertIn(item['request'], self.project(projected))
+        self.action(id=item['id'], request='Run command one\nRun command two; expect CSV')
+        self.assertIn('Run command one<br>Run command two; expect CSV', self.project(projected))
+        with self.assertRaisesRegex(ValueError, 'category differ'):
+            self.set(state='needs-decision', actor='user', actions=[item['id']], origin=str(self.origin))
+        self.action(op='resolve', id=item['id'], resolution='Verified CSV')
+        with self.assertRaisesRegex(ValueError, 'no longer open'):
+            self.project(projected)
+        self.set()
+        self.assertIn('Next: coordinator', self.project(projected))
+        decision = self.action(category='decision', request='Choose CSV or JSON')
+        self.set(state='needs-decision', actor='user', actions=[decision['id']], origin=str(self.origin))
+        self.assertIn('Choose CSV or JSON', self.project())
+        self.set(state='blocked', actor='user', actions=[decision['id']], origin=str(self.origin))
+        self.assertIn('Progress: blocked', self.project())
+
+    def test_wrong_worker_and_no_inferred_done(self):
+        worker = 'c' * 32
+        ledger = self.root / '.codex-tasks'
+        ledger.mkdir()
+        refs = Path(str(self.origin) + '.workers')
+        refs.mkdir()
+        (refs / (worker + '.json')).write_text(json.dumps(dict(id=worker, repo=str(self.root))))
+        path = ledger / (worker + '.json')
+        data = dict(id=worker, ocp_origin=str(self.origin), plan_task='b' * 32, report=dict(state='completed'), pane=None)
+        path.write_text(json.dumps(data))
+        action = self.action(worker=worker)
+        with self.assertRaisesRegex(ValueError, 'different plan'):
+            self.set(state='needs-verification', actor='user', actions=[action['id']], origin=str(self.origin))
+        data['plan_task'] = self.identity
+        path.write_text(json.dumps(data))
+        self.set(state='needs-verification', actor='user', actions=[action['id']], origin=str(self.origin))
+        self.assertIn('Progress: needs-verification', self.project())
+        self.assertNotIn('Progress: done', self.project())
+
+    def test_done_requires_existing_completion_record(self):
+        self.set()
+        with self.assertRaises(ValueError):
+            self.set(state='done')
+        data = json.loads(plans.record(self.identity).read_text())
+        data['merged'] = {'commit': 'd' * 40}
+        plans.write(plans.record(self.identity), data)
+        self.assertIn('Progress: running', self.project())
+        with self.assertRaisesRegex(ValueError, 'Finalization owns'):
+            self.set()
+        data['completed'] = 'existing finalization receipt'
+        plans.write(plans.record(self.identity), data)
+        self.assertIn('Progress: done', self.project())
+        self.assertIn('Next: none — None', self.project())
+
+    def test_editor_unavailable_records_without_touching_plan(self):
+        with self.assertRaisesRegex(ValueError, 'owning editor unavailable'):
+            progress.update(dict(id=self.identity, state='running', actor='worker', summary='Implementing', next='Run focused tests'))
+        self.assertEqual(self.source.read_text(), self.original)
+        self.assertEqual(json.loads(plans.record(self.identity).read_text())['progress']['state'], 'running')
+
+    def test_cli_roundtrip_through_owning_editor(self):
+        server = self.root / 'editor.sock'
+        env = dict(os.environ, PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+        editor = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '--listen', str(server),
+                                   '--cmd', 'set runtimepath^=' + str(ROOT / 'deploy/nvim')],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        try:
+            for _ in range(100):
+                if server.exists():
+                    break
+                time.sleep(.01)
+            data = json.loads(plans.record(self.identity).read_text())
+            data['server'] = str(server)
+            plans.write(plans.record(self.identity), data)
+            request = dict(id=self.identity, state='running', actor='worker', summary='Implementing', next='Run tests')
+            result = subprocess.run([str(ROOT / 'bin/agent-task'), 'progress'], input=json.dumps(request),
+                                    capture_output=True, text=True, env=env, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)['id'], self.identity)
+            self.assertIn('Next: worker — Run tests', self.source.read_text())
+            self.assertIn('  user details\n- neighbor', self.source.read_text())
+        finally:
+            editor.terminate()
+            editor.communicate(timeout=5)
+
+    def test_live_editor_preserves_unsaved_content(self):
+        self.set()
+        script = self.root / 'test.lua'
+        script.write_text('''vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
+vim.cmd('edit ' .. vim.fn.fnameescape(vim.env.TASK_PLAN))
+local b = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(b, 2, 3, false, { '- neighbor edited but unsaved' })
+local task = { id = string.rep('a', 32), source = vim.env.TASK_PLAN }
+local module = require('agent_config_plan')
+assert(module.progress(vim.json.encode(task)) == 'ok')
+local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+assert(lines[2]:find('Next: coordinator', 1, true))
+assert(lines[4] == '- neighbor edited but unsaved')
+assert(vim.bo[b].modified)
+assert(not table.concat(vim.fn.readfile(vim.env.TASK_PLAN), '\\n'):find('Progress:', 1, true))
+lines[2] = lines[2]:gsub('Tests passed', 'User correction')
+vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+assert(module.progress(vim.json.encode(task)):find('edited', 1, true))
+assert(vim.deep_equal(lines, vim.api.nvim_buf_get_lines(b, 0, -1, false)))
+vim.cmd('qa!')
+''')
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-l', str(script)], capture_output=True, text=True,
+                                env=dict(os.environ, TASK_ROOT=str(ROOT), TASK_PLAN=str(self.source), PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH']), timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.source.read_text(), self.original)
+
+
+if __name__ == '__main__':
+    unittest.main()
