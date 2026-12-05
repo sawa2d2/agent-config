@@ -4,7 +4,7 @@ The editor owns live buffers. Persistent task markers permit completion after
 editor exit without identifying tasks by their prose or a generated branch name.
 """
 from contextlib import contextmanager
-from datetime import date
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -91,10 +91,56 @@ def locked():
         yield
 
 
+def timestamp():
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def done_path():
+    # DONE_FILE remains an explicit override, including isolated test notes.
+    return Path(os.environ.get('DONE_FILE', str(Path.home() / 'cockpit-workspace/done.md'))).resolve()
+
+
+def migrate_history(source=None):
+    """Copy before retargeting pending records; never move or delete history."""
+    target = done_path()
+    sources = {Path.home() / 'e/done.md',
+               Path.home() / '.local/share/Cryptomator/mnt/valut-e/done.md'}
+    if source:
+        sources.add(Path(source))
+    sources = {p.resolve() for p in sources} - {target}
+    with locked():
+        records = [(p, json.loads(p.read_text())) for p in state().glob('*.json')]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for old in sorted(sources):
+            if not old.exists():
+                continue
+            content = read_text(old)
+            previous = read_text(target) if target.exists() else ''
+            if not content or content in previous:
+                continue
+            # Preserve both files before combining existing histories. The
+            # source itself is untouched; exclusive backups cannot be replaced.
+            if target.exists():
+                backup = target.with_name(target.name + '.before-migration-' + uuid.uuid4().hex)
+                with backup.open('xb') as stream:
+                    stream.write(target.read_bytes())
+            with target.open('a', encoding='utf-8', newline='') as stream:
+                stream.write(('\n' if previous and not previous.endswith('\n') else '') + content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            print('Copied history from ' + str(old) + ' to ' + str(target))
+        for path, data in records:
+            if not data.get('completed') and Path(data['done']).resolve() in sources:
+                data['done'] = str(target)
+                write(path, data)
+                print('Retargeted completion history for ' + data['id'])
+    return 0
+
+
 def register(task):
     data = dict(task['completion'])
     data['id'] = data['id'] or uuid.uuid4().hex
-    data.update(repo=task['repo'], done=str(Path(os.environ.get('DONE_FILE', str(Path.home() / 'e/done.md'))).resolve()))
+    data.update(repo=task['repo'], done=str(done_path()))
     with locked():
         path = record(data['id'])
         if path.exists():
@@ -171,7 +217,7 @@ def move(plan, done, task_id):
         raise ValueError('selected task is no longer a plain or unchecked top-level item')
     end = subtree(lines, start)
     text = lines[start].rstrip('\r\n')[item.end():]
-    entry = '- [x] ' + date.today().isoformat() + ': ' + text + '\n' + ''.join(lines[start + 1:end])
+    entry = '- [x] ' + timestamp() + ': ' + text + '\n' + ''.join(lines[start + 1:end])
     if not entry.endswith('\n'):
         entry += '\n'
     if archived:
@@ -354,6 +400,47 @@ def finish_success(task_id):
     return 0
 
 
+def complete_worker(worker_id, recovery=True):
+    """Record only an explicitly finalized, unbound worker; never read a plan."""
+    if not re.fullmatch('[0-9a-f]{32}', worker_id):
+        raise ValueError('invalid worker identity')
+    delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    primary, _, _ = delegate['repository']()
+    data = delegate['read'](primary / '.codex-tasks' / (worker_id + '.json'))
+    receipt = data.get('finalized') or {}
+    if data['id'] != worker_id or data.get('plan_task') or receipt.get('kind') != 'git-squash':
+        raise ValueError('requires an explicitly finalized worker without a plan task')
+    commit, feature, default_ref = (receipt[k] for k in ('commit', 'feature', 'default_ref'))
+    if (not re.fullmatch('[0-9a-f]{40,64}', commit)
+            or not re.fullmatch('[0-9a-f]{40,64}', feature)
+            or not re.fullmatch(r'refs/heads/.+', default_ref)
+            or git('merge-base', '--is-ancestor', commit, default_ref, check=False).returncode):
+        raise ValueError('worker receipt is not on the recorded default branch')
+    parents = git('rev-list', '--parents', '-n', '1', commit).stdout.split()
+    if len(parents) != 2:
+        raise ValueError('worker receipt requires a single-parent squash')
+    expected = git('merge-tree', '--write-tree', parents[1], feature).stdout.splitlines()[0]
+    actual = git('rev-parse', commit + '^{tree}').stdout.strip()
+    if actual != expected or actual == git('rev-parse', parents[1] + '^{tree}').stdout.strip():
+        raise ValueError('worker receipt does not integrate the recorded feature')
+    marker = ' <!-- agent-worker:' + worker_id + ' -->'
+    with locked():
+        done = done_path()
+        previous = read_text(done) if done.exists() else ''
+        if any(line.endswith(marker) for line in previous.splitlines()):
+            return 0
+        label = ('recovered finalized worker (historical completion time unknown): ' if recovery
+                 else 'finalized worker: ')
+        entry = ('- [x] ' + timestamp() + ': ' + label + data['branch'] + marker + '\n'
+                 + '  - Worker: ' + worker_id + '; squash: ' + commit + '; feature: ' + feature + '\n')
+        done.parent.mkdir(parents=True, exist_ok=True)
+        with done.open('a', encoding='utf-8', newline='') as stream:
+            stream.write(('\n' if previous and not previous.endswith('\n') else '') + entry)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return 0
+
+
 def finish(args):
     # Older gfinish has no pre-cleanup hook. Capture feature identity in advance
     # and verify the resulting squash only after its successful return.
@@ -382,6 +469,8 @@ def finish(args):
         receipt = squash_receipt(evidence)
         delegate, context, worker_id = worker
         delegate['update'](context, worker_id, finalized=receipt)
+        if not task_id:
+            complete_worker(worker_id, recovery=False)
         for result in delegate['cleanup_completed'](context, worker_id):
             print('Worker cleanup: ' + json.dumps(result))
     return 0
@@ -493,6 +582,10 @@ def reconcile():
 
 
 def command(action, args):
+    if action == 'migrate-history' and len(args) <= 1:
+        return migrate_history(*args)
+    if action == 'complete-worker' and len(args) == 1:
+        return complete_worker(args[0])
     if action == 'retarget' and len(args) == 2:
         return retarget(*args)
     if action == 'finish-record' and len(args) == 3:

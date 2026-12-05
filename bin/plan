@@ -5,10 +5,9 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from plan_completion import MARKER, subtree
+from plan_completion import MARKER, subtree, done_path, timestamp
 
 
 def read_text(path):
@@ -67,7 +66,7 @@ def complete_task(plan, done, text):
     with done.open("a", encoding="utf-8", newline="") as stream:
         if previous and not previous.endswith("\n"):
             stream.write("\n")
-        stream.write(f"- [x] {date.today().isoformat()}: {task_text}\n")
+        stream.write(f"- [x] {timestamp()}: {task_text}\n")
         stream.write("".join(lines[match + 1:end]))
         if end > match + 1 and not lines[end - 1].endswith("\n"):
             stream.write("\n")
@@ -88,7 +87,7 @@ def main():
   edit always uses the cockpit plan: a different PLAN_FILE is rejected,
   unless both paths resolve to the same symlink target. Unset PLAN_FILE
   or point it at the cockpit plan before editing.
-  DONE_FILE defaults to $HOME/e/done.md and can be overridden independently.
+  DONE_FILE defaults to $HOME/cockpit-workspace/done.md and can be overridden independently.
   done matches full top-level task text and moves the first matching subtree.
 
 Cockpit setup (run these yourself; plan edit does not perform setup):
@@ -123,7 +122,7 @@ Cockpit setup (run these yourself; plan edit does not perform setup):
     )
     cockpit_plan = workspace / "plan.md"
     plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
-    done = Path(os.environ.get("DONE_FILE", Path.home() / "e/done.md"))
+    done = done_path()
     try:
         if args.command == "show":
             sys.stdout.write(read_text(plan))

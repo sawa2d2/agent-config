@@ -94,9 +94,9 @@ editing rejects an override pointing at a different note.
 `plan done "exact task text"` checks and moves the first matching top-level
 `- [ ]` task and all its indented continuation/child lines to `done.md`. Child
 checkboxes and content are kept as written; the root uses the existing
-`- [x] YYYY-MM-DD: text` convention. Blank lines inside the subtree move with it;
-trailing blank separators stay in the plan. `DONE_FILE` overrides the existing
-`~/e/done.md` default. This is an explicit CLI action; manually checking a box in
+`- [x] YYYY-MM-DDTHH:MM:SS+HH:MM: text` convention. Blank lines inside the subtree move with it;
+trailing blank separators stay in the plan. `DONE_FILE` overrides the
+`~/cockpit-workspace/done.md` default. This is an explicit CLI action; manually checking a box in
 Vim does not archive it automatically.
 
 Git selections covering the entire subtree of one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
@@ -105,7 +105,7 @@ item, preserving its text and children. A previously clean plan buffer saves
 the marker; existing unsaved edits remain unsaved. Save those edits to retain
 the identity after editor exit. Child-only and partial selections still deliver the requested text without a completion ID. Arbitrary prose, multiple-item selections and directory work
 are not automatically associated with a task. The selected item's originating
-canonical plan path, `DONE_FILE` destination (or `~/e/done.md`), repository and
+canonical plan path, `DONE_FILE` destination (or `~/cockpit-workspace/done.md`), repository and
 editor address are retained under the existing XDG state directory. No whole
 plan snapshot is stored. IDs distinguish even identical task text.
 
@@ -179,7 +179,28 @@ paths, branch bindings and receipts after chat clear or restart. Inspect the
 explicit ID; listing does not select a task or authorize any operation. A normal
 cockpit restart reuses the plan's socket path, so completion still reaches live
 unsaved buffers. No conversation memory is required. `DONE_FILE` is captured at
-selection time, defaults to `~/e/done.md`, and is not plan-adjacent automatically.
+selection time, defaults to `~/cockpit-workspace/done.md`, and is not plan-adjacent automatically.
+
+
+Completion timestamps include the local UTC offset. The history destination is
+independent of the plan workspace. To migrate pending registrations using the
+former `~/e/done.md` default (including its resolved Cryptomator location), run
+`agent-task migrate-history`. For a specifically configured former history, run
+`agent-task migrate-history /absolute/old/done.md`. Set `DONE_FILE` only when
+intentionally migrating to an alternate destination. Migration copies existing
+history before retargeting pending records, retains each source, and backs up an
+existing target before appending. Repeating migration does not copy the same
+history twice. Unrelated explicit destinations remain unchanged.
+
+For delegated work without a plan ID, finalize with `agent-task finish` after
+exact `approved`/`A` approval. Its explicit launch association and verified squash
+receipt produce a worker history entry after successful gfinish, without reading
+or removing a plan item. Direct gfinish's plan-only hooks cannot record unbound
+workers. Reports, commits and pushes never append completion history. If history
+writing fails after finalization, retry `agent-task complete-worker WORKER_ID`
+from that repository. This also recovers an explicitly finalized unbound worker;
+recovery entries carry the current recording timestamp and state that the
+historical completion time is unknown. Worker identity prevents duplicate entries.
 
 ## Optional target fields
 

@@ -136,7 +136,7 @@ def main():
             plan, done = plan_completion.move(data["plan"], data["done"], data["id"])
             print(json.dumps(dict(plan=plan, done=done), ensure_ascii=False))
             return 0
-        if action in ("bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):
+        if action in ("migrate-history", "complete-worker", "bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):
             return plan_completion.command(action, sys.argv[2:])
         if action == "edit" and len(sys.argv) == 2:
             return edit()

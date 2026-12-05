@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plan entry point and subtree completion, using only temporary notes."""
-from datetime import date
+from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
@@ -51,7 +51,10 @@ class PlanCLI(unittest.TestCase):
         result = self.call('done', 'same task')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.plan.read_text(), before + after)
-        self.assertEqual(self.done.read_text(), '# Done\n- [x] ' + date.today().isoformat() + ': same task\n' + subtree)
+        entry = self.done.read_text().removeprefix('# Done\n- [x] ')
+        stamp, text = entry.split(': ', 1)
+        self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
+        self.assertEqual(text, 'same task\n' + subtree)
         original = self.plan.read_bytes(), self.done.read_bytes()
         self.assertNotEqual(self.call('done', 'missing').returncode, 0)
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), original)
@@ -69,6 +72,14 @@ class PlanCLI(unittest.TestCase):
         original = cloud.read_bytes()
         self.assertNotEqual(self.call('done', 'missing').returncode, 0)
         self.assertEqual(cloud.read_bytes(), original)
+
+    def test_default_history_ignores_plan_workspace_override(self):
+        self.env.pop('DONE_FILE')
+        self.plan.write_text('- [ ] task\n')
+        result = self.call('done', 'task')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(': task', (self.base / 'cockpit-workspace/done.md').read_text())
+        self.assertFalse(self.done.exists())
 
     def test_add_keeps_next_section_convention(self):
         self.plan.write_text('# Plan\n\n## Next\n\n## Later\n')

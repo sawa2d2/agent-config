@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Post-merge plan lifecycle in isolated notes, Git repositories and Neovim."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -152,7 +153,60 @@ git('branch', '-D', branch)
         path = self.worker()
         self.cli('finish', '-y')
         self.assertEqual(json.loads(path.read_text())['cleanup'], 'closed')
-        self.assertFalse((self.base / 'state/agent-config/plan-tasks').exists())
+        self.assertIn('finalized worker: fix/fixture', self.done.read_text())
+        self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
+        stamp = self.done.read_text().split('- [x] ')[1].split(': ', 1)[0]
+        self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
+        self.cli('complete-worker', 'a' * 32)
+        self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
+        self.assertIn('- [ ] same task', self.plan.read_text())
+
+    def test_worker_recovery_requires_finalized_evidence(self):
+        path = self.worker()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.cli('complete-worker', 'a' * 32, ok=False)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.cli('finish', '-y')
+        self.done.write_text('# Done\n')
+        self.cli('complete-worker', 'a' * 32)
+        self.cli('complete-worker', 'a' * 32)
+        self.assertEqual(self.done.read_text().count('historical completion time unknown'), 1)
+        self.assertEqual(self.plan.read_bytes(), before[0])
+        data = json.loads(path.read_text())
+        data['finalized']['feature'] = self.git('rev-parse', 'HEAD^')
+        path.write_text(json.dumps(data))
+        self.cli('complete-worker', 'a' * 32, ok=False)
+
+    def test_default_registration_and_pending_history_migration(self):
+        self.env.pop('DONE_FILE')
+        _, data = self.selected()
+        target = self.base / 'cockpit-workspace/done.md'
+        self.assertEqual(data['done'], str(target))
+        record = self.base / 'state/agent-config/plan-tasks' / (data['id'] + '.json')
+        old = self.base / '.local/share/Cryptomator/mnt/valut-e/done.md'
+        old.parent.mkdir(parents=True)
+        old.write_text('old history\n')
+        saved = json.loads(record.read_text())
+        saved['done'] = str(old)
+        record.write_text(json.dumps(saved))
+        isolated = record.with_name('b' * 32 + '.json')
+        isolated.write_text(json.dumps(dict(saved, id='b' * 32, done=str(self.done))))
+        target.parent.mkdir()
+        target.write_text('existing target\n')
+        self.cli('migrate-history')
+        self.cli('migrate-history')
+        self.assertEqual(json.loads(record.read_text())['done'], str(target))
+        self.assertEqual(json.loads(isolated.read_text())['done'], str(self.done))
+        self.assertEqual(old.read_text(), 'old history\n')
+        self.assertEqual(target.read_text(), 'existing target\nold history\n')
+        backups = list(target.parent.glob('done.md.before-migration-*'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), 'existing target\n')
+        configured = self.base / 'configured-history.md'
+        configured.write_text('configured history\n')
+        self.cli('migrate-history', str(configured))
+        self.assertIn('configured history', target.read_text())
+        self.assertEqual(configured.read_text(), 'configured history\n')
 
     def test_ambiguous_worker_is_retained(self):
         path = self.worker()
@@ -310,6 +364,8 @@ git('branch', '-D', branch)
         self.assertIn('- same task\n', self.plan.read_text())
         self.assertNotIn('child', self.plan.read_text())
         self.assertIn('  - child\n    detail', self.done.read_text())
+        stamp = self.done.read_text().split('- [x] ')[1].split(': ', 1)[0]
+        self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
         self.cli('complete', data['id'])
         self.assertEqual(self.done.read_text().count(data['id']), 1)
 
