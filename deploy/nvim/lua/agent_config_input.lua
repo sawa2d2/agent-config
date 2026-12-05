@@ -4,6 +4,14 @@ local M = {}
 local readers = setmetatable({}, { __mode = 'k' })
 local parser_installed = false
 
+function M.message(chat)
+  return readers[chat]()
+end
+
+function M.clear(chat)
+  vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { '' })
+end
+
 function M.attach(chat)
   local api, buffer = vim.api, chat.bufnr
   local ns = api.nvim_create_namespace('AgentCockpitInput')
@@ -12,8 +20,11 @@ function M.attach(chat)
   local body = chat.header_line -- 1-based heading equals 0-based first body row
   local trusted, pending = 0, false
   local submitted = false
+  local live, draft = false, { '' }
+  local restore
   if chat.parsers then
     readers[chat] = function()
+      restore()
       if not body then return nil end
       local lines = api.nvim_buf_get_lines(buffer, body, -1, false)
       lines = require('codecompanion.interactions.chat.helpers').strip_context(lines)
@@ -62,8 +73,10 @@ function M.attach(chat)
   local function highlight()
     api.nvim_buf_clear_namespace(buffer, ns, 0, -1)
     local count = api.nvim_buf_line_count(buffer)
-    for index, section in ipairs(sections) do
-      local last = sections[index + 1] and sections[index + 1].row or count
+    local highlighted = vim.deepcopy(sections)
+    if live and body then table.insert(highlighted, { row = body - 1, user = true }) end
+    for index, section in ipairs(highlighted) do
+      local last = highlighted[index + 1] and highlighted[index + 1].row or count
       if section.user and section.row < count and last > section.row then
         api.nvim_buf_set_extmark(buffer, ns, section.row, 0, {
           end_row = math.min(last, count), hl_group = 'AgentCockpitMe',
@@ -78,7 +91,7 @@ function M.attach(chat)
     end
   end
 
-  local function restore()
+  restore = function()
     if not pending or not api.nvim_buf_is_valid(buffer) then return end
     pending = false
     trusted = trusted + 1
@@ -131,8 +144,18 @@ function M.attach(chat)
     local original = object[name]
     object[name] = function(self, ...)
       if trusted == 0 then restore() end
+      local outer = trusted == 0
+      local finishing = outer and live and name == 'ready_for_input'
       trusted = trusted + 1
       local opts = ...
+      -- The builder owns the transcript; remove the composition tail while it
+      -- writes so streamed chunks never consume or overwrite the live draft.
+      if outer and live then
+        draft = api.nvim_buf_get_lines(buffer, body, -1, false)
+        api.nvim_buf_set_lines(buffer, body - 2, -1, false, {})
+        body = nil
+        if name == 'ready_for_input' then live = false end
+      end
       if name == 'render' then sections = {}; rendering = true end
       local result = { pcall(function(...)
         if name == 'ready_for_input' and submitted and not (opts and opts.auto_submit)
@@ -145,7 +168,6 @@ function M.attach(chat)
         return original(self, ...)
       end, ...) }
       if name == 'render' then rendering = false end
-      trusted = trusted - 1
       if input_boundary then
         if name == 'ready_for_input' and opts and opts.auto_submit then
           body = nil
@@ -156,6 +178,19 @@ function M.attach(chat)
       elseif chat._last_role ~= 'user' then
         body = nil
       end
+      if outer and api.nvim_buf_is_valid(buffer) then
+        if live then
+          chat.ui:unlock_buf()
+          local count = api.nvim_buf_line_count(buffer)
+          api.nvim_buf_set_lines(buffer, count, -1, false, { '', '## ' .. chat.ui.roles.user, unpack(draft) })
+          body = count + 2
+          chat.header_line = body
+        elseif finishing and body then
+          api.nvim_buf_set_lines(buffer, body, -1, false, draft)
+          draft = { '' }
+        end
+      end
+      trusted = trusted - 1
       if trusted == 0 and api.nvim_buf_is_valid(buffer) then
         snapshot = api.nvim_buf_get_lines(buffer, 0, -1, false)
         highlight()
@@ -172,6 +207,9 @@ function M.attach(chat)
   wrap(chat, 'submit')
   chat:add_callback('on_submitted', function()
     submitted = true
+    live = true
+    draft = chat._cockpit.draft or { '' }
+    chat._cockpit.draft = nil
     body = nil
     highlight()
   end)

@@ -67,12 +67,12 @@ for line in sys.stdin:
             result['sessions'] = []
     elif method == 'session/new':
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs')
+        assert scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input')
         if scenario == 'reset-failure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if scenario in ('tabs', 'restart-create', 'notifications', 'worker-logs'): session_id = 'fresh-' + str(os.getpid())
+        if scenario in ('tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input'): session_id = 'fresh-' + str(os.getpid())
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)
@@ -108,6 +108,17 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
                                                 content=dict(type='text', text='Only first conversation answer'))))), flush=True)
+        if scenario == 'live-input':
+            number = sum(json.loads(line)['method'] == 'session/prompt'
+                         for line in open(os.environ['TASK_BASE'] + '/acp.log'))
+            for stage in ('thinking', 'streaming'):
+                deadline = time.monotonic() + 10
+                while not os.path.exists(os.environ['TASK_BASE'] + '/live-' + str(number) + '-' + stage):
+                    if time.monotonic() > deadline: raise AssertionError('Live input stage not released')
+                    time.sleep(0.01)
+                print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                    sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
+                        content=dict(type='text', text=stage + ' answer ' + str(number)))))), flush=True)
         if scenario == 'notifications':
             if 'Busy request' in text:
                 deadline = time.monotonic() + 10

@@ -89,6 +89,11 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario == 'live-input' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_live_input.lua')
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'worker-logs' then
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_worker_logs.lua')
   vim.cmd('qa!')

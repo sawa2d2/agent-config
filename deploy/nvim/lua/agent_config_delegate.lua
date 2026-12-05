@@ -186,6 +186,22 @@ function M.open(fresh, section_key)
       created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
         label = serial == 1 and 'Default' or nil }
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key)
+      local submit = created.submit
+      function created:submit(opts)
+        if not (opts and opts.auto_submit) and (self.current_request or #self._cockpit.queue > 0) then
+          local input = require('agent_config_input')
+          local message = input.message(self)
+          if not message then return end
+          local session = self.acp_connection.session_id
+          table.insert(self._cockpit.queue, { prompt = message.content, content = message.content,
+            adapter = self.adapter, session = session, state = 'Queued' })
+          input.clear(self)
+          watch_queue(self)
+          vim.cmd('redrawtabline')
+          return
+        end
+        return submit(self, opts)
+      end
       local ready = created.ready_for_input
       function created:ready_for_input(opts)
         ready(self, opts)
