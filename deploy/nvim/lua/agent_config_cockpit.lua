@@ -95,6 +95,14 @@ local function presentation(chat)
   })
 end
 
+local function section_directory(adapter)
+  return vim.fn.stdpath('state') .. '/agent-config/cockpit/sections/' .. vim.fn.sha256(adapter)
+end
+
+function M.has_section(adapter, key)
+  return vim.uv.fs_stat(section_directory(adapter) .. '/' .. vim.fn.sha256(key) .. '.json') ~= nil
+end
+
 function M.attach(chat, workspace, fresh, section_key)
   require('agent_config_input').attach(chat)
   presentation(chat)
@@ -114,8 +122,7 @@ function M.attach(chat, workspace, fresh, section_key)
       vim.notify('agent-task: ' .. message, vim.log.levels.ERROR)
       return false
     end
-    local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/sections/' ..
-      vim.fn.sha256(chat.adapter.name)
+    local directory = section_directory(chat.adapter.name)
     local saved, association
     if section_key then
       association = directory .. '/' .. vim.fn.sha256(section_key) .. '.json'

@@ -1,9 +1,9 @@
 -- Conversation identities belong to Markdown sections, independently of tasks.
 local M = {}
 
-function M.register(buffer, first, last)
+local function scan(buffer)
   local lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
-  local section, owners, ids = nil, {}, {}
+  local section, owners, ids, sections = nil, {}, {}, {}
   local fence, width
   for row, line in ipairs(lines) do
     local indent, marks, tail = line:match('^( *)([`~]+)(.*)$')
@@ -29,18 +29,44 @@ function M.register(buffer, first, last)
           if id then ids[id] = row end
           title = vim.trim(title:gsub('%s*<!%-%- ocp:[%w_-]+ %-%->', ''):gsub('%s+#+%s*$', ''))
           section = { id = id, row = row, title = title }
+          table.insert(sections, section)
         end
       end
     end
     owners[row] = section or false
   end
-  section = owners[first]
+  return lines, owners, sections
+end
+
+local function identify(buffer, section)
+  local path = vim.api.nvim_buf_get_name(buffer)
+  path = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ':p')
+  section.key = path .. '\n' .. (section.id or 'default')
+  if section.id then
+    section.label = vim.fn.strcharpart(section.title, 0, 15) .. ' · ' .. section.id:sub(1, 6)
+  end
+  return section
+end
+
+-- Read existing identities without registering headings or changing notes.
+function M.saved(buffer)
+  local _, _, sections = scan(buffer)
+  local saved = {}
+  for _, section in ipairs(sections) do
+    if section.id then table.insert(saved, identify(buffer, section)) end
+  end
+  return saved
+end
+
+function M.register(buffer, first, last)
+  local lines, owners = scan(buffer)
+  local section = owners[first]
   for row = first, last do
     if owners[row] ~= section then error('Select content within one ### section (or outside all sections)') end
   end
   local path = vim.api.nvim_buf_get_name(buffer)
   path = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ':p')
-  if not section then return { key = path .. '\ndefault', title = 'Default' } end
+  if not section then return identify(buffer, { title = 'Default' }) end
   if not section.id then
     if vim.api.nvim_buf_get_name(buffer) == '' then error('Save the notes document before registering a section') end
     section.id = vim.fn.sha256(path .. tostring(vim.uv.hrtime()) .. tostring(math.random())):sub(1, 24)
@@ -49,10 +75,7 @@ function M.register(buffer, first, last)
       { lines[section.row] .. ' <!-- ocp:' .. section.id .. ' -->' })
     if not dirty then vim.api.nvim_buf_call(buffer, function() vim.cmd('silent update') end) end
   end
-  section.key = path .. '\n' .. section.id
-  -- Identical titles remain distinguishable without making their position identity.
-  section.label = vim.fn.strcharpart(section.title, 0, 15) .. ' · ' .. section.id:sub(1, 6)
-  return section
+  return identify(buffer, section)
 end
 
 return M

@@ -183,6 +183,6 @@ def open_editor(home, note, server):
     # Open after its callbacks have restored the plan editor.
     return subprocess.call(["nvim", "--listen", server, "--cmd",
                             "lua vim.opt.runtimepath:prepend(vim.env.AGENT_CONFIG_DELEGATE_RUNTIME)",
-                            "-c", "autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').open() end)",
+                            "-c", "autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').start() end)",
                             str(note)],
                            cwd=home, env=env)

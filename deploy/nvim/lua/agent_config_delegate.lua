@@ -245,6 +245,29 @@ function M.open(fresh, section_key)
   return chat
 end
 
+-- Startup restores saved section sessions without routing a selection or sending.
+function M.start()
+  local chat = M.open()
+  if not chat then return end
+  local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
+  if not ok then
+    notify(tostring(sections))
+    return chat
+  end
+  for _, section in ipairs(sections) do
+    if not routes[section.key] and require('agent_config_cockpit').has_section(chat.adapter.name, section.key) then
+      local target = M.new(section.key)
+      if target then
+        routes[section.key] = target
+        target._cockpit.label = section.label
+      end
+    end
+  end
+  vim.api.nvim_set_current_tabpage(chat._cockpit.tab)
+  vim.api.nvim_set_current_win(chat._cockpit.editor)
+  return chat
+end
+
 -- Registration only happens for a selection, never for the + button.
 function M.route(buffer, first, last)
   local section = require('agent_config_sections').register(buffer, first, last)

@@ -49,7 +49,11 @@ local plan_window = vim.api.nvim_get_current_win()
 local plan_ctrl_c = vim.fn.maparg('<C-c>', 'n')
 vim.wo.number, vim.wo.relativenumber = true, true
 vim.o.statusline = '%f %m%r %= %l:%c'
-local chat = assert(module.open())
+if vim.env.ACP_SCENARIO == 'restart-resume' then vim.cmd('edit! ' .. vim.fn.fnameescape(vim.api.nvim_buf_get_name(0))) end
+local chat = assert(vim.env.ACP_SCENARIO == 'restart-resume' and module.start() or module.open())
+if vim.env.ACP_SCENARIO == 'restart-resume' then
+  assert(#vim.api.nvim_list_tabpages() == 3, 'Normal startup must restore section tabs without selecting or resending')
+end
 local function left_layout(target)
   assert(vim.api.nvim_win_get_position(target.ui.winnr)[2] <
     vim.api.nvim_win_get_position(target._cockpit.editor)[2], 'OCP must be left of notes in every tab')
@@ -87,6 +91,22 @@ wait_for(function() return chat.acp_connection and chat.acp_connection:is_connec
 local scenario = vim.env.ACP_SCENARIO
 if scenario:find('restart-', 1, true) == 1 then
   local plan = vim.api.nvim_win_get_buf(plan_window)
+  if scenario == 'restart-resume' then
+    local prior = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n'))
+    local restored = {}
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+      vim.api.nvim_set_current_tabpage(tab)
+      local target = module.open()
+      wait_for(function() return target.acp_connection:is_connected() end)
+      left_layout(target)
+      restored[target.acp_connection.session_id] = table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n')
+    end
+    for _, id in ipairs(prior) do
+      assert(restored[id] and restored[id]:find('Previous workspace question ' .. id, 1, true) and
+        restored[id]:find('Previous workspace answer ' .. id, 1, true), 'Restore exact history before routing')
+    end
+    vim.api.nvim_set_current_win(plan_window)
+  end
   if scenario == 'restart-create' then
     vim.api.nvim_buf_set_lines(plan, 0, -1, false, { '### Alpha', 'First', '### Beta', 'Second' })
     vim.cmd('write')
