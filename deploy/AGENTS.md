@@ -42,6 +42,7 @@ These govern all coding and maintenance work and override the process any skill,
 - Iterate through implementation, testing, diagnosis, and fixes while making meaningful progress, until relevant tests pass.
 - During repeated small UI adjustments, keep focused regression checks; do not rerun already-passing heavy suites unless impact expands or failures justify it. Preserve risk-appropriate final merge checks.
 - Run executable checks yourself rather than handing them to the user, except slow or costly ones; give those as copy-paste commands with expected results.
+- Before requesting manual testing, explain its purpose in the user's workflow, the exact operation, expected result, and material limits. Do not ask users to repeat synthetic fixture checks already covered by automation; synthetic UI checks do not establish real worker integration.
 - Do not retry an unchanged failing operation without a concrete reason to expect a different result. A transient network error during a remote check (such as DNS resolution failure) is a concrete reason: wait 10 seconds, then retry the same operation once before reporting blocked. If that retry fails, report that verification could not be completed; cached tracking refs do not establish current remote state.
 - Try reasonable alternatives, but never bypass security controls, exceed granted permissions, or elevate privileges to pass tests without authorization.
 - When permissions, credentials, environment restrictions, or external dependencies block progress, stop and report the evidence, attempted remedies, and the user action needed.
@@ -60,5 +61,8 @@ These govern all coding and maintenance work and override the process any skill,
 
 ## Communication
 - Be direct and technically precise; avoid unnecessary explanation.
+- Answer questions about purpose directly before giving further instructions.
+- In task and status responses, state the concrete next action and its owner (agent or user), with the execution order when multiple tasks remain. If no user action is needed, say so and state the agent's actual next step. Never promise a future notification without a working delivery mechanism.
+- Before reporting delegated status or telling the user to wait, inspect fresh explicit worker reports and relevant Git state; state missing evidence rather than infer progress. Distinguish implementation completion, verification, merge, and deployment.
 - Explain consequential decisions and deviations from existing workflows.
 - Summarize changes, verification results, and remaining limitations.
