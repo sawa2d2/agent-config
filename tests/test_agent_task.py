@@ -2,6 +2,7 @@
 """Public cockpit CLI tests. Isolated HOME, fake tmux/agents, real Git and Neovim."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -154,7 +155,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertEqual(args[-1], str(self.workspace/'plan.md'))
         self.assertEqual(cwd, str(self.workspace))
         self.assertEqual(runtime, str(ROOT/'deploy/nvim'))
-        self.assertIn("lua require('agent_config_delegate').open()", args)
+        self.assertIn("autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').open() end)", args)
         self.assertEqual(cloud.read_text(), '# My unchanged plan\n')
         self.assertFalse((self.base/'tmux.log').exists())
         cloud.unlink()
@@ -164,6 +165,35 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
 
     def test_headless_nvim(self):
         self.headless_nvim()
+
+    def test_edit_opens_cockpit_after_session_restore(self):
+        if not PLUGIN.is_dir():
+            self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
+        nvim = shutil.which('nvim')
+        self.script('nvim', f"os.execv({nvim!r}, [{nvim!r}, '--headless', '-u', "
+                    "os.environ['TASK_ROOT'] + '/tests/agent_task_startup.lua', '-i', 'NONE', '-n'] + sys.argv[1:])")
+        self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
+        plan = self.workspace / 'plan.md'
+        plan.write_text('# Unchanged plan\n')
+        session = self.base / 'session.vim'
+        session.write_text('silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
+        env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
+                   XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   TASK_REPO=str(self.repo), TASK_SESSION=str(session))
+        env.pop('TMUX', None)
+        env.pop('TMUX_PANE', None)
+        for restore in ('0', '1'):
+            with self.subTest(restore=restore):
+                marker = self.base / 'startup-checked'
+                marker.unlink(missing_ok=True)
+                result = subprocess.run([str(CLI), 'edit'], env=dict(env, TASK_RESTORE=restore),
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(marker.exists(), 'Editor exited before checking the restored cockpit')
+                self.assertEqual(plan.read_text(), '# Unchanged plan\n')
+                self.assertEqual(session.read_text(), 'silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
 
     def test_section_identities(self):
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',

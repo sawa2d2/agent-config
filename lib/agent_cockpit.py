@@ -179,7 +179,10 @@ def open_editor(home, note, server):
                AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"))
     # Only this editor gets the development runtime and CLI.
     env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
+    # Session restoration runs on VimEnter and can close an earlier chat split.
+    # Open after its callbacks have restored the plan editor.
     return subprocess.call(["nvim", "--listen", server, "--cmd",
                             "lua vim.opt.runtimepath:prepend(vim.env.AGENT_CONFIG_DELEGATE_RUNTIME)",
-                            "-c", "lua require('agent_config_delegate').open()", str(note)],
+                            "-c", "autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').open() end)",
+                            str(note)],
                            cwd=home, env=env)
