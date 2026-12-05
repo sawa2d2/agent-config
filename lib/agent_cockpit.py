@@ -13,8 +13,9 @@ plan or start work on your own. Help clarify requirements, choose meaningful
 branch names, and delegate when the user requests it. Do not clear or end this
 conversation automatically. Each selection includes routing metadata computed
 by the editor bridge. Respect that target and its Git authorization. For Git
-selections carrying a plan task identity, include `agent-task bind ID` in the
-authorized worker prompt, to run from its assigned branch. After exact merge
+selections carrying a plan task identity, pass `--plan-task ID` to codex-delegate
+when Codex delegation is authorized. It binds before worker startup. For other
+agents, explicitly instruct the worker to run `agent-task bind ID`. After exact merge
 approval, finalize with `agent-task finish` and the usual gfinish arguments;
 this wraps gfinish without changing its approval checks. Never archive at
 worker completion, verification, commit or push. For Git
@@ -65,8 +66,8 @@ def send(task, completion=None):
     # The editor owns the persistent ACP chat. This command only revalidates
     # routing and returns content; it never launches an agent or delivers input.
     association = ("\nPlan task identity: " + completion['id'] +
-                   ". Include `agent-task bind " + completion['id'] +
-                   "` in the authorized worker prompt, to run in its assigned branch. "
+                   ". Pass `--plan-task " + completion['id'] +
+                   "` to the authorized codex-delegate invocation (other agents: explicitly bind this ID). Save the plan marker first. "
                    "Finalize after exact approved/A with `agent-task finish -y -m MESSAGE`.\n") if completion else ''
     return dict(content=(INTRO + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in

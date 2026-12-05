@@ -100,6 +100,243 @@ git('branch', '-D', branch)
         self.cli('bind', data['id'])
         return data
 
+    def test_plain_selection_children_and_persistent_recovery(self):
+        self.plan.write_text('## Repository tasks\n- same task\n  - child\n    detail\n\n- same task\n')
+        data = self.bound()
+        # Fresh processes after losing all chat history use durable IDs only.
+        records = json.loads(self.cli('list').stdout)
+        self.assertEqual(records[0]['id'], data['id'])
+        self.assertEqual(records[0]['branch'], 'refs/heads/fix/fixture')
+        self.cli('finish', '-y')
+        self.assertIn('- same task\n', self.plan.read_text())
+        self.assertNotIn('child', self.plan.read_text())
+        self.assertIn('  - child\n    detail', self.done.read_text())
+        self.cli('complete', data['id'])
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH to test external implementation')
+    def test_real_external_finish_approval_denial_and_human_cli_merge(self):
+        # Real Git + installed gfinish, local bare remote, disposable notes only.
+        # No approval markers are manufactured. Success below is human CLI mode,
+        # not an exact-approved agent session end-to-end test.
+        (self.bin / 'gfinish').unlink()
+        (self.bin / 'gfinish').symlink_to(os.environ['REAL_GFINISH'])
+        data = self.bound()
+        remote = self.base / 'remote.git'
+        self.git('init', '--bare', '-q', '-b', 'main', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-q', 'origin', 'main', 'HEAD')
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'approval')
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('approved first', result.stderr)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.env.pop('AGENT_APPROVAL_DIR')
+        cancelled = subprocess.run([str(ROOT / 'bin/agent-task'), 'finish', '-m', 'cancelled'],
+                                   cwd=self.repo, env=self.env, input='n\n', text=True, capture_output=True)
+        self.assertEqual(cancelled.returncode, 0, cancelled.stdout + cancelled.stderr)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.cli('complete', data['id'], ok=False)
+        self.cli('finish', '-y', '-m', 'fixture real squash')
+        self.assertEqual(self.git('branch', '--show-current'), 'main')
+        self.assertIn(data['id'], self.done.read_text())
+        self.assertNotIn(data['id'], self.plan.read_text())
+
+    def real_direct(self, *args, input=None):
+        return subprocess.run([os.environ['REAL_GFINISH'], *args], cwd=self.repo,
+                              env=self.env, input=input, text=True, capture_output=True)
+
+    def real_remote(self):
+        remote = self.base / 'remote.git'
+        self.git('init', '--bare', '-q', '-b', 'main', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-q', 'origin', 'main', 'HEAD')
+        self.env.pop('AGENT_APPROVAL_DIR', None)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
+    def test_direct_linked_success_and_rejections(self):
+        self.real_remote()
+        primary = self.repo
+        linked = self.base / 'linked'
+        self.git('worktree', 'add', '-q', '-b', 'fix/linked', str(linked))
+        self.repo = linked
+        data = self.bound()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
+        denied = self.real_direct('-y')
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn('approved first', denied.stderr)
+        self.env.pop('AGENT_APPROVAL_DIR')
+        cancelled = self.real_direct('-m', 'cancel', input='n\n')
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.cli('complete', data['id'], ok=False)
+        result = self.real_direct('-y')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(linked.exists())
+        self.repo = primary
+        self.assertIn(data['id'], self.done.read_text())
+        self.assertNotIn(data['id'], self.plan.read_text())
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
+    def test_direct_no_binding_and_absent_helper(self):
+        self.real_remote()
+        self.selected()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        result = self.real_direct('-y')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.git('switch', '-qc', 'fix/no-helper')
+        (self.repo / 'file').write_text('no helper\n')
+        self.git('commit', '-qam', 'no helper')
+        # A minimal PATH exposes system tools but no optional agent-config.
+        self.env['PATH'] = '/usr/bin:/bin'
+        result = self.real_direct('-y')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
+    def test_direct_failed_merge_and_archive_retry(self):
+        self.real_remote()
+        data = self.bound()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.git('switch', '-q', 'main')
+        (self.repo / 'file').write_text('conflict\n')
+        self.git('commit', '-qam', 'conflict')
+        self.git('push', '-q', 'origin', 'main')
+        self.git('switch', '-q', 'fix/fixture')
+        result = self.real_direct('-y')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('conflicts', result.stderr)
+        self.cli('complete', data['id'], ok=False)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.git('merge', '-s', 'ours', '--no-edit', 'main')
+        original = self.plan.read_text()
+        self.plan.write_text(original.replace(' <!-- agent-task:' + data['id'] + ' -->', ''))
+        result = self.real_direct('-y')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('merge succeeded; plan completion pending', result.stdout)
+        self.assertEqual(self.done.read_bytes(), before[1])
+        self.plan.write_text(original)
+        self.cli('complete', data['id'])
+        self.assertIn(data['id'], self.done.read_text())
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
+    def test_direct_invalid_binding_stops_before_merge(self):
+        self.real_remote()
+        data = self.bound()
+        records = json.loads(self.cli('list').stdout)
+        Path(records[0]['binding']).write_text('{broken')
+        before = self.git('rev-parse', 'main')
+        result = self.real_direct('-y')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git('rev-parse', 'main'), before)
+        self.assertIn('error', result.stderr)
+        self.assertNotIn(data['id'], self.done.read_text())
+
+    def github_fixture(self):
+        self.git('remote', 'add', 'origin', 'https://github.com/fixture/repo.git')
+        self.pr_url = 'https://github.com/fixture/repo/pull/42'
+        self.pr = dict(id=4242, number=42, html_url=self.pr_url,
+                       base=dict(repo=dict(full_name='fixture/repo')),
+                       head=dict(ref='fix/fixture'), merged=False, state='open',
+                       merged_at=None, merge_commit_sha=None)
+        self.pr_file = self.base / 'pr.json'
+        self.env['PR_RESPONSE'] = str(self.pr_file)
+        self.env['PR_CALLS'] = str(self.base / 'pr-calls')
+        helper = self.bin / 'gh'
+        helper.write_text(r"""#!/usr/bin/env python3
+import os, pathlib, sys
+assert sys.argv[1:] == ['api', '--hostname', 'github.com', 'repos/fixture/repo/pulls/42'], sys.argv
+with open(os.environ['PR_CALLS'], 'a') as log: log.write('GET PR\n')
+if os.environ.get('PR_FAIL'):
+    print('fixture network failure', file=sys.stderr)
+    sys.exit(7)
+print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
+""")
+        helper.chmod(0o755)
+        self.pr_file.write_text(json.dumps(self.pr))
+
+    def test_pr_reconcile_requires_explicit_binding_and_confirmed_merge(self):
+        self.github_fixture()
+        data = self.bound()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.cli('reconcile')
+        self.assertFalse(Path(self.env['PR_CALLS']).exists())
+        self.cli('bind-pr', data['id'], 'https://github.com/wrong/repo/pull/42', ok=False)
+        self.cli('bind-pr', data['id'], self.pr_url)
+        self.cli('reconcile')
+        self.pr.update(state='closed')
+        self.pr_file.write_text(json.dumps(self.pr))
+        self.cli('reconcile')
+        self.env['PR_FAIL'] = '1'
+        result = self.cli('reconcile', ok=False)
+        self.assertIn('fixture network failure', result.stdout)
+        self.env.pop('PR_FAIL')
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.cli('complete', data['id'], ok=False)
+        # Branch deletion alone does not complete a closed, unmerged PR.
+        self.git('switch', '-q', 'main')
+        self.git('branch', '-D', 'fix/fixture')
+        self.cli('reconcile')
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.pr.update(merged=True, merged_at='2026-12-05T01:00:00Z', merge_commit_sha='a' * 40)
+        self.pr_file.write_text(json.dumps(self.pr))
+        # Existing Web UI merge needs no new exact-approval marker.
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
+        self.cli('reconcile')
+        self.assertNotIn(data['id'], self.plan.read_text())
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        record = json.loads(self.cli('list').stdout)[0]
+        self.assertEqual(record['receipt']['commit'], 'a' * 40)
+        self.assertEqual(record['receipt']['url'], self.pr_url)
+        self.env['PR_FAIL'] = '1'
+        self.cli('reconcile')
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    def test_pr_receipt_survives_archive_failure_and_worktree_deletion(self):
+        self.github_fixture()
+        primary = self.repo
+        self.git('switch', '-q', 'main')
+        linked = self.base / 'linked'
+        self.git('worktree', 'add', '-q', str(linked), 'fix/fixture')
+        self.repo = linked
+        data = self.bound()
+        self.cli('bind-pr', data['id'], self.pr_url)
+        self.repo = primary
+        self.git('worktree', 'remove', str(linked))
+        self.git('branch', '-D', 'fix/fixture')
+        self.pr.update(merged=True, state='closed', merged_at='2026-12-05T01:00:00Z',
+                       merge_commit_sha='b' * 40)
+        self.pr_file.write_text(json.dumps(self.pr))
+        original = self.plan.read_text()
+        self.plan.write_text(original.replace(' <!-- agent-task:' + data['id'] + ' -->', ''))
+        result = self.cli('reconcile', ok=False)
+        self.assertIn('PR merge verified; plan completion pending', result.stdout)
+        record = json.loads(self.cli('list').stdout)[0]
+        self.assertTrue(record['merged'])
+        self.assertFalse(record.get('completed'))
+        self.plan.write_text(original)
+        self.env['PR_FAIL'] = '1'
+        self.cli('reconcile')
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    def test_pr_rejects_mismatched_and_incomplete_api_evidence(self):
+        self.github_fixture()
+        data = self.bound()
+        self.pr['head']['ref'] = 'another-branch'
+        self.pr_file.write_text(json.dumps(self.pr))
+        self.cli('bind-pr', data['id'], self.pr_url, ok=False)
+        self.pr['head']['ref'] = 'fix/fixture'
+        self.pr_file.write_text(json.dumps(self.pr))
+        self.cli('bind-pr', data['id'], self.pr_url)
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        for changes in [dict(id=999), dict(merged=True, state='closed'),
+                        dict(html_url='https://github.com/fixture/repo/pull/99')]:
+            self.pr_file.write_text(json.dumps(dict(self.pr, **changes)))
+            self.cli('reconcile', ok=False)
+            self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.cli('complete', data['id'], ok=False)
+
     def test_success_moves_only_selected_identity_and_subtree_and_is_idempotent(self):
         data = self.bound()
         # Concurrent unrelated edits are preserved and equal task text is not
@@ -134,6 +371,7 @@ git('branch', '-D', branch)
         self.selected()
         original = self.plan.read_bytes(), self.done.read_bytes()
         self.cli('finish', '-y')
+        self.assertEqual(self.git('branch', '--show-current'), 'main')
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), original)
 
     def test_only_one_real_plan_item_can_supply_an_identity(self):
@@ -218,17 +456,24 @@ git('branch', '-D', branch)
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
     def test_editor_preserves_unsaved_plan_and_done_content(self):
         server = str(self.base / 'nvim.sock')
-        process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '--listen', server],
-                                   cwd=self.workspace, env=self.env, stdin=subprocess.PIPE,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: process.wait(timeout=5))
-        self.addCleanup(lambda: process.terminate() if process.poll() is None else None)
-        self.addCleanup(process.stdin.close)
-        for _ in range(100):
-            if Path(server).exists():
-                break
-            time.sleep(.02)
-        self.assertTrue(Path(server).exists())
+        def start_editor():
+            process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '--listen', server],
+                                       cwd=self.workspace, env=self.env, stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            self.addCleanup(lambda: process.wait(timeout=5))
+            self.addCleanup(lambda: process.terminate() if process.poll() is None else None)
+            self.addCleanup(process.stdin.close)
+            self.addCleanup(process.stderr.close)
+            for _ in range(100):
+                if Path(server).exists():
+                    return process
+                if process.poll() is not None:
+                    break
+                time.sleep(.02)
+            process.terminate()
+            _, errors = process.communicate(timeout=5)
+            self.fail("Neovim socket startup failed: " + errors.decode(errors="replace"))
+        process = start_editor()
         def lua(code):
             result = subprocess.run(['nvim', '--server', server, '--remote-expr', 'luaeval(' + json.dumps(code) + ')'],
                                     env=self.env, text=True, capture_output=True, timeout=10)
@@ -237,6 +482,13 @@ git('branch', '-D', branch)
         lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
         request, data = self.selected(server=server)
         lua("require('agent_config_plan').mark(" + 'vim.json.decode(' + json.dumps(json.dumps(request)) + '), vim.json.decode(' + json.dumps(json.dumps(data)) + '))')
+        # Drop the entire editor (and therefore any chat) without reselecting.
+        # The normal cockpit uses a stable socket path when reopened.
+        process.terminate()
+        process.wait(timeout=5)
+        process = start_editor()
+        lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
+        lua("vim.fn.bufload(vim.fn.bufadd(" + json.dumps(str(self.plan)) + "))")
         # The clean plan saved its marker. Add unrelated unsaved edits to both
         # files, then let completion use the live buffers exclusively.
         lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), -1, -1, false, {'unsaved plan'})")
@@ -244,7 +496,8 @@ git('branch', '-D', branch)
         lua("vim.api.nvim_buf_set_lines(vim.fn.bufnr(" + json.dumps(str(self.done)) + "), -1, -1, false, {'unsaved done'})")
         disk = self.plan.read_bytes(), self.done.read_bytes()
         self.cli('bind', data['id'])
-        self.cli('finish', '-y')
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('save plan/done', result.stdout)
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), disk)
         plan = lua("table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), 0, -1, false), '\\n')")
         done = lua("table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr(" + json.dumps(str(self.done)) + "), 0, -1, false), '\\n')")
@@ -253,7 +506,7 @@ git('branch', '-D', branch)
         self.assertEqual(plan.count('- [ ] same task'), 1)
         self.assertIn('unsaved done', done)
         self.assertIn(data['id'], done)
-        self.cli('complete', data['id'])
+        self.cli('complete', data['id'], ok=False)
         lua("vim.api.nvim_buf_call(vim.fn.bufnr(" + json.dumps(str(self.done)) + "), function() vim.cmd('write') end)")
         lua("vim.api.nvim_buf_call(vim.fn.bufnr(" + json.dumps(str(self.plan)) + "), function() vim.cmd('write') end)")
         self.cli('complete', data['id'])

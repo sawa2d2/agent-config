@@ -179,6 +179,26 @@ if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 
   assert(messages[#messages]:find('ACP is busy', 1, true))
   chat.current_request = nil
   if scenario:find('reset', 1, true) == 1 then
+    -- A real submitted plan identity must outlive both chat clear paths.
+    local plan = vim.api.nvim_win_get_buf(plan_window)
+    local lines = { '# Target', '```agent-target', 'path: ' .. vim.env.TASK_REPO, '```', '- selected', '  child' }
+    vim.api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+    -- Each scenario starts a fresh unnamed buffer at the same disposable path.
+    vim.api.nvim_buf_call(plan, function() vim.cmd('write!') end)
+    local function task_cli(action, data)
+      local result = vim.system({ 'agent-task', action }, {
+        text = true, stdin = data and vim.json.encode(data) or nil,
+      }):wait()
+      assert(result.code == 0, result.stdout .. result.stderr)
+      return vim.json.decode(result.stdout)
+    end
+    local request = { lines = lines, source = vim.api.nvim_buf_get_name(plan),
+      start = { 4, 0 }, ['end'] = { 5, 0 }, kind = 'line' }
+    local reviewed = task_cli('prepare', { request = request })
+    local selected = task_cli('send', { request = request, reviewed = reviewed, confirmed = true }).completion
+    require('agent_config_plan').mark(request, selected)
+    local records = task_cli('list')
+    local saved = vim.fn.readfile(request.source)
     -- Control: the stock UI clear leaves the server-side conversation intact.
     chat:clear()
     assert(chat.acp_connection.session_id == 'previous')
@@ -208,6 +228,8 @@ if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 
       assert(logged:find('Fresh conversation question', 1, true))
       assert(not logged:find('Old conversation secret', 1, true))
     end
+    assert(vim.deep_equal(task_cli('list'), records), 'Chat clear must preserve selection identity and records')
+    assert(vim.deep_equal(vim.fn.readfile(request.source), saved), 'Chat clear must preserve saved plan marker')
   else
     local old_messages = vim.deepcopy(chat.messages)
     local selected = false

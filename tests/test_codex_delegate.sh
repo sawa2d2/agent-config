@@ -62,6 +62,12 @@ elif name == 'codex':
     if os.environ.get('AUTO_REPORT') and not os.environ.get('NO_REPORT') and 'Delegated Codex task ID:' in a[-1]:
         import re
         task = re.search(r'Delegated Codex task ID: ([0-9a-f]{32})', a[-1]).group(1)
+        if os.environ.get('EXPECTED_PLAN_ID'):
+            import hashlib
+            common = Path(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True).strip())
+            branch = subprocess.check_output(['git', 'symbolic-ref', 'HEAD'], text=True).strip()
+            binding = common / ('plan-task-' + hashlib.sha256(branch.encode()).hexdigest() + '.json')
+            assert json.loads(binding.read_text())['id'] == os.environ['EXPECTED_PLAN_ID']
         subprocess.run([os.environ['TEST_CLI'], '--report', task,
                         os.environ.get('WORKER_REPORT', 'running'), '--summary', 'Fixture worker acknowledged',
                         '--checks', 'fixture startup'], check=True)
@@ -488,5 +494,40 @@ call('--worktree-subdir', '../escape', 'feat/escape', 'task', ok=False)
 call('--cwd', str(plain), '--worktree-subdir', 'docs', 'task', ok=False)
 events = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()][before:]
 assert not any(e[0] in ('new-window', 'split-window') for e in events)
+# Actual delegate CLI and real worktrees, with only tmux/Codex startup stubbed.
+# Select from an independent cockpit, then use --repo with an explicit prompt.
+plan_repo = base / 'plan target'
+git('clone', '-q', '--no-hardlinks', str(primary), str(plan_repo))
+cockpit = base / 'cockpit'; cockpit.mkdir()
+plan = cockpit / 'plan.md'
+plan.write_text('# Target\n```agent-target\npath: ' + str(plan_repo) + '\n```\n- selected\n  detail\n- untouched\n')
+env.update(AGENT_CONFIG_DELEGATE_WORKSPACE=str(cockpit), XDG_STATE_HOME=str(base / 'plan-state'))
+agent_task = str(root / 'bin/agent-task')
+request = dict(lines=plan.read_text().splitlines(), source=str(plan), kind='line', start=[4, 0], end=[5, 0])
+def task_command(action, data):
+    result = subprocess.run([agent_task, action], cwd=cockpit, env=env, input=json.dumps(data), text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+prepared = task_command('prepare', dict(request=request))
+selection = task_command('send', dict(request=request, reviewed=prepared, confirmed=True))['completion']
+identity = selection['id']
+call('--repo', str(plan_repo), '--plan-task', identity, 'feat/unsaved-plan', 'explicit task', cwd=cockpit, ok=False)
+assert not (base / 'worktrees with spaces/feat/unsaved-plan').exists()
+plan.write_text(plan.read_text().replace('- selected', '- selected <!-- agent-task:' + identity + ' -->'))
+for subdir in ('.', 'docs with spaces'):
+    if subdir != '.':
+        # A different selection ID, never implicitly reusing the latest selection.
+        request['lines'] = plan.read_text().splitlines()
+        request.update(start=[6, 0], end=[6, 0])
+        prepared = task_command('prepare', dict(request=request))
+        identity = task_command('send', dict(request=request, reviewed=prepared, confirmed=True))['completion']['id']
+        plan.write_text(plan.read_text().replace('- untouched', '- untouched <!-- agent-task:' + identity + ' -->'))
+    branch = 'feat/plan-root' if subdir == '.' else 'feat/plan-subdir'
+    before = plan.read_bytes()
+    call('--repo', str(plan_repo), '--plan-task', identity, '--worktree-subdir', subdir, branch, 'explicit authorized prompt', cwd=cockpit, extra={'EXPECTED_PLAN_ID': identity})
+    task = next(t for t in listing(plan_repo) if t['branch'] == branch)
+    assert task['plan_task'] == identity
+    assert plan.read_bytes() == before  # startup/report never archive
+    call('--repo', str(plan_repo), '--plan-task', identity, 'feat/reused-plan', 'explicit task', cwd=cockpit, ok=False)
+call('--cwd', str(cockpit), '--plan-task', identity, 'task', ok=False)
 print('PASS: Codex delegation launch, explicit repository selection, lifecycle, shared state and failures (fake agents/tmux)')
 PY

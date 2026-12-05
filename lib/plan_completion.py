@@ -14,6 +14,7 @@ import re
 import subprocess
 import uuid
 
+ITEM = re.compile(r"^- (?:\[ \] |(?!\[[xX]\] ))")
 MARKER = re.compile(r" <!-- agent-task:([0-9a-f]{32}) -->$")
 
 
@@ -38,7 +39,7 @@ def selection(request, workspace, fenced_lines):
     first, last = request['start'][0], request['end'][0]
     if request['kind'] == 'character' and last > first and request['end'][1] == 0:
         last -= 1
-    roots = [i for i in range(first + 1) if i not in fenced_lines and lines[i].startswith('- [ ] ')]
+    roots = [i for i in range(first + 1) if i not in fenced_lines and ITEM.match(lines[i])]
     if not roots:
         return None
     start = roots[-1]
@@ -97,15 +98,29 @@ def git(*args, cwd=None, check=True):
     return subprocess.run(['git', *args], cwd=cwd, text=True, capture_output=True, check=check)
 
 
-def context():
-    common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
-    branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
+def context(cwd=None):
+    common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=cwd).stdout.strip())
+    branch = git('symbolic-ref', '--quiet', 'HEAD', cwd=cwd).stdout.strip()
     key = hashlib.sha256(branch.encode()).hexdigest()
     return common, branch, common / ('plan-task-' + key + '.json')
 
 
-def bind(task_id):
-    common, branch, binding = context()
+def validate_delegation(task_id, cwd=None):
+    data = json.loads(record(task_id).read_text())
+    common, _, _ = context(cwd)
+    expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
+    if common != expected:
+        raise ValueError('selected task targets a different repository')
+    if data.get('merged') or data.get('binding'):
+        raise ValueError('selected task is already bound or merged; inspect agent-task list')
+    # Do not launch a worker whose identity exists only in an unsaved buffer.
+    marker = ' <!-- agent-task:' + task_id + ' -->'
+    if sum(line.endswith(marker) for line in read_text(Path(data['source'])).splitlines()) != 1:
+        raise ValueError('save the selected plan marker before delegation; inspect agent-task list')
+
+
+def bind(task_id, cwd=None):
+    common, branch, binding = context(cwd)
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
@@ -137,10 +152,11 @@ def move(plan, done, task_id):
             return plan, done
         raise ValueError('selected task marker is missing; save the originating plan or restore its identity')
     start = matches[0]
-    if not lines[start].startswith('- [ ] '):
-        raise ValueError('selected task is no longer an unchecked top-level item')
+    item = ITEM.match(lines[start])
+    if not item:
+        raise ValueError('selected task is no longer a plain or unchecked top-level item')
     end = subtree(lines, start)
-    text = lines[start].rstrip('\r\n')[6:]
+    text = lines[start].rstrip('\r\n')[item.end():]
     entry = '- [x] ' + date.today().isoformat() + ': ' + text + '\n' + ''.join(lines[start + 1:end])
     if not entry.endswith('\n'):
         entry += '\n'
@@ -172,7 +188,7 @@ def complete(task_id):
         path = record(task_id)
         data = json.loads(path.read_text())
         if not data.get('merged'):
-            raise ValueError('completion requires a successful agent-task finish receipt')
+            raise ValueError('completion requires a verified merge receipt')
         if data.get('completed'):
             print('Plan task already completed: ' + task_id)
             return
@@ -183,8 +199,7 @@ def complete(task_id):
             if result.returncode or result.stdout.strip() not in ('ok', 'pending'):
                 raise ValueError('editor completion failed; merge succeeded, retain receipt and retry: ' + result.stdout + result.stderr)
             if result.stdout.strip() == 'pending':
-                print('Plan task updated in editor buffers; save plan/done to persist unsaved edits. Receipt retained: ' + task_id)
-                return
+                raise ValueError('save plan/done editor buffers, then retry agent-task complete ' + task_id)
         else:
             plan, done = Path(data['source']), Path(data['done'])
             if plan.resolve() == done.resolve():
@@ -201,34 +216,35 @@ def complete(task_id):
     print('Completed plan task ' + task_id)
 
 
-def finish(args):
-    # gfinish owns exact-approval validation, merging and worktree deletion.
-    # Capture the binding before it can delete our cwd and branch.
+def finish_binding():
+    # An absent binding is ordinary non-plan work, not an error.
     _, branch, binding = context()
+    if not binding.exists():
+        return None
     with locked():
-        task_id = json.loads(binding.read_text())['id'] if binding.exists() else None
-        if task_id:
-            data = json.loads(record(task_id).read_text())
-            if data.get('binding') != str(binding) or data.get('branch') != branch or data.get('merged'):
-                raise ValueError('plan task/branch association disagrees; refusing finalization')
-    primary = git('worktree', 'list', '--porcelain').stdout.splitlines()[0][9:]
-    status = subprocess.run(['gfinish', *args]).returncode
-    os.chdir(primary)
-    if status:
-        return status
-    # gfinish also returns zero when its interactive confirmation is cancelled.
-    if git('show-ref', '--verify', '--quiet', branch, cwd=primary, check=False).returncode == 0:
-        print('Branch remains; no plan completion recorded.')
-        return 0
-    if not task_id:
-        print('No selected plan task is bound; no plan item moved.')
-        return 0
+        task_id = json.loads(binding.read_text())['id']
+        data = json.loads(record(task_id).read_text())
+        if data.get('binding') != str(binding) or data.get('branch') != branch or data.get('merged'):
+            raise ValueError('plan task/branch association disagrees; refusing finalization')
+    return task_id
+
+
+def finish_success(task_id):
+    # Called only after gfinish's entire operation succeeds, never on exit traps.
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
-        data['merged'] = True
-        write(path, data)
-        binding.unlink()
+        binding = Path(data['binding'])
+        if not data.get('merged'):
+            common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
+            if binding.parent != common or json.loads(binding.read_text())['id'] != task_id:
+                raise ValueError('plan task/branch association disagrees')
+            result = git('show-ref', '--verify', '--quiet', data['branch'], check=False)
+            if result.returncode != 1:
+                raise ValueError('feature branch remains or branch removal could not be verified')
+            data['merged'] = True
+            write(path, data)
+            binding.unlink()
     try:
         complete(task_id)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -236,7 +252,116 @@ def finish(args):
     return 0
 
 
+def finish(args):
+    # Keep compatibility with gfinish versions without the direct success hook.
+    task_id = finish_binding()
+    primary = git('worktree', 'list', '--porcelain').stdout.splitlines()[0][9:]
+    branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
+    status = subprocess.run(['gfinish', *args]).returncode
+    os.chdir(primary)
+    if status or not task_id:
+        return status
+    if git('show-ref', '--verify', '--quiet', branch, check=False).returncode == 0:
+        print('Branch remains; no plan completion recorded.')
+        return 0
+    return finish_success(task_id)
+
+
+def pull_request(url):
+    match = re.fullmatch(r'https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)', url)
+    if not match:
+        raise ValueError('use an explicit https://github.com/OWNER/REPO/pull/NUMBER URL')
+    result = subprocess.run(['gh', 'api', '--hostname', 'github.com', 'repos/' + match[1] + '/pulls/' + match[2]],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise ValueError('could not verify PR; nothing archived: ' + result.stderr.strip())
+    pr = json.loads(result.stdout)
+    if (pr['html_url'] != url or pr['number'] != int(match[2])
+            or pr['base']['repo']['full_name'].lower() != match[1].lower()):
+        raise ValueError('PR response identity disagrees with the explicit URL')
+    return pr
+
+
+def bind_pr(task_id, url):
+    common, _, _ = context()
+    # Require this repository's origin, not a similarly named branch elsewhere.
+    origin = git('remote', 'get-url', 'origin').stdout.strip().removesuffix('.git')
+    origin = re.sub(r'^git@github\.com:', 'https://github.com/', origin)
+    origin = re.sub(r'^ssh://git@github\.com/', 'https://github.com/', origin)
+    if not url.startswith(origin + '/pull/'):
+        raise ValueError('PR must belong to this repository origin')
+    pr = pull_request(url)
+    with locked():
+        path = record(task_id)
+        data = json.loads(path.read_text())
+        binding = Path(data['binding'])
+        if binding.parent != common or json.loads(binding.read_text())['id'] != task_id:
+            raise ValueError('plan task is not bound to this repository')
+        if data.get('merged') or pr['head']['ref'] != data['branch'].removeprefix('refs/heads/'):
+            raise ValueError('task is already merged or PR head differs from its bound branch')
+        association = dict(url=url, id=pr['id'])
+        if data.get('pr') and data['pr'] != association:
+            raise ValueError('task already has a different explicit PR association')
+        data['pr'] = association
+        write(path, data)
+    print('Bound plan task ' + task_id + ' to ' + url)
+    return 0
+
+
+def reconcile():
+    # Work from durable records even after an external tool deletes the branch
+    # or worktree. Neither deletion nor a latest selection proves a merge.
+    common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
+    with locked():
+        tasks = [json.loads(path.read_text()) for path in sorted(state().glob('*.json'))]
+    for task in tasks:
+        if (not task.get('pr') or task.get('completed')
+                or Path(task['binding']).parent != common):
+            continue
+        if not task.get('merged'):
+            pr = pull_request(task['pr']['url'])
+            if pr['id'] != task['pr']['id']:
+                raise ValueError('PR identity changed; nothing archived')
+            if pr['merged'] is False:
+                continue
+            if (pr['merged'] is not True or pr['state'] != 'closed' or not pr['merged_at']
+                    or not re.fullmatch('[0-9a-f]{40}', pr['merge_commit_sha'] or '')):
+                raise ValueError('PR merge evidence is incomplete; nothing archived')
+            with locked():
+                path = record(task['id'])
+                data = json.loads(path.read_text())
+                if data.get('pr') != task['pr']:
+                    raise ValueError('PR association changed during verification')
+                binding = Path(data['binding'])
+                if binding.exists() and json.loads(binding.read_text())['id'] != task['id']:
+                    raise ValueError('branch binding changed; preserve both tasks')
+                data.update(merged=True, receipt=dict(kind='github-pr', url=pr['html_url'],
+                            id=pr['id'], merged_at=pr['merged_at'], commit=pr['merge_commit_sha']))
+                write(path, data)
+                if binding.exists():
+                    binding.unlink()
+        try:
+            complete(task['id'])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError('PR merge verified; plan completion pending. Retry `agent-task complete '
+                             + task['id'] + '`: ' + str(error)) from error
+    return 0
+
+
 def command(action, args):
+    if action == 'bind-pr' and len(args) == 2:
+        return bind_pr(*args)
+    if action == 'reconcile' and not args:
+        return reconcile()
+    if action == 'list' and not args:
+        with locked():
+            print(json.dumps([json.loads(path.read_text()) for path in sorted(state().glob('*.json'))], ensure_ascii=False))
+        return 0
+    if action == 'finish-binding' and not args:
+        print(finish_binding() or '')
+        return 0
+    if action == 'finish-success' and len(args) == 1:
+        return finish_success(args[0])
     if action == 'finish':
         return finish(args)
     if len(args) != 1:

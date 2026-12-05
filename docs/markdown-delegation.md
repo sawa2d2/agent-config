@@ -60,7 +60,7 @@ trailing blank separators stay in the plan. `DONE_FILE` overrides the existing
 `~/e/done.md` default. This is an explicit CLI action; manually checking a box in
 Vim does not archive it automatically.
 
-Git selections within one top-level unchecked plan item carry an explicit plan
+Git selections within one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
 task identity. On submission the editor appends `<!-- agent-task:ID -->` to that
 item, preserving its text and children. A previously clean plan buffer saves
 the marker; existing unsaved edits remain unsaved. Save those edits to retain
@@ -70,33 +70,56 @@ canonical plan path, `DONE_FILE` destination (or `~/e/done.md`), repository and
 editor address are retained under the existing XDG state directory. No whole
 plan snapshot is stored. IDs distinguish even identical task text.
 
-When delegation is authorized, the orchestrator includes `agent-task bind ID`
-in the worker instructions; the worker runs it in its assigned branch. This
+When delegation is authorized, use the exact ID delivered with that selection:
+
+```bash
+codex-delegate --repo /target/repo --plan-task ID --worktree-subdir . fix/task "Explicit authorized prompt"
+```
+
+Keep other target subdirectories in `--worktree-subdir RELATIVE`. Save the plan
+marker before launching; an unsaved/missing marker is rejected before worktree
+creation. The delegate binds the ID to the created branch before worker startup,
+and includes it in its durable task report. Explicit prompts do not disable this
+option. No latest-selection lookup or prose matching is performed. Directory
+mode rejects `--plan-task`; it grants no Git authorization. Other delegate types
+still require explicit `agent-task bind ID` in the assigned branch. This
 explicit association is stored in the repository's shared Git metadata and
 survives worktree deletion. Binding a different item to the same branch, or
 binding an item to a different repository/branch, fails instead of guessing.
 This does not grant merge permission.
 
-After the user says exactly `approved` or `A`, the finalizer uses
-`agent-task finish -y -m "branch summary"` in the existing finalization command,
-with its usual return to the primary worktree. This invokes external `gfinish`
-unchanged, including its approval-marker checks. Only success with the feature
-branch removed records a merge receipt and archives the associated item.
+After the user says exactly `approved` or `A`, the finalizer uses normal
+`gfinish -y -m "branch summary"`, with its usual return to the primary worktree.
+The integrated dotfiles gfinish asks `agent-task finish-binding` for the explicit
+ID before deleting the branch/worktree, then calls `agent-task finish-success ID`
+only after the entire operation succeeds. Agent-config owns binding validation,
+receipts and plan archival. Approval-marker validation remains in gfinish.
 Cancellation, failure, worker completion, checks, commits and pushes do not
-archive anything. Calling external `gfinish` directly does not run this wrapper;
-use the integrated finalization instructions for selected plan tasks.
+archive anything. Without agent-task installed, or without a binding, gfinish
+continues normally; a present helper's errors are not treated as absence.
+Deploy the matching agent-config helper with the integrated dotfiles command.
+`agent-task finish` remains compatible with older gfinish versions and uses the
+same receipt/archival implementation; with the integrated version completion is
+idempotent. Do not infer past merges or manufacture approval markers.
 
 Completion uses the owning cockpit editor when it is open, including after
 reopening the cockpit. It preserves unrelated content and unsaved edits in both
 plan and done buffers. Previously clean buffers are saved; buffers with existing
-unsaved changes remain modified, with a notification to save them. When the
+unsaved changes remain modified, with a nonzero pending-completion result asking
+the user to save them and retry. When the
 editor is closed, completion uses the saved task marker. A missing or duplicated
 marker fails safely. If archival fails after a successful merge, the error prints
 `agent-task complete ID` for an archival-only retry; never merge again just to
 retry archival. The task ID in done prevents a repeated append, and conflicting
 content from a partial move is retained for explicit reconciliation. Existing
 branches without an association cannot be recovered from similar text or branch
-names; select and bind the intended item before finalizing.
+names; select and bind the intended item before finalizing. `agent-task finish`
+also permits unbound branches without moving any plan item. `agent-task list` lists persisted IDs, original plan/done
+paths, branch bindings and receipts after chat clear or restart. Inspect the
+explicit ID; listing does not select a task or authorize any operation. A normal
+cockpit restart reuses the plan's socket path, so completion still reaches live
+unsaved buffers. No conversation memory is required. `DONE_FILE` is captured at
+selection time, defaults to `~/e/done.md`, and is not plan-adjacent automatically.
 
 ## Optional target fields
 
@@ -328,3 +351,33 @@ not modified.
 
 Run the isolated persistence, cleanup and headless progress/spinner checks with
 `python3 tests/test_codex_progress.py -q`. They never use the live tmux server.
+
+
+For a PR merged in the GitHub Web UI, first register its explicit URL against the
+bound plan ID (this does not merge or complete it):
+
+```sh
+agent-task bind-pr TASK_ID https://github.com/OWNER/REPO/pull/NUMBER
+agent-task reconcile
+```
+
+`bind-pr` requires the PR to belong to this repository's origin and its head
+branch to match the explicit task binding. GitHub.com HTTPS and SSH origin URLs
+are supported. `gh api` must be installed and authenticated with read access.
+`reconcile` checks only registered PRs for the current repository; no association
+is guessed from deleted branches, text, or the latest selection. The GitHub
+[pull request response](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
+must confirm `merged`, a merge timestamp and a merge commit. Open PRs and closed
+unmerged PRs are left alone. API failures return nonzero without completing that
+item. Already verified receipts can retry archival without another API request.
+
+The dotfiles shell `git fetch`/`git pull` wrapper runs reconciliation after a
+successful synchronization and before pruning. Helper absence is optional;
+helper failure is returned to the caller. Direct `command git`, `gf`, and other
+clients do not use that shell wrapper; run `agent-task reconcile` explicitly.
+A verified Web UI merge needs no new `approved` prompt: reconcile reads GitHub
+state and archives the bound item, but never merges, pushes or deletes branches.
+The usual exact approval gate still applies when gfinish performs a merge.
+The durable receipt includes PR identity, URL, merge timestamp and commit, and
+survives linked-worktree deletion. Missing markers or editor errors preserve the
+receipt and print `agent-task complete ID` for an archival-only retry.

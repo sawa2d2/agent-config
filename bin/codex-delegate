@@ -19,6 +19,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import plan_completion
 from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory
 
 
@@ -299,6 +300,8 @@ def launch(args, context):
         if not selected:
             raise ValueError("no task selected; select one or pass a prompt")
         prompt = f"Use the takeover skill for task {selected}; verify Git state before continuing."
+    if args.plan_task:
+        plan_completion.validate_delegation(args.plan_task, cwd=root)
     task_id = uuid.uuid4().hex
     command = [launcher("codex"), "--sandbox", "danger-full-access",
                "--ask-for-approval", "on-request"]
@@ -308,7 +311,7 @@ def launch(args, context):
     # Reject an oversized prompt before any task state, worktree or window.
     check_length(command)
     validate_session(args)
-    data = dict(id=task_id, branch=args.branch, prompt=prompt, worktree=None,
+    data = dict(id=task_id, branch=args.branch, prompt=prompt, plan_task=args.plan_task, worktree=None,
                 session=None, pane=None, tmux_server=None, launch="starting", report=None,
                 created_at=now(), updated_at=now())
     with writing(*context) as state:
@@ -317,6 +320,8 @@ def launch(args, context):
     try:
         directory = run("gwt-path", "-b", args.branch)
         update(context, task_id, worktree=directory)
+        if args.plan_task:
+            plan_completion.bind(args.plan_task, cwd=directory)
         trust_worktree(directory)
         if selected:
             subprocess.run([task_cli, "select", selected], cwd=directory, check=True)
@@ -394,6 +399,7 @@ def main():
     parser.add_argument("--repo", metavar="PATH", help="use this repository directory instead of cwd (reports require the assigned worktree)")
     parser.add_argument("--cwd", metavar="DIRECTORY", help="launch directly in an existing directory with a required prompt; no branch or task registry")
     parser.add_argument("--worktree-subdir", default=".", help="start in this relative directory inside the new worktree")
+    parser.add_argument("--plan-task", metavar="ID", help="bind this explicit saved plan selection before worker startup")
     parser.add_argument("--session", help="create a window in this exact tmux session ID (e.g. $7); no fallback")
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
@@ -411,13 +417,13 @@ def main():
     argv = sys.argv[1:]
     prefix = []
     while argv:
-        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir"):
+        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task"):
             option = "--model" if argv[0] == "-m" else argv[0]
             if len(argv) < 2 or not argv[1]:
                 parser.error(f"{option} requires a nonempty value")
             prefix.append(option + "=" + argv[1])
             argv = argv[2:]
-        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=")):
+        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=")):
             prefix.append(argv[0])
             argv = argv[1:]
         elif argv[0] == "--pane":
@@ -430,6 +436,8 @@ def main():
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
+    if args.plan_task is not None and (not args.plan_task or args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
+        parser.error("--plan-task applies only to branch launch")
     if args.session is not None and (args.pane or args.list or args.status or args.report or args.cleanup_completed):
         parser.error("--session cannot combine with --pane or management commands")
     if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
