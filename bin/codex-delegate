@@ -20,6 +20,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import plan_completion
+import worker_log
 from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory
 
 
@@ -405,6 +406,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
+    mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
     mode.add_argument("--status", metavar="ID", help="inspect stored result, Git refs and on-demand pane identity")
     mode.add_argument("--report", metavar="ID", help="worker report: ID {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
     parser.add_argument("--summary")
@@ -432,24 +434,24 @@ def main():
         else:
             if (not argv[0].startswith("-") or
                     (any(item.startswith("--cwd=") for item in prefix) and
-                     argv[0] not in ("--", "--list", "--status", "--report", "--cleanup-completed"))):
+                     argv[0] not in ("--", "--list", "--status", "--log", "--report", "--cleanup-completed"))):
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
-    if args.plan_task is not None and (not args.plan_task or args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
+    if args.plan_task is not None and (not args.plan_task or args.cwd is not None or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--plan-task applies only to branch launch")
-    if args.session is not None and (args.pane or args.list or args.status or args.report or args.cleanup_completed):
+    if args.session is not None and (args.pane or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--session cannot combine with --pane or management commands")
-    if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
+    if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--worktree-subdir applies only to branch launch")
     if args.cwd is not None:
-        if not args.cwd or args.repo is not None or args.list or args.status or args.report or args.cleanup_completed:
+        if not args.cwd or args.repo is not None or args.list or args.log or args.status or args.report or args.cleanup_completed:
             parser.error("--cwd cannot be empty or combined with --repo or management commands")
         if not args.branch or args.prompt is not None or args.summary is not None or args.checks is not None or args.commit:
             parser.error("--cwd requires exactly one nonempty prompt")
         launch_directory(args)
         return
-    if args.pane and (args.list or args.status or args.report or args.cleanup_completed):
+    if args.pane and (args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--pane applies only to launch")
     if args.report:
         if args.branch not in ("running", "needs-input", "completed", "failed") or not args.summary or not args.summary.strip() or args.prompt:
@@ -458,11 +460,11 @@ def main():
             parser.error("completed/failed reports require nonempty --checks")
     elif args.summary is not None or args.checks is not None or args.commit:
         parser.error("report fields require --report")
-    if (args.list or args.status or args.cleanup_completed) and (args.branch or args.prompt or args.model):
+    if (args.list or args.log or args.status or args.cleanup_completed) and (args.branch or args.prompt or args.model):
         parser.error("read commands do not take launch arguments")
     if args.report and args.model:
         parser.error("--model applies only to launch")
-    if not (args.list or args.status or args.report or args.cleanup_completed) and (not args.branch or args.branch.startswith("-")):
+    if not (args.list or args.log or args.status or args.report or args.cleanup_completed) and (not args.branch or args.branch.startswith("-")):
         parser.error("a new branch is required")
     if args.repo is not None:
         if not args.repo:
@@ -478,12 +480,14 @@ def main():
         print(json.dumps(cleanup_completed(context), ensure_ascii=False, indent=2))
     elif args.list:
         print(json.dumps([read(path) for path in sorted(state.glob("*.json"))], ensure_ascii=False, indent=2))
-    elif args.status or args.report:
-        task_id = args.status or args.report
+    elif args.log or args.status or args.report:
+        task_id = args.log or args.status or args.report
         if not re.fullmatch(r"[0-9a-f]{32}", task_id):
             raise ValueError("invalid task ID")
         data = read(state / f"{task_id}.json")
-        if args.status:
+        if args.log:
+            print(json.dumps(worker_log.render(data), ensure_ascii=False))
+        elif args.status:
             print(json.dumps(observe(data, root), ensure_ascii=False, indent=2))
         else:
             if not data["worktree"] or Path(git("rev-parse", "--show-toplevel")).resolve() != Path(data["worktree"]).resolve():
@@ -494,6 +498,9 @@ def main():
                 if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", commit):
                     raise ValueError("--commit requires a full commit SHA")
                 git("cat-file", "-e", commit + "^{commit}")
+            session = worker_log.binding(os.environ)
+            if session and not data.get("codex_session"):
+                update(context, task_id, codex_session=session)
             update(context, task_id, report=dict(state=args.branch, summary=args.summary,
                    checks=args.checks, commits=args.commit, reported_at=now()))
             print(f"codex-delegate: {task_id} reported {args.branch}")

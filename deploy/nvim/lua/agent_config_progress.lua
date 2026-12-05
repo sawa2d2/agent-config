@@ -1,6 +1,40 @@
 -- A view of the repository's existing durable Codex ledger, independent of ACP.
 local M = {}
 
+-- Separate scratch buffer: no ACP/chat object or submission callback is used.
+function M.log(repo, task)
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.bo[buffer].bufhidden = 'wipe'
+  vim.b[buffer].agent_config_human_only = true
+  vim.api.nvim_open_win(buffer, true, { relative = 'editor', row = 2, col = 2,
+    width = math.max(20, math.min(110, vim.o.columns - 6)),
+    height = math.max(3, vim.o.lines - 8), border = 'single', title = 'Worker log: ' .. task })
+  local timer = vim.uv.new_timer()
+  local busy = false
+  local function refresh()
+    if busy or not vim.api.nvim_buf_is_valid(buffer) then return end
+    busy = true
+    vim.system({ 'codex-delegate', '--repo', repo, '--log', task }, { text = true }, function(result)
+      vim.schedule(function()
+        busy = false
+        if not vim.api.nvim_buf_is_valid(buffer) then return end
+        local lines = result.code == 0 and vim.json.decode(result.stdout) or
+          vim.split('Log unavailable: ' .. (result.stderr or ''), '\n', { plain = true })
+        vim.bo[buffer].modifiable = true
+        vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+        vim.bo[buffer].modifiable = false
+      end)
+    end)
+  end
+  vim.keymap.set('n', 'q', function() vim.api.nvim_buf_delete(buffer, { force = true }) end, { buffer = buffer })
+  vim.keymap.set('n', 'r', refresh, { buffer = buffer })
+  vim.api.nvim_create_autocmd('BufWipeout', { buffer = buffer, once = true,
+    callback = function() timer:stop(); timer:close() end })
+  timer:start(3000, 3000, vim.schedule_wrap(refresh))
+  refresh()
+  return buffer
+end
+
 function M.open(repo, cleanup)
   repo = vim.fn.fnamemodify(repo ~= '' and repo or vim.fn.getcwd(), ':p')
   local buffer = vim.api.nvim_create_buf(false, true)
@@ -11,6 +45,7 @@ function M.open(repo, cleanup)
     width = width, height = height, border = 'single', title = 'Codex tasks' })
   local timer = vim.uv.new_timer()
   local busy = false
+  local row_tasks = {}
   local function show(lines)
     if not vim.api.nvim_buf_is_valid(buffer) then return end
     vim.bo[buffer].modifiable = true
@@ -40,7 +75,7 @@ function M.open(repo, cleanup)
           'Explicit reports only; pane presence and turn-end do not imply progress/completion.',
           cleanup and 'Auto cleanup: completed owned sole-pane windows (while this view is open).' or
             'Read only. :CodexTasks! PATH enables automatic completed-window cleanup.',
-          'Refresh: 3s / r. Close: q. Times are UTC.', '' }
+          'Refresh: 3s / r. Worker log: Enter. Close: q. Times are UTC.', '' }
         for _, result in ipairs(cleaned or {}) do
           if result.result ~= 'closed' then
             table.insert(lines, 'Cleanup ' .. result.id .. ': ' .. result.result)
@@ -48,7 +83,9 @@ function M.open(repo, cleanup)
           end
         end
         table.sort(tasks, function(a, b) return a.updated_at > b.updated_at end)
+        row_tasks = {}
         for _, task in ipairs(tasks) do
+          local first_row = #lines + 1
           local report = task.report ~= vim.NIL and task.report or nil
           table.insert(lines, task.branch .. '  [' .. (report and report.state or 'unreported') .. ']')
           table.insert(lines, '  Updated: ' .. (report and report.reported_at or task.updated_at) ..
@@ -58,6 +95,7 @@ function M.open(repo, cleanup)
             table.insert(lines, '  ' .. line)
           end
           table.insert(lines, '')
+          for row = first_row, #lines do row_tasks[row] = task.id end
         end
         if #tasks == 0 then table.insert(lines, 'No delegated Codex records.') end
         show(lines)
@@ -66,6 +104,10 @@ function M.open(repo, cleanup)
     end
     if cleanup then command('--cleanup-completed', list) else list() end
   end
+  vim.keymap.set('n', '<CR>', function()
+    local task = row_tasks[vim.api.nvim_win_get_cursor(0)[1]]
+    if task then M.log(repo, task) end
+  end, { buffer = buffer })
   vim.keymap.set('n', 'q', function() vim.api.nvim_buf_delete(buffer, { force = true }) end, { buffer = buffer })
   vim.keymap.set('n', 'r', refresh, { buffer = buffer })
   vim.api.nvim_create_autocmd('BufWipeout', { buffer = buffer, once = true,

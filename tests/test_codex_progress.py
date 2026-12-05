@@ -8,6 +8,8 @@ import tempfile
 import unittest
 import uuid
 
+from test_worker_log import WorkerLog  # Include log coverage in the existing progress runner.
+
 ROOT = Path(__file__).resolve().parents[1]
 
 

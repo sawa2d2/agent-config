@@ -354,6 +354,30 @@ An old `running` report remains a dated report, not evidence of a live worker.
 Use `codex-delegate --repo PATH --status ID` for separate pane/Git observations
 and checks/commits. Stop/turn-end never completes a task.
 
+Press Enter on a worker row to open its human-only persisted log in a separate
+unlisted, read-only scratch buffer (`r` refreshes, `q` closes; polling is every
+three seconds). This view does not add messages to ACP history or orchestrator
+prompts, and the cockpit's selected-text delegation rejects this buffer. Viewing
+uses no model calls or tokens. Do not feed `--log` output back into the orchestrator.
+
+The worker's first report carrying the runtime `CODEX_THREAD_ID` explicitly binds
+that Codex session and its `CODEX_HOME` in the task record. The existing `session`
+field still means the tmux session. Later reports do not replace the binding.
+The reader verifies rollout `session_meta.id` and the assigned worktree, and reads
+only that session from `sessions` or `archived_sessions`; it never chooses the
+newest session by cwd. Older unbound tasks show unavailable until a report from
+the worker establishes the binding. A new, distinct Codex thread is not followed
+automatically.
+
+Only persisted user/assistant messages and tool calls/results are shown; internal
+reasoning and system/developer messages are excluded. Non-text message content is
+marked as omitted. The last 2 MiB are read on each refresh with explicit truncation
+notice, and an incomplete trailing record waits for the next refresh. Missing or
+ambiguous logs are reported as unavailable. Codex may already have truncated tool
+output; unpersisted terminal activity cannot be reconstructed. The UI uses
+`codex-delegate --repo PATH --log ID`, which returns a JSON array of display lines
+without modifying the task record.
+
 `:CodexTasks! /absolute/repository/path` additionally cleans completed windows on
 each refresh while the view is open. The equivalent one-shot CLI is
 `codex-delegate --repo PATH --cleanup-completed`. Only explicit `completed`

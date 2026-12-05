@@ -169,6 +169,9 @@ local function confirm_or_send(request, task, target, adapter, session, ticket)
 end
 
 function M.visual()
+  if vim.b.agent_config_human_only then
+    notify('Worker logs are human-only and cannot be submitted'); return
+  end
   local mode = vim.fn.mode()
   if mode ~= 'v' and mode ~= 'V' then
     notify('Use an active character or line Visual selection; block selection is unsupported')
