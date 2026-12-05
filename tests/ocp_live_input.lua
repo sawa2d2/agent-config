@@ -2,6 +2,7 @@
 local module = require('agent_config_delegate')
 local chat = require('codecompanion').last_chat()
 local api = vim.api
+local history = dofile(vim.env.TASK_ROOT .. '/tests/ocp_input_history.lua')
 local function wait(test) assert(vim.wait(5000, test, 10), 'Live input condition timed out') end
 local function text() return table.concat(api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n') end
 local function type_input(value)
@@ -25,10 +26,17 @@ end
 local function release(number, stage)
   vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/live-' .. number .. '-' .. stage)
 end
-type_input('Initial live request')
+history(chat, 'Previous workspace question', 'Previous workspace question')
+assert(#prompts() == 0, 'Recalling restored history must not submit')
+api.nvim_win_set_cursor(0, { chat.header_line + 1, 0 })
+api.nvim_feedkeys(api.nvim_replace_termcodes('i<Up><C-u>Initial live request<Esc>', true, false, true), 'xt', false)
+assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Initial live request',
+  'A recalled message must remain editable before explicit submission')
 submit()
 wait(function() return chat.current_request and #prompts() == 1 end)
 assert(vim.bo[chat.bufnr].modifiable, 'Thinking must leave Me editable')
+history(chat, 'Initial live request', 'Previous workspace question')
+assert(#prompts() == 1 and #chat._cockpit.queue == 0, 'Recall while busy must not submit or queue')
 type_input('Queued while thinking 日本語')
 vim.cmd('normal! ggdd') -- Queue capture must repair a protected-history edit first.
 submit()
@@ -37,8 +45,12 @@ assert(#prompts() == 1, 'Do not deliver before completion')
 submit() -- An empty live draft must not enqueue another request.
 assert(#chat._cockpit.queue == 1)
 type_input('Queued while streaming')
+api.nvim_feedkeys(api.nvim_replace_termcodes('i<Up><Esc>', true, false, true), 'xt', false)
+assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Initial live request',
+  'Pending queue entries must not enter sent history')
 release(1, 'thinking')
 wait(function() return text():find('thinking answer 1', 1, true) end)
+api.nvim_feedkeys(api.nvim_replace_termcodes('i<Down><Esc>', true, false, true), 'xt', false)
 assert(text():find('Queued while streaming', 1, true), 'Stream must preserve the draft')
 submit()
 assert(module.tabline():find('Queued 2', 1, true), module.tabline())
@@ -49,6 +61,12 @@ local second = assert(module.new())
 wait(function() return second.acp_connection:is_connected() end)
 local other = api.nvim_get_current_tabpage()
 assert(#second._cockpit.queue == 0)
+api.nvim_set_current_win(second.ui.winnr)
+api.nvim_win_set_cursor(0, { second.header_line + 1, 0 })
+local empty = api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)
+api.nvim_feedkeys(api.nvim_replace_termcodes('i<Up><Down><Esc>', true, false, true), 'xt', false)
+assert(vim.deep_equal(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false), empty),
+  'A fresh conversation must not recall another conversation history')
 api.nvim_buf_set_lines(second.bufnr, second.header_line, -1, false, { 'Independent unsent draft' })
 release(1, 'streaming')
 wait(function() return #prompts() == 2 end)
@@ -73,3 +91,22 @@ assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Un
 
 assert(#second._cockpit.queue == 0 and not second.current_request)
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Independent unsent draft')
+api.nvim_set_current_win(chat.ui.winnr)
+api.nvim_win_set_cursor(0, { chat.header_line + 1, 0 })
+api.nvim_feedkeys(api.nvim_replace_termcodes('i<Up><Esc>', true, false, true), 'xt', false)
+assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Queued while streaming',
+  'FIFO-delivered messages must enter sent history')
+for _, expected in ipairs({ 'Queued while thinking 日本語', 'Initial live request',
+    'Previous workspace question', 'Previous workspace question' }) do
+  api.nvim_feedkeys(api.nvim_replace_termcodes('i<Up><Esc>', true, false, true), 'xt', false)
+  assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == expected,
+    'Older history must stay ordered and stop at the oldest item')
+end
+for _, expected in ipairs({ 'Initial live request', 'Queued while thinking 日本語',
+    'Queued while streaming', 'Unsent draft survives all responses' }) do
+  api.nvim_feedkeys(api.nvim_replace_termcodes('i<Down><Esc>', true, false, true), 'xt', false)
+  assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == expected,
+    'Newer history must stay ordered and return to the draft')
+end
+assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Unsent draft survives all responses')
+assert(#prompts() == 3, 'History navigation must not resubmit')

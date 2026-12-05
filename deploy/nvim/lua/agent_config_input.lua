@@ -2,6 +2,7 @@
 -- the current input body before either submission parsing or another render.
 local M = {}
 local readers = setmetatable({}, { __mode = 'k' })
+local history_resets = setmetatable({}, { __mode = 'k' })
 local parser_installed = false
 
 function M.message(chat)
@@ -9,6 +10,7 @@ function M.message(chat)
 end
 
 function M.clear(chat)
+  history_resets[chat]()
   vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { '' })
 end
 
@@ -44,6 +46,9 @@ function M.attach(chat)
   end
   local sections = body and { { row = body - 1, user = true } } or {}
   local rendering = false
+  local history
+  local function reset_history() history = nil end
+  history_resets[chat] = reset_history
   local function colors()
     api.nvim_set_hl(0, 'AgentCockpitMe', { bg = '#383838', fg = '#d8d8d8' })
   end
@@ -108,6 +113,49 @@ function M.attach(chat)
     highlight()
   end
 
+  -- Reuse renderer role boundaries, including session/load history which ACP
+  -- renders without adding it to chat.messages. Never parse Markdown headings.
+  local function navigate(direction)
+    restore()
+    local cursor = api.nvim_win_get_cursor(0)
+    local last = api.nvim_buf_line_count(buffer)
+    if not body or cursor[1] <= body or
+        (direction < 0 and cursor[1] ~= body + 1) or
+        (direction > 0 and cursor[1] ~= last) then
+      return false
+    end
+    if not history then
+      if direction > 0 then return false end
+      local items = {}
+      for index, section in ipairs(sections) do
+        if section.user and section.row < body - 1 then
+          local following = sections[index + 1]
+          local finish = math.min(following and following.row or body - 2, body - 2)
+          local content = vim.trim(table.concat(api.nvim_buf_get_lines(buffer, section.row + 1, finish, false), '\n'))
+          if content ~= '' then items[#items + 1] = vim.split(content, '\n', { plain = true }) end
+        end
+      end
+      if #items == 0 then return false end
+      history = { items = items, index = #items + 1,
+        draft = api.nvim_buf_get_lines(buffer, body, -1, false),
+        cursor = { cursor[1] - body, cursor[2] } }
+    end
+    history.index = math.max(1, math.min(#history.items + 1, history.index + direction))
+    local original = history.index == #history.items + 1
+    local lines = original and history.draft or history.items[history.index]
+    api.nvim_buf_set_lines(buffer, body, -1, false, lines)
+    local row = original and history.cursor[1] or (direction < 0 and 1 or #lines)
+    api.nvim_win_set_cursor(0, { body + row, original and history.cursor[2] or #lines[row] })
+    if original then reset_history() end
+    return true
+  end
+  for key, direction in pairs({ Up = -1, Down = 1 }) do
+    local fallback = api.nvim_replace_termcodes('<' .. key .. '>', true, false, true)
+    vim.keymap.set('i', '<' .. key .. '>', function()
+      if not navigate(direction) then api.nvim_feedkeys(fallback, 'ni', false) end
+    end, { buffer = buffer, desc = direction < 0 and 'Older sent message at input start' or 'Newer sent message at input end' })
+  end
+
   -- on_lines runs under textlock. Keep the last valid contents there, and
   -- restore at the next safe point; never use :undo (it may undo valid input).
   api.nvim_buf_attach(buffer, false, { on_lines = function()
@@ -149,6 +197,7 @@ function M.attach(chat)
       local finishing = outer and live and name == 'ready_for_input'
       trusted = trusted + 1
       local opts = ...
+      if name == 'clear' or (name == 'submit' and not (opts and opts.auto_submit)) then reset_history() end
       if name == 'add_buf_message' and live then
         local message_opts = select(2, ...)
         if opts.role == 'llm' and message_opts and message_opts.type == chat.MESSAGE_TYPES.LLM_MESSAGE

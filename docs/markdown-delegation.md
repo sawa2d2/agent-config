@@ -59,6 +59,17 @@ All sent and current Me sections have a dedicated light-gray background. The
 current heading has a small input indicator; only its body is editable. Message
 roles come from renderer boundaries, so Markdown headings/code in a message
 cannot become history boundaries. Sending an idea is not blanket implementation permission.
+
+In Insert mode, Up on the first line of the editable Me body recalls older sent
+user messages in this conversation; Down on its last line moves toward newer
+messages and restores the exact unsent draft and cursor after the newest item.
+Other lines retain ordinary Up/Down movement. Recall stays editable and never
+sends; use the existing submit key to send an edited recall. Edits to recalled
+items are temporary while browsing; the original draft is retained until returning
+to it or submitting/clearing input. Normal/Visual mode navigation is unchanged.
+History comes from the current rendered conversation, including resumed ACP
+sessions and FIFO messages after delivery; pending queue entries are not sent history.
+
 The orchestration/delegation instructions accompany a submitted selection only.
 No tmux pane is created to open the editor/chat. tmux is still needed for actual
 downstream delegation or explicit `session` validation.
