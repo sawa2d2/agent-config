@@ -34,7 +34,8 @@ function M.context(target)
   local origin = vim.fn.shellescape(M.origin(target))
   return '\n\nOCP worker notification origin: ' .. origin ..
     '\nFor Codex branch workers launched for this request, pass --ocp-origin ' ..
-    origin .. ' to codex-delegate. Keep this exact origin; do not infer it from panes.'
+    origin .. ' to codex-delegate. Keep this exact origin; do not infer it from panes.' ..
+    '\nUse this same origin for agent-task action JSON set/update/resolve. Track only explicit user actions; resolve only the ID whose response you handled.'
 end
 
 function M.watch(target, watch_queue)
@@ -92,7 +93,9 @@ function M.watch(target, watch_queue)
                 vim.fn.strcharpart(item.summary:gsub('%s+', ' '), 0, 1000) ..
                 '\nRepository: ' .. item.repo ..
                 '\nReview the explicit worker report/checks and Git evidence, then give a concrete next action. ' ..
-                'This notification does not authorize merge, archive, or cleanup; preserve exact user approval requirements.'
+                'This notification does not authorize merge, archive, or cleanup; preserve exact user approval requirements.' ..
+                '\nIf user action is actually needed, register it with agent-task action using origin ' ..
+                vim.fn.shellescape(origin) .. '; do not infer an action from this report alone.'
               local entry = { prompt = content, content = content, adapter = target.adapter, session = session,
                 state = 'Queued' }
               local attempted, claimed, finished = false, false, false

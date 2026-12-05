@@ -1,0 +1,134 @@
+"""Explicit user-action records beside the existing exact conversation origins."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+
+import worker_log
+
+CATEGORIES = ('merge', 'permission', 'decision', 'verification')
+
+
+def read(path):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError(f'Refusing symlink: {path}')
+    return json.loads(path.read_text())
+
+
+def origin(request):
+    name = request.get('origin') or worker_log.inherited_origin(sys.modules[__name__], os.environ)
+    if not name:
+        raise ValueError('An exact OCP origin is required')
+    return worker_log.origin(sys.modules[__name__], name)
+
+
+@contextmanager
+def locked(name):
+    folder = Path(name + '.actions')
+    if folder.is_symlink():
+        raise ValueError('Refusing action directory symlink')
+    folder.mkdir(mode=0o700, exist_ok=True)
+    lock = folder / '.lock'
+    if lock.is_symlink():
+        raise ValueError('Refusing action lock symlink')
+    with lock.open('a') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield folder
+
+
+def save(path, record):
+    fd, temporary = tempfile.mkstemp(prefix='.action-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(record, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def worker(name, task_id):
+    if not isinstance(task_id, str) or not re.fullmatch('[0-9a-f]{32}', task_id):
+        raise ValueError('Invalid worker ID')
+    ref = read(Path(name + '.workers') / (task_id + '.json'))
+    task = read(Path(ref['repo']) / '.codex-tasks' / (task_id + '.json'))
+    if ref['id'] != task_id or task['id'] != task_id or task.get('ocp_origin') != name:
+        raise ValueError('Worker origin association changed')
+    return task
+
+
+def window(name, task_id):
+    task = worker(name, task_id)
+    if not task.get('pane') or not task.get('tmux_server'):
+        return None
+    try:
+        result = subprocess.run(['tmux', 'display-message', '-p', '-t', task['pane'],
+                                 '#{pid}\t#{@codex_delegate_task}\t#{window_index}'],
+                                capture_output=True, text=True, timeout=2)
+        fields = result.stdout.strip().split('\t')
+        if result.returncode == 0 and len(fields) == 3 and fields[:2] == [task['tmux_server'], task_id]:
+            return fields[2]
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # Window availability is optional; the durable conversation is not.
+    return None
+
+
+def command(request):
+    op = request['op']
+    if op == 'list':
+        # Scope by the exact workspace/adapter, not by the selected tab or plan.
+        selected = origin(request) if request.get('origin') else None
+        paths = [Path(selected)] if selected else sorted(Path(request['directory']).glob('*.json'))
+        items = []
+        for path in paths:
+            identity = read(path)
+            if not selected and (identity['workspace'] != request['workspace'] or identity['adapter'] != request['adapter']):
+                continue
+            name = worker_log.origin(sys.modules[__name__], str(path))
+            for entry in sorted(Path(name + '.actions').glob('*.json')):
+                item = read(entry)
+                if item['origin'] != name:
+                    raise ValueError('Action origin association changed')
+                if item['status'] == 'open':
+                    item['destination'] = identity
+                    item['window'] = window(name, item['worker']) if item.get('worker') else None
+                    items.append(item)
+        return items
+    if op not in ('set', 'resolve'):
+        raise ValueError('Action op must be set, resolve or list')
+    name = origin(request)
+    item_id = request.get('id') or (uuid.uuid4().hex if op == 'set' else '')
+    if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):
+        raise ValueError('An exact action ID is required')
+    with locked(name) as folder:
+        path = folder / (item_id + '.json')
+        previous = read(path) if path.exists() else None
+        if request.get('id') and not previous:
+            raise ValueError('Unknown action ID in this conversation')
+        if op == 'resolve':
+            if not isinstance(request.get('resolution'), str) or not request['resolution'].strip():
+                raise ValueError('Describe the handled response or withdrawal in resolution')
+            record = dict(previous, status='resolved', resolution=request['resolution'])
+        else:
+            for key in ('title', 'category', 'request'):
+                if not isinstance(request.get(key), str) or not request[key].strip():
+                    raise ValueError(f'Action {key} is required')
+            if request['category'] not in CATEGORIES:
+                raise ValueError('Unknown action category')
+            worker_id = request.get('worker', (previous or {}).get('worker'))
+            if worker_id:
+                worker(name, worker_id)
+            record = dict(id=item_id, origin=name, status='open',
+                          **{key: request[key] for key in ('title', 'category', 'request')})
+            if worker_id:
+                record['worker'] = worker_id
+        save(path, record)
+        return record

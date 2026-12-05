@@ -143,7 +143,7 @@ local function watch_queue(target)
 end
 
 -- Opening authenticates/resumes ACP, but never submits a user message.
-function M.open(fresh, section_key)
+function M.open(fresh, section_key, resume_origin)
   local chat = active()
   local chosen = vim.env.AGENT_CONFIG_ACP_AGENT
   if chosen == 'claude' then chosen = 'claude_code' end
@@ -190,7 +190,7 @@ function M.open(fresh, section_key)
     callbacks = { on_created = { function(created)
       created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
         label = serial == 1 and 'Default' or nil }
-      require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1)
+      require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1, resume_origin)
       local submit = created.submit
       function created:submit(opts)
         if not (opts and opts.auto_submit) and (self.current_request or #self._cockpit.queue > 0) then
@@ -329,6 +329,30 @@ function M.open(fresh, section_key)
   vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
   vim.api.nvim_set_current_win(editor)
   return chat
+end
+
+-- Match all three durable identity fields. Never route by a title, task or pane.
+function M.focus_origin(identity)
+  for tab, target in pairs(conversations) do
+    local connection = target.acp_connection
+    if vim.api.nvim_tabpage_is_valid(tab) and connection and
+        connection._agent_config_workspace == identity.workspace and
+        target.adapter.name == identity.adapter and connection.session_id == identity.session then
+      vim.api.nvim_set_current_tabpage(tab)
+      vim.api.nvim_set_current_win(target.ui.winnr)
+      return target
+    end
+  end
+  local adapter = vim.env.AGENT_CONFIG_ACP_AGENT
+  if adapter == 'claude' then adapter = 'claude_code' end
+  if identity.workspace ~= workspace or identity.adapter ~= adapter then
+    notify('Action belongs to another workspace/adapter; nothing sent'); return
+  end
+  vim.cmd('tabnew')
+  vim.api.nvim_win_set_buf(0, plan_buffer)
+  local target = M.open(true, nil, identity)
+  if target then vim.api.nvim_set_current_win(target.ui.winnr) end
+  return target
 end
 
 -- Startup restores saved section sessions without routing a selection or sending.

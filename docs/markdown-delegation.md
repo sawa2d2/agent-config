@@ -455,6 +455,64 @@ runtime fallback should continue to honor `AGENT_CONFIG_DELEGATE_RUNTIME`, load
 Dotfiles documentation/tests should describe the CodeCompanion side chat and
 workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settings.
 
+## Action Required
+
+Each cockpit tab shows **Action Required** immediately right of worker logs,
+below the conversation; the notes column is unchanged. Entries cover all exact
+origins in this workspace/adapter, so pending decisions in other conversations
+remain visible. The compact read-only pane wraps on narrow layouts and scrolls
+normally. Enter on an item's title, request, or reply line opens that exact ACP
+conversation (loading its saved session if necessary). It never inserts text,
+submits, resolves, approves, switches a worker window, or runs a check. Existing
+chat drafts and tab navigation remain independent.
+
+Only explicitly registered user actions appear: merge approval, implementation
+permission, specification/design decisions, and real user verification. Each
+entry shows its task title, category, exact request, reply adapter/session, and
+worker window index when the explicit worker binding and live tmux identity
+can be verified. No worker or branch is needed for a pre-delegation discussion.
+No plan association is created. Worker reports and logs are not action state.
+
+Agents own this lifecycle through `agent-task action`, JSON on stdin. List the
+origin first on resumption to recover IDs and avoid duplicate requests:
+
+```sh
+printf '%s\n' '{"op":"list","origin":"/exact/origin.json"}' | agent-task action
+printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Export behavior","category":"decision","request":"Choose CSV or JSON as the default export."}' | agent-task action
+printf '%s\n' '{"op":"set","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","title":"Export behavior","category":"decision","request":"Choose JSON only, or both formats."}' | agent-task action
+printf '%s\n' '{"op":"resolve","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","resolution":"Handled the user decision: support both formats."}' | agent-task action
+```
+
+Use category `merge`, `permission`, `decision`, or `verification`. `set` without
+an ID creates one; retain the returned ID for updates/resolution. `worker` is
+optional and must match the origin's existing worker index. Omitted `origin`
+uses the existing exact Codex ACP origin environment; other clients must pass
+it explicitly. Workers get their preserved `ocp_origin` via `codex-delegate
+--status ID`; they must not substitute their own worker session for it. Include
+open action IDs in worker reports; the originating agent handles replies there and updates/resolves the same IDs.
+
+Register before asking; update when the requested decision changes; resolve
+after handling that specific response (or explicitly withdrawing the request).
+An unrelated message must leave it open. Verification requests name the actual
+operation and expected result, not synthetic checks already automated. These
+responsibilities are included in cockpit selection context, worker prompts,
+and agent instructions; status/turn-end events deliberately do not manage them.
+
+Records persist as private atomic JSON files under the existing origin's
+`.actions/` directory, with a per-origin write lock. Resolved records remain for
+ID-specific updates but disappear from the pane. Polling is read-only every
+three seconds and makes no model calls. Restart restores pending entries from
+these records and uses the exact saved session route, never the newest session.
+Missing sessions fail visibly without replacement or resend. Existing approval
+markers and merge authorization remain unchanged.
+
+Focused verification (isolated fixtures, no live worker/model or settings):
+
+```sh
+python3 tests/test_cockpit_actions.py -q
+python3 tests/test_agent_task.py Tasks.test_action_required -q
+```
+
 ## Durable Codex progress
 
 Each OCP tab automatically shows a read-only worker-log area below its chat,

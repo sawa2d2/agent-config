@@ -110,6 +110,11 @@ if scenario == 'live-input' then
   vim.cmd('qa!')
   return
 end
+if scenario == 'actions' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_actions.lua')
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'worker-logs' then
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_worker_logs.lua')
   vim.cmd('qa!')

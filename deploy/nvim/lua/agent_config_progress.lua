@@ -35,6 +35,7 @@ function M.watch(target)
   vim.bo[buffer].bufhidden = 'hide'
   vim.bo[buffer].modifiable = false
   vim.b[buffer].agent_config_human_only = true
+  vim.b[buffer].agent_config_worker_logs = true
   local window
   -- A horizontal split of the OCP leaf keeps the notes column untouched.
   api.nvim_win_call(target.ui.winnr, function()
@@ -45,6 +46,7 @@ function M.watch(target)
   vim.wo[window].winbar = 'Worker logs (human only)'
   api.nvim_win_set_height(window, 8)
   vim.wo[window].number, vim.wo[window].relativenumber = false, false
+  require('agent_config_actions').watch(target, window)
   local timer = vim.uv.new_timer()
   local busy, stopped = false, false
   local function show(lines)

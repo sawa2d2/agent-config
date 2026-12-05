@@ -207,6 +207,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_action_required(self):
+        self.headless_nvim([('codex', 'actions')])
+
     def test_automatic_worker_logs(self):
         self.headless_nvim([('codex', 'worker-logs')])
 
@@ -308,6 +311,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(Path(started.read_text()).name, command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
+                if scenario == 'actions':
+                    self.assertEqual(methods.count('session/new'), 1)
+                    self.assertEqual(methods.count('session/load'), 2)
+                    self.assertEqual(methods.count('session/prompt'), 2)
+                    continue
                 if scenario.startswith('restart-'):
                     self.assertEqual(methods.count('session/new'), 2 if scenario == 'restart-create' else 0)
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 3, 'restart-failure': 2}[scenario])

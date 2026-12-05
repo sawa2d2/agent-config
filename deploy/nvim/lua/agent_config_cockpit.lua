@@ -103,7 +103,7 @@ function M.has_section(adapter, key)
   return vim.uv.fs_stat(section_directory(adapter) .. '/' .. vim.fn.sha256(key) .. '.json') ~= nil
 end
 
-function M.attach(chat, workspace, fresh, section_key, default)
+function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   require('agent_config_input').attach(chat)
   presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
@@ -129,6 +129,14 @@ function M.attach(chat, workspace, fresh, section_key, default)
     end
     local directory = section_directory(chat.adapter.name)
     local saved, association
+    if resume_origin then
+      if resume_origin.workspace ~= workspace or resume_origin.adapter ~= chat.adapter.name or
+          type(resume_origin.session) ~= 'string' or resume_origin.session == '' then
+        return fail('Invalid action conversation identity')
+      end
+      if not self:can_load_session() then return fail('ACP agent must support session/load for action navigation') end
+      saved = { sessionId = resume_origin.session, cwd = workspace }
+    end
     local key = section_key
     if default and not fresh then
       directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/defaults/' .. vim.fn.sha256(chat.adapter.name)

@@ -12,7 +12,7 @@ local function wait(test) assert(vim.wait(7000, test, 20), 'Timed out waiting fo
 local function log_view(target)
   for _, win in ipairs(api.nvim_tabpage_list_wins(target._cockpit.tab)) do
     local buf = api.nvim_win_get_buf(win)
-    if vim.b[buf].agent_config_human_only then return buf, win end
+    if vim.b[buf].agent_config_worker_logs then return buf, win end
   end
   error('Missing automatic human-only log window')
 end

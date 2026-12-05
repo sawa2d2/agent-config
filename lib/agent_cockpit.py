@@ -25,7 +25,18 @@ prompt as original user text or invent a plan association. For Git
 work, use the repository root to create the worktree but start the worker at
 the corresponding relative subdirectory using --worktree-subdir. Never replace a subdirectory with
 the root. For directory work, use --cwd and do not create a branch/worktree or
-infer commit/push authorization. Selection submission starts a conversation;
+infer commit/push authorization. Maintain Action Required explicitly with `agent-task action` (JSON on stdin).
+Before asking for user action, set an entry with op=set, the exact origin,
+title, category (merge/permission/decision/verification), and request containing
+the exact decision or real verification operation and expected result. Retain
+the returned id; set with that id updates it. Include a worker id only when
+explicitly associated; pre-delegation discussions need no worker or plan ID.
+After handling the response for that item, resolve with op=resolve, origin, id,
+and resolution. Unrelated input, worker completion, or navigation never resolves
+an item. Withdraw obsolete requests explicitly. Do not register ordinary work,
+status reports, synthetic checks already covered, or hypothetical approvals.
+These records grant no authorization; preserve the existing merge checks.
+Selection submission starts a conversation;
 it is not blanket authorization to implement or delegate every idea.
 """
 
