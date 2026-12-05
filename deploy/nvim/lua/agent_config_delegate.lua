@@ -213,6 +213,7 @@ function M.open(fresh, section_key)
   default_chat = default_chat or chat
   chat._cockpit.tab = tab
   chat._cockpit.editor = editor
+  require('agent_config_progress').watch(chat)
   vim.o.showtabline = 2
   _G.AgentCockpitNew = M.new
   _G.AgentCockpitTabline = M.tabline
@@ -238,7 +239,10 @@ function M.open(fresh, section_key)
       -- Wait until either window is gone before closing the cockpit.
       vim.schedule(function()
         if conversations[tab] ~= target then return end
-        local only_chat = #vim.api.nvim_list_wins() == 1 and vim.api.nvim_get_current_buf() == target.bufnr
+        local windows = vim.tbl_filter(function(win)
+          return not vim.b[vim.api.nvim_win_get_buf(win)].agent_config_human_only
+        end, vim.api.nvim_list_wins())
+        local only_chat = #windows == 1 and vim.api.nvim_win_get_buf(windows[1]) == target.bufnr
         conversations[tab] = nil
         if vim.api.nvim_buf_is_valid(target.bufnr) then target:close() end
         if vim.api.nvim_win_is_valid(editor) then
@@ -381,6 +385,9 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
 end
 
 function M.visual()
+  if vim.b.agent_config_human_only then
+    notify('Worker logs are human-only and cannot be submitted'); return
+  end
   local mode = vim.fn.mode()
   if mode ~= 'v' and mode ~= 'V' then
     notify('Use an active character or line Visual selection; block selection is unsupported')

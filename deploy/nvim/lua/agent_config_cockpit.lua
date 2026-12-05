@@ -110,6 +110,11 @@ function M.attach(chat, workspace, fresh, section_key)
   local job = connection.methods.job
   connection.methods.job = function(command, opts, callback)
     opts.cwd = workspace
+    opts.env = vim.tbl_extend('force', opts.env or {}, {
+      AGENT_CONFIG_OCP_ORIGINS = require('agent_config_progress').directory(),
+      AGENT_CONFIG_OCP_WORKSPACE = workspace,
+      AGENT_CONFIG_OCP_ADAPTER = chat.adapter.name,
+    })
     return job(command, opts, callback)
   end
   chat.acp_connection = connection
@@ -213,6 +218,8 @@ function M.attach(chat, workspace, fresh, section_key)
       if not ok then return fail('Cannot save section session association: ' .. tostring(err)) end
     end
     self.session_id = latest and latest.sessionId or result.sessionId
+    local ok, err = pcall(require('agent_config_progress').origin, chat)
+    if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end
     return true
   end
 end

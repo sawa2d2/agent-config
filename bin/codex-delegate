@@ -21,6 +21,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import plan_completion
 import worker_notifications
+import worker_log
 from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory
 
 
@@ -305,7 +306,7 @@ def launch(args, context):
         prompt = f"Use the takeover skill for task {selected}; verify Git state before continuing."
     if args.plan_task:
         plan_completion.validate_delegation(args.plan_task, cwd=root)
-    ocp_origin = worker_notifications.origin(sys.modules[__name__], args.ocp_origin) if args.ocp_origin else None
+    ocp_origin = worker_log.origin(sys.modules[__name__], args.ocp_origin) if args.ocp_origin else worker_log.inherited_origin(sys.modules[__name__], os.environ)
     task_id = uuid.uuid4().hex
     command = [launcher("codex"), "--sandbox", "danger-full-access",
                "--ask-for-approval", "on-request"]
@@ -405,7 +406,7 @@ def main():
     parser.add_argument("--repo", metavar="PATH", help="use this repository directory instead of cwd (reports require the assigned worktree)")
     parser.add_argument("--cwd", metavar="DIRECTORY", help="launch directly in an existing directory with a required prompt; no branch or task registry")
     parser.add_argument("--worktree-subdir", default=".", help="start in this relative directory inside the new worktree")
-    parser.add_argument("--ocp-origin", help="explicit OCP conversation identity file for worker notifications")
+    parser.add_argument("--ocp-origin", help="explicit OCP conversation identity file")
     parser.add_argument("--plan-task", metavar="ID", help="bind this explicit saved plan selection before worker startup")
     parser.add_argument("--session", help="create a window in this exact tmux session ID (e.g. $7); no fallback")
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
@@ -413,6 +414,8 @@ def main():
     mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
     mode.add_argument("--ocp", choices=("poll", "claim", "complete", "fail"), help="OCP notification delivery; JSON request on stdin")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
+    mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
+    mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
     mode.add_argument("--status", metavar="ID", help="inspect stored result, Git refs and on-demand pane identity")
     mode.add_argument("--report", metavar="ID", help="worker report: ID {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
     parser.add_argument("--summary")
@@ -440,7 +443,7 @@ def main():
         else:
             if (not argv[0].startswith("-") or
                     (any(item.startswith("--cwd=") for item in prefix) and
-                     argv[0] not in ("--", "--list", "--status", "--report", "--cleanup-completed"))):
+                     argv[0] not in ("--", "--list", "--status", "--log", "--logs", "--report", "--cleanup-completed"))):
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
@@ -450,22 +453,28 @@ def main():
             parser.error('--ocp accepts only a JSON request on stdin')
         print(json.dumps(worker_notifications.command(sys.modules[__name__], args.ocp, json.load(sys.stdin))))
         return
-    if args.ocp_origin and (args.cwd or args.list or args.status or args.report or args.cleanup_completed):
+    if args.logs:
+        if any((args.branch, args.prompt, args.repo, args.cwd, args.model, args.ocp_origin, args.plan_task,
+                args.session, args.pane, args.summary, args.checks, args.commit)) or args.worktree_subdir != '.':
+            parser.error('--logs accepts only an origin file')
+        print(json.dumps(worker_log.conversation(sys.modules[__name__], args.logs), ensure_ascii=False))
+        return
+    if args.ocp_origin and (args.cwd or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error('--ocp-origin applies only to branch launch')
-    if args.plan_task is not None and (not args.plan_task or args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
+    if args.plan_task is not None and (not args.plan_task or args.cwd is not None or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--plan-task applies only to branch launch")
-    if args.session is not None and (args.pane or args.list or args.status or args.report or args.cleanup_completed):
+    if args.session is not None and (args.pane or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--session cannot combine with --pane or management commands")
-    if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
+    if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--worktree-subdir applies only to branch launch")
     if args.cwd is not None:
-        if not args.cwd or args.repo is not None or args.list or args.status or args.report or args.cleanup_completed:
+        if not args.cwd or args.repo is not None or args.list or args.log or args.status or args.report or args.cleanup_completed:
             parser.error("--cwd cannot be empty or combined with --repo or management commands")
         if not args.branch or args.prompt is not None or args.summary is not None or args.checks is not None or args.commit:
             parser.error("--cwd requires exactly one nonempty prompt")
         launch_directory(args)
         return
-    if args.pane and (args.list or args.status or args.report or args.cleanup_completed):
+    if args.pane and (args.list or args.log or args.status or args.report or args.cleanup_completed):
         parser.error("--pane applies only to launch")
     if args.report:
         if args.branch not in ("running", "needs-input", "completed", "failed") or not args.summary or not args.summary.strip() or args.prompt:
@@ -474,11 +483,11 @@ def main():
             parser.error("completed/failed reports require nonempty --checks")
     elif args.summary is not None or args.checks is not None or args.commit:
         parser.error("report fields require --report")
-    if (args.list or args.status or args.cleanup_completed) and (args.branch or args.prompt or args.model):
+    if (args.list or args.log or args.status or args.cleanup_completed) and (args.branch or args.prompt or args.model):
         parser.error("read commands do not take launch arguments")
     if args.report and args.model:
         parser.error("--model applies only to launch")
-    if not (args.list or args.status or args.report or args.cleanup_completed) and (not args.branch or args.branch.startswith("-")):
+    if not (args.list or args.log or args.status or args.report or args.cleanup_completed) and (not args.branch or args.branch.startswith("-")):
         parser.error("a new branch is required")
     if args.repo is not None:
         if not args.repo:
@@ -494,12 +503,14 @@ def main():
         print(json.dumps(cleanup_completed(context), ensure_ascii=False, indent=2))
     elif args.list:
         print(json.dumps([read(path) for path in sorted(state.glob("*.json"))], ensure_ascii=False, indent=2))
-    elif args.status or args.report:
-        task_id = args.status or args.report
+    elif args.log or args.status or args.report:
+        task_id = args.log or args.status or args.report
         if not re.fullmatch(r"[0-9a-f]{32}", task_id):
             raise ValueError("invalid task ID")
         data = read(state / f"{task_id}.json")
-        if args.status:
+        if args.log:
+            print(json.dumps(worker_log.render(data), ensure_ascii=False))
+        elif args.status:
             print(json.dumps(observe(data, root), ensure_ascii=False, indent=2))
         else:
             if not data["worktree"] or Path(git("rev-parse", "--show-toplevel")).resolve() != Path(data["worktree"]).resolve():
@@ -510,6 +521,9 @@ def main():
                 if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", commit):
                     raise ValueError("--commit requires a full commit SHA")
                 git("cat-file", "-e", commit + "^{commit}")
+            session = worker_log.binding(os.environ)
+            if session and not data.get("codex_session"):
+                update(context, task_id, codex_session=session)
             update(context, task_id, report=dict(state=args.branch, summary=args.summary,
                    checks=args.checks, commits=args.commit, reported_at=now()))
             print(f"codex-delegate: {task_id} reported {args.branch}")

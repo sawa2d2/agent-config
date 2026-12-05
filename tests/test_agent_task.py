@@ -207,6 +207,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_automatic_worker_logs(self):
+        self.headless_nvim([('codex', 'worker-logs')])
+
     def test_conversation_tabs(self):
         self.headless_nvim([('bob', 'tabs'), ('bob', 'message-boundaries')])
 
@@ -221,7 +224,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
 
     def headless_nvim(self, selected_cases=None):
         (self.base / 'agent-task').symlink_to(CLI)
-        (self.base / 'codex-delegate').symlink_to(ROOT/'bin/codex-delegate')
+        (self.base / 'codex-delegate').symlink_to(ROOT / 'bin/codex-delegate')
         if not PLUGIN.is_dir():
             self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
         fake = "with open(os.environ['TASK_BASE'] + '/started', 'w') as stream: stream.write(sys.argv[0])\n"
@@ -282,7 +285,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 3, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure'))))
+                self.assertEqual(methods.count('session/new'), (3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))

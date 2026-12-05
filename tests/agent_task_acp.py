@@ -7,6 +7,10 @@ import time
 assert os.getcwd() == os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE']
 
 scenario = os.environ.get('ACP_SCENARIO', '')
+if scenario == 'worker-logs':
+    assert os.environ['AGENT_CONFIG_OCP_WORKSPACE'] == os.getcwd()
+    assert os.environ['AGENT_CONFIG_OCP_ADAPTER'] == 'codex'
+    assert os.environ['AGENT_CONFIG_OCP_ORIGINS'].endswith('/agent-config/cockpit/origins')
 agent = os.environ.get('AGENT_CONFIG_ACP_AGENT')
 if '--cli' in sys.argv:
     with open(os.environ['TASK_BASE'] + '/terminal', 'w') as stream:
@@ -63,12 +67,12 @@ for line in sys.stdin:
             result['sessions'] = []
     elif method == 'session/new':
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications')
+        assert scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs')
         if scenario == 'reset-failure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if scenario in ('tabs', 'restart-create', 'notifications'): session_id = 'fresh-' + str(os.getpid())
+        if scenario in ('tabs', 'restart-create', 'notifications', 'worker-logs'): session_id = 'fresh-' + str(os.getpid())
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)

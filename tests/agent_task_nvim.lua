@@ -89,6 +89,11 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario == 'worker-logs' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_worker_logs.lua')
+  vim.cmd('qa!')
+  return
+end
 if scenario:find('restart-', 1, true) == 1 then
   local plan = vim.api.nvim_win_get_buf(plan_window)
   if scenario == 'restart-resume' then
@@ -553,7 +558,7 @@ assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Opening must never send a pr
 assert(module.open() == chat, 'Opening again must reuse the chat')
 editor = vim.api.nvim_list_wins()[1]
 for _, win in ipairs(vim.api.nvim_list_wins()) do
-  if vim.api.nvim_win_get_buf(win) ~= chat.bufnr then editor = win end
+  if win == chat._cockpit.editor then editor = win end
 end
 vim.api.nvim_set_current_win(editor)
 vim.fn.setreg('"', 'register stays')

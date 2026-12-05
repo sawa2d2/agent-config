@@ -1,17 +1,4 @@
 vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
-vim.cmd('runtime plugin/agent-progress.lua')
-vim.cmd('CodexTasks' .. (vim.env.CLEANUP == '1' and '!' or '') .. ' ' .. vim.fn.fnameescape(vim.env.TASK_REPO))
-local buffer = vim.api.nvim_get_current_buf()
-assert(vim.wait(5000, function()
-  return table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), '\n'):find(vim.env.EXPECT_SUMMARY, 1, true)
-end, 20), table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), '\n'))
-local text = table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), '\n')
-for _, expected in ipairs({ vim.env.EXPECT_BRANCH or 'feat/persist', '[' .. (vim.env.EXPECT_STATE or 'running') .. ']', '2026-01-01', 'turn-end do not imply' }) do
-  assert(text:find(expected, 1, true), text)
-end
-vim.api.nvim_buf_delete(buffer, { force = true })
-if vim.env.CLEANUP_ONLY == '1' then vim.cmd('qa!'); return end
-
 -- Exercise the actual expression-statusline integration without user config.
 vim.cmd([[
 function! DotfilesStatusline() abort

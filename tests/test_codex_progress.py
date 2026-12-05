@@ -8,31 +8,19 @@ import tempfile
 import unittest
 import uuid
 
+from test_worker_log import WorkerLog
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(shutil.which('nvim') and shutil.which('tmux'), 'requires Neovim and tmux')
 class Progress(unittest.TestCase):
-    def test_editor_restart(self):
-        with tempfile.TemporaryDirectory(prefix='codex progress ') as directory:
-            base = Path(directory)
-            subprocess.run(['git', 'init', '-q', directory], check=True)
-            ledger = base / '.codex-tasks'
-            ledger.mkdir()
-            data = dict(id='a' * 32, branch='feat/persist', launch='verified',
-                        updated_at='2026-01-01T00:00:00+00:00',
-                        report=dict(state='running', reported_at='2026-01-01T00:00:00+00:00'))
-            env = dict(os.environ, TASK_ROOT=str(ROOT), TASK_REPO=directory,
-                       HOME=directory, XDG_STATE_HOME=directory, XDG_CACHE_HOME=directory,
-                       PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
-            for summary, cleanup in [('First persisted summary', '0'), ('Latest summary after editor exit', '1')]:
-                data['report']['summary'] = summary
-                (ledger / ('a' * 32 + '.json')).write_text(json.dumps(data))
-                result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                         str(ROOT / 'tests/cockpit_progress_nvim.lua')],
-                                        env=dict(env, EXPECT_SUMMARY=summary, CLEANUP=cleanup),
-                                        capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_spinner(self):
+        env = dict(os.environ, TASK_ROOT=str(ROOT), TASK_REPO=str(ROOT))
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                 str(ROOT / 'tests/cockpit_progress_nvim.lua')],
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_persistence_and_cleanup(self):
         with tempfile.TemporaryDirectory(prefix='codex progress ') as directory:
@@ -107,16 +95,7 @@ class Progress(unittest.TestCase):
             vanished, _ = task()
             tmux('kill-pane', '-t', vanished['pane'])
             before = cli('--list')
-            # The cockpit's automatic refresh invokes cleanup before rendering.
-            viewer_env = dict(env, TASK_ROOT=str(ROOT), TASK_REPO=directory,
-                              HOME=directory, XDG_STATE_HOME=directory, XDG_CACHE_HOME=directory,
-                              PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'],
-                              EXPECT_SUMMARY=complete['report']['summary'], EXPECT_BRANCH=complete['branch'],
-                              EXPECT_STATE='completed', CLEANUP='1', CLEANUP_ONLY='1')
-            viewer = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                     str(ROOT / 'tests/cockpit_progress_nvim.lua')], env=viewer_env,
-                                    text=True, capture_output=True, timeout=15)
-            self.assertEqual(viewer.returncode, 0, viewer.stdout + viewer.stderr)
+            cli('--cleanup-completed')
             stored = json.loads((ledger / (complete['id'] + '.json')).read_text())
             self.assertEqual(stored['cleanup'], 'closed')
             panes = tmux('list-panes', '-a', '-F', '#{pane_id}').splitlines()

@@ -425,14 +425,33 @@ workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settin
 
 ## Durable Codex progress
 
-`:CodexTasks /absolute/repository/path` opens a floating, read-only report view
-(refresh every three seconds, `r` to refresh, `q` to close). Specify the target
-repository when the cockpit workspace is outside Git. It reads the original
-checkout's existing `.codex-tasks/*.json`: branch, explicit report status, latest
-summary and UTC report time survive ACP reset, editor exit and worker termination.
-An old `running` report remains a dated report, not evidence of a live worker.
-Use `codex-delegate --repo PATH --status ID` for separate pane/Git observations
-and checks/commits. Stop/turn-end never completes a task.
+Each OCP tab automatically shows a read-only worker-log area below its chat,
+inside the left column; notes stay on the right. No command or viewer opening is
+needed. Logs refresh every three seconds, including in background tabs. This
+unlisted scratch buffer is separate from ACP messages, chat serialization and
+selection submission. Reading it makes no model calls and adds no prompt tokens.
+
+Codex orchestration subprocesses inherit the exact workspace/adapter origin
+namespace; their runtime `CODEX_THREAD_ID` selects the explicit conversation
+identity. `codex-delegate` records `ocp_origin` and an origin `.workers` index.
+For launchers outside that Codex process (including other ACP agents), pass
+`--ocp-origin /absolute/path/to/origin.json` explicitly. Without an exact binding,
+logs show unavailable; no newest-session or cwd heuristic is used. This uses the
+same identity/index format as completion notifications, whose model delivery
+remains separate. Log polling never claims or delivers a notification.
+
+The worker's first report with runtime `CODEX_THREAD_ID` binds its persisted
+Codex session and `CODEX_HOME`; later reports do not replace it. The reader
+verifies session metadata and assigned worktree, and reads only that rollout
+from sessions or archived_sessions. Only saved user/assistant messages and tool
+activity appear; internal reasoning and system/developer messages are excluded.
+Missing bindings/logs, incomplete records and the last-2-MiB truncation limit
+are indicated. Codex may already truncate tool output; unpersisted terminal
+activity is unavailable. `--log ID` reads a single task and `--logs ORIGIN` reads
+the explicitly associated conversation, without writing task records.
+
+Durable task reports remain available with `codex-delegate --repo PATH --list`
+and `--status ID`. A report or turn-end alone does not establish completion.
 
 After exact `approved`/`A` authorization, the cockpit uses `agent-task finish`
 for finalization. Only a successful full `gfinish` return, verified squash evidence,
@@ -444,15 +463,13 @@ worker report, commit/push, cancellation or failed finalization cannot trigger i
 The wrapper preserves `gfinish` approval checks and the durable finish-record
 protocol; direct `finish-success`/PR reconciliation do not trigger pane cleanup.
 
-`:CodexTasks! /absolute/repository/path` retries finalized-window cleanup on
-each refresh while the view is open. The equivalent one-shot CLI is
-`codex-delegate --repo PATH --cleanup-completed`. Only durable `finalized` evidence from the successful wrapper qualifies;
-worker reports alone never qualify.
+The one-shot CLI `codex-delegate --repo PATH --cleanup-completed` retries
+cleanup. Only durable `finalized` evidence from the successful wrapper qualifies;
+worker reports alone never qualify. Log refresh never invokes cleanup.
 Cleanup checks the original tmux server, pane task token, original pane process, window ID and sole-pane
 condition inside tmux, then kills only that pane. Split delegations, legacy records
 without window identity, reused/moved panes and windows with extra panes are
-retained. Reports, worktrees and branches are never removed. Reopen the view after
-an editor restart to resume monitoring/cleanup; no daemon or database is installed.
+retained. Reports, worktrees and branches are never removed. No daemon or database is installed.
 
 The cockpit spinner replaces the title-adjacent `%m` marker in the installed
 `DotfilesStatusline()` (normally `[-]` on the chat buffer), only in the chat window
@@ -461,7 +478,11 @@ Other expression-based statuslines are left intact; external Vim configuration i
 not modified.
 
 Run the isolated persistence, cleanup and headless progress/spinner checks with
-`python3 tests/test_codex_progress.py -q`. They never use the live tmux server.
+`python3 tests/test_codex_progress.py -q`. Automatic display, conversation isolation,
+refresh, layout and prompt exclusion are covered by
+`python3 tests/test_agent_task.py Tasks.test_automatic_worker_logs -q` with the
+installed CodeCompanion and persisted JSONL fixtures. These checks never call a
+live model or use the live tmux server.
 
 
 For a PR merged in the GitHub Web UI, first register its explicit URL against the
