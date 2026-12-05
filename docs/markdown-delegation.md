@@ -202,6 +202,19 @@ from that repository. This also recovers an explicitly finalized unbound worker;
 recovery entries carry the current recording timestamp and state that the
 historical completion time is unknown. Worker identity prevents duplicate entries.
 
+Plan-origin entries retain the selected item's wording and `agent-task:ID`.
+Unbound worker entries explicitly say `delegated work (no plan linkage)` and use
+`agent-worker:ID`; their receipts do not prove completion of a plan item.
+At branch launch, pass `--user-request "Original user wording"` only when that
+wording is actually available, or `--task-description "Concise task summary"`
+for a coordinator-written summary. These mutually exclusive options persist in
+the launch ledger; neither creates a plan association. Summaries are labeled
+`delegation summary`, never presented as original user text. Without either
+option, history uses a labeled `delegation prompt excerpt` from the stored prompt;
+old records without a prompt explicitly say the description is unavailable.
+History descriptions occupy one line, capped at 200 characters with truncation
+explicitly labeled. Receipt evidence and timestamps remain separate and intact.
+
 ## Optional target fields
 
 | Field | When omitted |

@@ -161,6 +161,9 @@ call('feat/no-prompt', ok=False)
 call('feat/outside', 'x', extra={'TMUX': ''}, ok=False)
 call('-m', ok=False)
 call('--report', '../../evil', 'running', '--summary', 'x', ok=False)
+call('--user-request', 'original', '--task-description', 'derived', 'feat/ambiguous', 'Task', ok=False)
+call('--task-description', ' ', 'feat/empty-description', 'Task', ok=False)
+call('--user-request', 'original', '--list', ok=False)
 assert not (base / 'worktrees with spaces').exists()
 
 backlog = str(root / 'bin/agent-backlog')
@@ -193,7 +196,9 @@ prompt += "\t\x1b[31m\x7f\\end"
 model = "model;$(touch injected3) with spaces"
 ocp_origin = base / 'origin.json'
 ocp_origin.write_text(json.dumps(dict(workspace=str(base), adapter='codex', session='orchestrator')))
-second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), cwd=worker)
+second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), '--user-request', '履歴を読みやすくしてほしい', cwd=worker)
+assert second['user_request'] == '履歴を読みやすくしてほしい'
+assert second['task_description'] is None
 assert second['ocp_origin'] == str(ocp_origin)
 reference = json.loads(Path(str(ocp_origin) + '.workers', second['id'] + '.json').read_text())
 assert reference == dict(repo=str(primary), id=second['id'])
@@ -224,7 +229,10 @@ assert '--approve-for-me' not in arguments
 assert arguments[-1].startswith(prompt)
 assert arguments[-1] == shell_words(keys[-1])[-1]
 assert not any(primary.glob('injected*'))
-third = launch('feat/model', '--status is a literal prompt', '--model', 'gpt-6-luna')
+third = launch('feat/model', '--status is a literal prompt', '--model', 'gpt-6-luna',
+               '--task-description', '委譲記録の説明を保持する')
+assert third['task_description'] == '委譲記録の説明を保持する'
+assert third['user_request'] is None
 assert json.loads((base / 'codex.args').read_text())[:9] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', 'gpt-6-luna']
 
 # The intended wrapper refreshes only the isolated HOME; repeated launches

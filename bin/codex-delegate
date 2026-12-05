@@ -316,7 +316,8 @@ def launch(args, context):
     # Reject an oversized prompt before any task state, worktree or window.
     check_length(command)
     validate_session(args)
-    data = dict(id=task_id, ocp_origin=ocp_origin, branch=args.branch, prompt=prompt, plan_task=args.plan_task, worktree=None,
+    data = dict(id=task_id, ocp_origin=ocp_origin, branch=args.branch, prompt=prompt, plan_task=args.plan_task,
+                user_request=args.user_request, task_description=args.task_description, worktree=None,
                 session=None, pane=None, tmux_server=None, launch="starting", report=None,
                 created_at=now(), updated_at=now())
     with writing(*context) as state:
@@ -408,6 +409,9 @@ def main():
     parser.add_argument("--worktree-subdir", default=".", help="start in this relative directory inside the new worktree")
     parser.add_argument("--ocp-origin", help="explicit OCP conversation identity file")
     parser.add_argument("--plan-task", metavar="ID", help="bind this explicit saved plan selection before worker startup")
+    description = parser.add_mutually_exclusive_group()
+    description.add_argument("--user-request", help="original user wording for history, only when actually available")
+    description.add_argument("--task-description", help="concise coordinator summary for history, labeled as derived")
     parser.add_argument("--session", help="create a window in this exact tmux session ID (e.g. $7); no fallback")
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
@@ -428,13 +432,13 @@ def main():
     argv = sys.argv[1:]
     prefix = []
     while argv:
-        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--ocp-origin"):
+        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--ocp-origin", "--user-request", "--task-description"):
             option = "--model" if argv[0] == "-m" else argv[0]
             if len(argv) < 2 or not argv[1]:
                 parser.error(f"{option} requires a nonempty value")
             prefix.append(option + "=" + argv[1])
             argv = argv[2:]
-        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--ocp-origin=")):
+        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--ocp-origin=", "--user-request=", "--task-description=")):
             prefix.append(argv[0])
             argv = argv[1:]
         elif argv[0] == "--pane":
@@ -447,6 +451,10 @@ def main():
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
+    for value in (args.user_request, args.task_description):
+        if value is not None:
+            if not value.strip() or args.cwd is not None or args.list or args.log or args.logs or args.ocp or args.status or args.report or args.cleanup_completed:
+                parser.error("history descriptions require nonempty text and apply only to branch launch")
     if args.ocp:
         if any((args.branch, args.prompt, args.repo, args.cwd, args.model, args.ocp_origin, args.plan_task,
                 args.session, args.pane, args.summary, args.checks, args.commit)) or args.worktree_subdir != '.':

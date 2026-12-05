@@ -400,6 +400,23 @@ def finish_success(task_id):
     return 0
 
 
+def worker_description(data):
+    """Keep provenance explicit: a launch prompt is not a user quotation."""
+    for field, label in (('user_request', 'user request'),
+                         ('task_description', 'delegation summary'),
+                         ('prompt', 'delegation prompt excerpt')):
+        text = data.get(field)
+        if text and text.strip():
+            # One short line, even for older ledgers containing technical prompts.
+            text = ' '.join(text.split())
+            text = text.replace('<!--', '&lt;!--')
+            if len(text) > 200:
+                label += ' (truncated)'
+                text = text[:197] + '…'
+            return label + ': ' + text
+    return 'description unavailable; branch: ' + data['branch']
+
+
 def complete_worker(worker_id, recovery=True, delegate=None):
     """Record only an explicitly finalized, unbound worker; never read a plan."""
     if not re.fullmatch('[0-9a-f]{32}', worker_id):
@@ -430,9 +447,9 @@ def complete_worker(worker_id, recovery=True, delegate=None):
         previous = read_text(done) if done.exists() else ''
         if any(line.endswith(marker) for line in previous.splitlines()):
             return 0
-        label = ('recovered finalized worker (historical completion time unknown): ' if recovery
-                 else 'finalized worker: ')
-        entry = ('- [x] ' + timestamp() + ': ' + label + data['branch'] + marker + '\n'
+        label = ('recovered delegated work (no plan linkage; historical completion time unknown): ' if recovery
+                 else 'delegated work (no plan linkage): ')
+        entry = ('- [x] ' + timestamp() + ': ' + label + worker_description(data) + marker + '\n'
                  + '  - Worker: ' + worker_id + '; squash: ' + commit + '; feature: ' + feature + '\n')
         done.parent.mkdir(parents=True, exist_ok=True)
         with done.open('a', encoding='utf-8', newline='') as stream:

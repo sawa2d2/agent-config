@@ -19,6 +19,9 @@ agents, explicitly instruct the worker to run `agent-task bind ID`. After exact 
 approval, finalize with `agent-task finish` and the usual gfinish arguments;
 this wraps gfinish without changing its approval checks. Never archive at
 worker completion, verification, commit or push. For Git
+delegation, preserve available original wording with `--user-request TEXT`, or
+provide a concise derived `--task-description TEXT`; never label your worker
+prompt as original user text or invent a plan association. For Git
 work, use the repository root to create the worktree but start the worker at
 the corresponding relative subdirectory using --worktree-subdir. Never replace a subdirectory with
 the root. For directory work, use --cwd and do not create a branch/worktree or

@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
-from plan_completion import move, subtree
+from plan_completion import move, subtree, worker_description
 
 
 class Completion(unittest.TestCase):
@@ -108,6 +108,7 @@ git('branch', '-D', branch)
         with exclude.open('a') as stream:
             stream.write('\n.codex-tasks/\n')
         data = dict(id='a' * 32, branch='fix/fixture', worktree=str(self.repo),
+                    prompt='履歴の作業説明を読みやすくする。\n\nTechnical implementation instructions.',
                     plan_task=task_id, pane='%22', window='@8', pane_pid='456', tmux_server='123',
                     report=dict(state='completed', summary='Worker done, not merged'))
         path = ledger / (data['id'] + '.json')
@@ -153,13 +154,43 @@ git('branch', '-D', branch)
         path = self.worker()
         self.cli('finish', '-y')
         self.assertEqual(json.loads(path.read_text())['cleanup'], 'closed')
-        self.assertIn('finalized worker: fix/fixture', self.done.read_text())
+        self.assertIn('delegated work (no plan linkage): delegation prompt excerpt: 履歴の作業説明を読みやすくする。', self.done.read_text())
         self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
         stamp = self.done.read_text().split('- [x] ')[1].split(': ', 1)[0]
         self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
         self.cli('complete-worker', 'a' * 32)
         self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
         self.assertIn('- [ ] same task', self.plan.read_text())
+
+    def test_worker_history_description_provenance(self):
+        path = self.worker()
+        data = json.loads(path.read_text())
+        data['task_description'] = '完了履歴に作業説明と出典を残す'
+        path.write_text(json.dumps(data))
+        plan_before = self.plan.read_bytes()
+        self.cli('finish', '-y')
+        self.assertIn('delegation summary: 完了履歴に作業説明と出典を残す', self.done.read_text())
+        self.assertNotIn('Technical implementation', self.done.read_text())
+        # Recovery uses the persisted original wording when explicitly supplied.
+        self.done.write_text('# Done\n')
+        data = json.loads(path.read_text())
+        data['user_request'] = '完了した作業が何だったか読めるようにしてくれないか？'
+        path.write_text(json.dumps(data))
+        self.cli('complete-worker', data['id'])
+        self.cli('complete-worker', data['id'])
+        self.assertIn('user request: ' + data['user_request'], self.done.read_text())
+        self.assertNotIn('delegation summary:', self.done.read_text())
+        self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
+        self.assertEqual(self.plan.read_bytes(), plan_before)
+
+    def test_worker_description_bounds_and_legacy_fallback(self):
+        description = worker_description(dict(prompt='作業を修正\n' + 'technical ' * 1000))
+        self.assertTrue(description.startswith('delegation prompt excerpt (truncated): 作業を修正 '))
+        self.assertLess(len(description), 250)
+        self.assertNotIn('\n', description)
+        self.assertNotIn('<!--', worker_description(dict(prompt='修正 <!-- agent-task:' + 'a' * 32 + ' -->')))
+        self.assertEqual(worker_description(dict(branch='fix/legacy')),
+                         'description unavailable; branch: fix/legacy')
 
     def test_worker_recovery_requires_finalized_evidence(self):
         path = self.worker()
@@ -180,7 +211,8 @@ git('branch', '-D', branch)
     def test_unbound_worker_finish_after_source_worktree_removal(self):
         # Run the CLI from tracked source that gfinish actually removes.
         for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/delegate_startup.py'):
+                     'lib/plan_completion.py', 'lib/delegate_startup.py',
+                     'lib/worker_notifications.py', 'lib/worker_log.py'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -209,7 +241,7 @@ git('branch', '-D', branch)
         self.assertEqual(saved['finalized'], dict(kind='git-squash', feature=feature,
                          default_ref='refs/heads/main', commit=self.git('rev-parse', 'main')))
         self.assertEqual(saved['cleanup'], 'closed')
-        self.assertIn('finalized worker: fix/fixture', self.done.read_text())
+        self.assertIn('delegated work (no plan linkage): delegation prompt excerpt: 履歴の作業説明を読みやすくする。', self.done.read_text())
         self.assertEqual(self.done.read_text().count('agent-worker:' + data['id']), 1)
         self.cli('complete-worker', data['id'])
         self.assertEqual(self.done.read_text().count('agent-worker:' + data['id']), 1)
