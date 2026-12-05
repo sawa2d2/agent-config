@@ -499,3 +499,53 @@ The usual exact approval gate still applies when gfinish performs a merge.
 The durable receipt includes PR identity, URL, merge timestamp and commit, and
 survives linked-worktree deletion. Missing markers or editor errors preserve the
 receipt and print `agent-task complete ID` for an archival-only retry.
+
+### OCP worker completion notifications
+
+OCP selected requests carry an explicit `--ocp-origin FILE` instruction for
+`codex-delegate` branch launches. The file pins the workspace, adapter and ACP
+session identity; section sessions and other tabs keep separate origins. Only
+workers launched with that exact option are associated. Direct chat launches
+without the option and historical/unassociated workers are not inferred from
+panes, branches or current tabs. The coordinator remains in the cockpit.
+
+While the originating conversation is open, OCP polls its registered workers
+every three seconds. Explicit transitions to `completed`, `needs-input` (blocked)
+or `failed` append a small notification to the existing worker ledger under its
+lock. Repeated reports in the same state update the report without producing
+another notification. Launch failures, pane liveness and turn-end events do not
+substitute for explicit worker reports. Notifications contain worker ID, state, a summary capped
+at 1000 characters and repository, plus an instruction to review report/checks
+and Git evidence and give a concrete next action. They are model input; the
+persisted worker transcript is never read or injected. Notifications never
+approve merge, archive or cleanup; exact `approved`/`A` approval still applies.
+
+Delivery uses the same pinned-conversation FIFO as selected requests. A busy
+conversation queues the notification behind existing entries, independent of
+the foreground tab. Pending records survive restart and wait for that exact
+ACP session to reopen, including notifications queued when the chat was closed;
+delivered records are not replayed. Explicit cancellation records failure. Failed queue heads
+remain visible in `:CockpitQueue` and block subsequent requests as before.
+
+Delivery is marked `sending` durably before submission and `delivered` only on
+successful ACP completion. ACP errors/cancellation persist `failed`. A crash
+between the claim and completion acknowledgement leaves `sending`: restart
+shows an uncertain failed queue entry and does not automatically resend it.
+This is not exactly-once delivery: a crash after claim but before submission
+can leave an unsent notification, and a crash after model response but before
+acknowledgement can leave an already received notification uncertain. Inspect
+the conversation and explicit worker/Git evidence before manually deciding the
+next action. Poll/identity/persistence errors are visible and stop that watcher;
+reopening the conversation retries polling after the cause is resolved. No
+automatic cleanup or transcript fallback is performed.
+
+`python3 tests/test_worker_notifications.py Notifications -q` exercises real
+worker reports, Neovim and CodeCompanion with an isolated fake ACP server,
+including busy FIFO, another active tab, restart recovery, duplicate suppression
+and uncertain delivery. The fake server's next-action response verifies response
+routing/rendering only, not an actual model's evidence review or judgment.
+`OCP_REAL_MODEL=1 python3 tests/test_worker_notifications.py Notifications.test_real_model -q`
+is the opt-in real Codex ACP check: it copies authentication into a disposable
+CODEX_HOME, opens a new conversation, limits the model to read-only fixture
+inspection, and checks the response and persisted tool calls. It never submits
+to existing conversations or changes the user's notes/settings.
