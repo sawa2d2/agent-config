@@ -191,7 +191,12 @@ assert denied['pane_observation_error'] == 'Operation not permitted'
 prompt = "fix the build; $(touch injected) `touch injected2` 'quotes'\nsecond line\r\n日本語 \\n literal\n"
 prompt += "\t\x1b[31m\x7f\\end"
 model = "model;$(touch injected3) with spaces"
-second = launch('feat/quote;literal', prompt, '-m', model, cwd=worker)
+ocp_origin = base / 'origin.json'
+ocp_origin.write_text(json.dumps(dict(workspace=str(base), adapter='codex', session='orchestrator')))
+second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), cwd=worker)
+assert second['ocp_origin'] == str(ocp_origin)
+reference = json.loads(Path(str(ocp_origin) + '.workers', second['id'] + '.json').read_text())
+assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
 keys = [a[-1] for a in commands if a[:1] == ['send-keys'] and '-l' in a]
 keys = [key for key in keys if "codex" in key]

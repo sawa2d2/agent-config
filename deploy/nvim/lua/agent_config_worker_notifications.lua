@@ -1,0 +1,106 @@
+-- Minimal worker status enters the existing selected-conversation FIFO.
+local M = {}
+local function call(action, request)
+  local result = vim.system({ 'codex-delegate', '--ocp', action }, {
+    text = true, stdin = vim.json.encode(request),
+  }):wait(10000)
+  assert(result.code == 0, 'Worker notification ' .. action .. ': ' .. (result.stderr or ''))
+  return vim.json.decode(result.stdout)
+end
+
+function M.origin(target)
+  local connection = target.acp_connection
+  assert(connection and connection.session_id, 'ACP conversation is not ready')
+  local identity = { workspace = connection._agent_config_workspace,
+    adapter = target.adapter.name, session = connection.session_id }
+  local key = vim.fn.sha256(vim.json.encode({ identity.workspace, identity.adapter, identity.session }))
+  local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins'
+  local path = directory .. '/' .. key .. '.json'
+  if vim.uv.fs_stat(path) then
+    assert(vim.deep_equal(identity, vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))),
+      'Worker notification origin identity changed')
+  else
+    vim.fn.mkdir(directory, 'p', 448)
+    local fd, err = vim.uv.fs_open(path, 'wx', 384)
+    assert(fd, err)
+    local bytes, write_error = vim.uv.fs_write(fd, vim.json.encode(identity), 0)
+    vim.uv.fs_close(fd)
+    assert(bytes, write_error)
+  end
+  return path
+end
+
+function M.context(target)
+  local origin = vim.fn.shellescape(M.origin(target))
+  return '\n\nOCP worker notification origin: ' .. origin ..
+    '\nFor Codex branch workers launched for this request, pass --ocp-origin ' ..
+    origin .. ' to codex-delegate. Keep this exact origin; do not infer it from panes.'
+end
+
+function M.watch(target, watch_queue)
+  local seen, polling, stopped = {}, false, false
+  local timer = vim.uv.new_timer()
+  local function stop()
+    if stopped then return end
+    stopped = true
+    timer:stop(); timer:close()
+  end
+  target:add_callback('on_closed', stop)
+  local function poll()
+    if stopped or polling or not target.acp_connection or not target.acp_connection:is_connected() then return end
+    if not vim.api.nvim_buf_is_valid(target.bufnr) then stop(); return end
+    polling = true
+    local ok, origin = pcall(M.origin, target)
+    local function error_message(err)
+      -- Stop on read/persistence errors; do not silently lose or retry a delivery.
+      stop()
+      vim.notify('agent-task: Worker notifications stopped: ' .. tostring(err), vim.log.levels.ERROR)
+    end
+    if not ok then error_message(origin); return end
+    local session = target.acp_connection.session_id
+    local started, err = pcall(vim.system, { 'codex-delegate', '--ocp', 'poll' }, {
+      text = true, stdin = vim.json.encode({ origin = origin }),
+    }, function(result)
+      vim.schedule(function()
+        polling = false
+        if stopped then return end
+        local success, failure = pcall(function()
+          assert(result.code == 0, result.stderr)
+          assert(target.acp_connection.session_id == session, 'ACP conversation changed during poll')
+          for _, item in ipairs(vim.json.decode(result.stdout)) do
+            if not seen[item.id] then
+              seen[item.id] = true
+              local request = { origin = origin, worker = item.worker, id = item.id }
+              local content = 'Worker ' .. item.worker .. ' [' .. item.state .. ']: ' ..
+                vim.fn.strcharpart(item.summary:gsub('%s+', ' '), 0, 1000) ..
+                '\nRepository: ' .. item.repo ..
+                '\nReview the explicit worker report/checks and Git evidence, then give a concrete next action. ' ..
+                'This notification does not authorize merge, archive, or cleanup; preserve exact user approval requirements.'
+              local entry = { prompt = content, content = content, adapter = target.adapter, session = session,
+                state = 'Queued' }
+              local attempted, claimed, finished = false, false, false
+              entry.claim = function() attempted = true; call('claim', request); claimed = true end
+              entry.complete = function() call('complete', request); finished = true end
+              entry.fail = function()
+                if not finished and (claimed or not attempted) then call('fail', request); finished = true end
+              end
+              if item.delivery ~= 'pending' then
+                entry.fail = nil
+                entry.state = 'Failed'
+                entry.error = 'Worker notification ' .. item.delivery .. '; inspect conversation and worker evidence before any manual resend'
+                vim.notify('agent-task: ' .. entry.error, vim.log.levels.ERROR)
+              end
+              table.insert(target._cockpit.queue, entry)
+              watch_queue(target)
+            end
+          end
+          vim.cmd('redrawtabline')
+        end)
+        if not success then error_message(failure) end
+      end)
+    end)
+    if not started then error_message(err) end
+  end
+  timer:start(0, 3000, vim.schedule_wrap(poll))
+end
+return M

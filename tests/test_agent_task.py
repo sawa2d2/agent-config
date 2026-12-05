@@ -221,6 +221,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
 
     def headless_nvim(self, selected_cases=None):
         (self.base / 'agent-task').symlink_to(CLI)
+        (self.base / 'codex-delegate').symlink_to(ROOT/'bin/codex-delegate')
         if not PLUGIN.is_dir():
             self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
         fake = "with open(os.environ['TASK_BASE'] + '/started', 'w') as stream: stream.write(sys.argv[0])\n"

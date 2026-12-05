@@ -71,7 +71,11 @@ local function scratch(lines)
   return buffer
 end
 
-local function failed(target, entry, reason)
+local function failed(target, entry, reason, closing)
+  if entry.fail and not (closing and entry.state ~= 'Sending') then
+    local ok, err = pcall(entry.fail)
+    if not ok then reason = tostring(reason) .. '; cannot persist failure: ' .. tostring(err) end
+  end
   entry.error = tostring(reason)
   entry.state = 'Failed'
   notify('Queued request failed: ' .. entry.error .. '; inspect :CockpitQueue (not retried automatically)')
@@ -102,6 +106,7 @@ local function drain(target)
   entry.state = 'Sending'
   target._cockpit.sending = true
   local ok, err = pcall(function()
+    if entry.claim then entry.claim() end
     local draft = vim.api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
     target.ui:unlock_buf()
     vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { '' })
@@ -185,7 +190,7 @@ function M.open(fresh, section_key)
         target._cockpit.queue_timer = nil
       end
       for _, entry in ipairs(target._cockpit.queue) do
-        failed(target, entry, 'Conversation closed; undelivered selection: ' .. entry.prompt)
+        failed(target, entry, 'Conversation closed; undelivered selection: ' .. entry.prompt, true)
       end
     end }, on_completed = { function(target, result)
       local entry = target._cockpit.queue[1]
@@ -193,12 +198,17 @@ function M.open(fresh, section_key)
       if result.error or result.status == 'error' then
         failed(target, entry, result.error or 'ACP request failed')
       else
+        if entry.complete then
+          local ok, err = pcall(entry.complete)
+          if not ok then failed(target, entry, err); return end
+        end
         table.remove(target._cockpit.queue, 1)
       end
       vim.cmd('redrawtabline')
     end } },
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
+  require('agent_config_worker_notifications').watch(chat, watch_queue)
   conversations[tab] = chat
   default_chat = default_chat or chat
   chat._cockpit.tab = tab
@@ -333,13 +343,15 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
         for _, conversation in pairs(conversations) do
           for _, queued in ipairs(conversation._cockpit.queue) do
             local other = queued.request
-            if other.source == request.source and vim.deep_equal(other.editor_lines, original) then
+            if other and other.source == request.source and vim.deep_equal(other.editor_lines, original) then
               other.editor_lines = updated
             end
           end
         end
       end
-      entry.content, entry.session, entry.state = result.content, session, 'Queued'
+      local ok, context = pcall(require('agent_config_worker_notifications').context, target)
+      if not ok then failed(target, entry, context); return end
+      entry.content, entry.session, entry.state = result.content .. context, session, 'Queued'
       notify('Queued (' .. pending(target) .. ' pending): ' .. entry.prompt)
       vim.cmd('redrawtabline')
       watch_queue(target)

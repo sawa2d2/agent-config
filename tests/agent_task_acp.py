@@ -63,12 +63,12 @@ for line in sys.stdin:
             result['sessions'] = []
     elif method == 'session/new':
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create')
+        assert scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications')
         if scenario == 'reset-failure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if scenario == 'tabs' or scenario == 'restart-create': session_id = 'fresh-' + str(os.getpid())
+        if scenario in ('tabs', 'restart-create', 'notifications'): session_id = 'fresh-' + str(os.getpid())
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)
@@ -104,6 +104,16 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
                                                 content=dict(type='text', text='Only first conversation answer'))))), flush=True)
+        if scenario == 'notifications':
+            if 'Busy request' in text:
+                deadline = time.monotonic() + 10
+                while not os.path.exists(os.environ['TASK_BASE'] + '/release-previous'):
+                    if time.monotonic() > deadline: raise AssertionError('Busy request not released')
+                    time.sleep(0.01)
+            answer = 'Next action: inspect worker Git evidence' if 'Review the explicit worker report' in text else 'Selection received'
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
+                                                content=dict(type='text', text=answer))))), flush=True)
         if scenario == 'input-protection':
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
