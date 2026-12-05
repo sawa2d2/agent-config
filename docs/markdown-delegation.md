@@ -60,11 +60,11 @@ trailing blank separators stay in the plan. `DONE_FILE` overrides the existing
 `~/e/done.md` default. This is an explicit CLI action; manually checking a box in
 Vim does not archive it automatically.
 
-Git selections within one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
+Git selections covering the entire subtree of one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
 task identity. On submission the editor appends `<!-- agent-task:ID -->` to that
 item, preserving its text and children. A previously clean plan buffer saves
 the marker; existing unsaved edits remain unsaved. Save those edits to retain
-the identity after editor exit. Arbitrary prose, multiple-item selections and directory work
+the identity after editor exit. Child-only and partial selections still deliver the requested text without a completion ID. Arbitrary prose, multiple-item selections and directory work
 are not automatically associated with a task. The selected item's originating
 canonical plan path, `DONE_FILE` destination (or `~/e/done.md`), repository and
 editor address are retained under the existing XDG state directory. No whole
@@ -88,19 +88,40 @@ survives worktree deletion. Binding a different item to the same branch, or
 binding an item to a different repository/branch, fails instead of guessing.
 This does not grant merge permission.
 
+When the user explicitly corrects an unbound task's target repository, preserve
+its ID and source with `agent-task retarget ID /correct/repo`, then launch
+`codex-delegate --repo /correct/repo --plan-task ID fix/task "Authorized prompt"`.
+Inspect `agent-task list` first to confirm the explicit ID. Retarget rejects bound
+or merged tasks. Re-selection never silently changes the stored repository;
+update the plan's routing block explicitly if future selections should use it.
+
 After the user says exactly `approved` or `A`, the finalizer uses normal
 `gfinish -y -m "branch summary"`, with its usual return to the primary worktree.
 The integrated dotfiles gfinish asks `agent-task finish-binding` for the explicit
-ID before deleting the branch/worktree, then calls `agent-task finish-success ID`
-only after the entire operation succeeds. Agent-config owns binding validation,
-receipts and plan archival. Approval-marker validation remains in gfinish.
-Cancellation, failure, worker completion, checks, commits and pushes do not
-archive anything. Without agent-task installed, or without a binding, gfinish
-continues normally; a present helper's errors are not treated as absence.
-Deploy the matching agent-config helper with the integrated dotfiles command.
-`agent-task finish` remains compatible with older gfinish versions and uses the
-same receipt/archival implementation; with the integrated version completion is
-idempotent. Do not infer past merges or manufacture approval markers.
+ID before merging. After the default-branch push succeeds (or local merge succeeds
+in explicitly authorized offline mode), it calls
+`agent-task finish-record ID refs/heads/DEFAULT MERGE_SHA` before any feature
+cleanup. This durably records the actual squash commit, its parent and feature
+commit after checking repository/binding identity, default-branch reachability,
+and the squash result tree against Git's merge of the parent and feature.
+Recording does not archive or remove the binding. Recording errors stop cleanup
+and print a command to retry recording. `agent-task finish-success ID` archives
+only after full success. If later cleanup fails, `agent-task complete ID` can
+recover archival using the receipt without rerunning the merge.
+Approval-marker validation remains in gfinish. Cancellation, failed merge/push,
+worker completion, checks, commits and pushes do not archive anything. Without
+agent-task installed, or without a binding, gfinish continues normally; a present
+helper's errors are not treated as absence.
+
+Land agent-config before dotfiles; deployment is a separate authorized operation.
+During staged deployment, use `agent-task finish` with older gfinish (including
+the older post-success-only callback). The wrapper captures the feature commit
+and local refs before invoking gfinish and verifies the resulting squash before
+recording/archiving. Direct older gfinish cannot supply this evidence and fails
+with guidance to use the wrapper. Older gfinish cannot record before cleanup,
+so cleanup-failure recovery requires the matching new dotfiles implementation.
+With the new implementation the wrapper is also idempotent. Never manufacture
+approval markers or infer a merge from branch disappearance alone.
 
 Completion uses the owning cockpit editor when it is open, including after
 reopening the cockpit. It preserves unrelated content and unsaved edits in both
@@ -362,7 +383,14 @@ agent-task reconcile
 ```
 
 `bind-pr` requires the PR to belong to this repository's origin and its head
-branch to match the explicit task binding. GitHub.com HTTPS and SSH origin URLs
+branch and commit to match the current explicit task binding, with the head
+repository equal to the origin/base repository. The PR must still be open and
+unmerged when associated. Same-named fork branches and already merged PRs are
+rejected. Reconcile requires the recorded head identity as well as merge evidence.
+After adding commits, explicitly rerun `bind-pr` for the same open PR to refresh
+the verified head; older URL/ID-only associations also require this refresh.
+If an unregistered head has already merged, stop for explicit investigation;
+do not bind an old merged PR merely by branch name. GitHub.com HTTPS and SSH origin URLs
 are supported. `gh api` must be installed and authenticated with read access.
 `reconcile` checks only registered PRs for the current repository; no association
 is guessed from deleted branches, text, or the latest selection. The GitHub

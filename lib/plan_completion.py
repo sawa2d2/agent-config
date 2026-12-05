@@ -44,8 +44,13 @@ def selection(request, workspace, fenced_lines):
         return None
     start = roots[-1]
     end = subtree(lines, start)
-    if not start <= first <= last < end:
+    if first != start or last != end - 1:
         return None
+    if request['kind'] == 'character':
+        if request['start'][1] != 0:
+            return None
+        if request['end'][0] == last and request['end'][1] != len(lines[last].encode()):
+            return None
     match = MARKER.search(lines[start])
     return dict(source=str(Path(source).resolve()), start=start, end=end,
                 id=match[1] if match else None,
@@ -66,8 +71,16 @@ def record(task_id):
 
 def write(path, data):
     temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(data, ensure_ascii=False) + '\n')
+    with temporary.open('w') as stream:
+        stream.write(json.dumps(data, ensure_ascii=False) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 @contextmanager
@@ -192,6 +205,9 @@ def complete(task_id):
         if data.get('completed'):
             print('Plan task already completed: ' + task_id)
             return
+        binding = Path(data['binding'])
+        if binding.exists() and json.loads(binding.read_text())['id'] != task_id:
+            raise ValueError('branch binding changed; preserve both tasks')
         if data.get('server') and Path(data['server']).exists():
             expression = "luaeval(\"require('agent_config_plan').complete(_A)\", " + json.dumps(json.dumps(data)) + ')'
             result = subprocess.run(['nvim', '--server', data['server'], '--remote-expr', expression],
@@ -211,6 +227,8 @@ def complete(task_id):
             # Done first: a retry recognizes the ID and cannot append twice.
             write_text(done, new_done)
             write_text(plan, new_plan)
+        if binding.exists():
+            binding.unlink()
         data['completed'] = True
         write(path, data)
     print('Completed plan task ' + task_id)
@@ -229,22 +247,69 @@ def finish_binding():
     return task_id
 
 
-def finish_success(task_id):
-    # Called only after gfinish's entire operation succeeds, never on exit traps.
+def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
+    """Persist squash evidence before cleanup; never archive or release binding."""
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
+        common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
         binding = Path(data['binding'])
-        if not data.get('merged'):
-            common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
-            if binding.parent != common or json.loads(binding.read_text())['id'] != task_id:
-                raise ValueError('plan task/branch association disagrees')
-            result = git('show-ref', '--verify', '--quiet', data['branch'], check=False)
-            if result.returncode != 1:
-                raise ValueError('feature branch remains or branch removal could not be verified')
-            data['merged'] = True
-            write(path, data)
-            binding.unlink()
+        if binding.parent != common:
+            raise ValueError('plan task is not bound to this repository')
+        if not re.fullmatch(r'refs/heads/.+', default_ref) or default_ref == data['branch']:
+            raise ValueError('default ref must identify a different local branch')
+        if not re.fullmatch('[0-9a-f]{40,64}', merge_sha):
+            raise ValueError('merge must be an actual full commit ID')
+        receipt = data.get('receipt')
+        if data.get('merged'):
+            if receipt and receipt.get('kind') == 'git-squash' and receipt['commit'] == merge_sha and receipt['default_ref'] == default_ref:
+                return 0
+            raise ValueError('task already has different merge evidence')
+        if json.loads(binding.read_text())['id'] != task_id:
+            raise ValueError('plan task/branch association disagrees')
+        feature_sha = feature_sha or git('rev-parse', data['branch'] + '^{commit}').stdout.strip()
+        parents = git('rev-list', '--parents', '-n', '1', merge_sha).stdout.split()
+        if len(parents) != 2 or git('merge-base', '--is-ancestor', merge_sha, default_ref, check=False).returncode:
+            raise ValueError('merge commit must be a single-parent commit on the default branch')
+        parent = parents[1]
+        expected = git('merge-tree', '--write-tree', parent, feature_sha).stdout.splitlines()[0]
+        actual = git('rev-parse', merge_sha + '^{tree}').stdout.strip()
+        if actual != expected or actual == git('rev-parse', parent + '^{tree}').stdout.strip():
+            raise ValueError('squash tree does not integrate the bound feature work')
+        data.update(merged=True, receipt=dict(kind='git-squash', default_ref=default_ref,
+                    commit=merge_sha, parent=parent, feature=feature_sha))
+        write(path, data)
+    return 0
+
+
+def legacy_receipt(task_id, evidence):
+    data = json.loads(record(task_id).read_text())
+    if evidence['id'] != task_id or evidence['branch'] != data['branch']:
+        raise ValueError('wrapper task identity disagrees')
+    if git('show-ref', '--verify', '--quiet', evidence['branch'], check=False).returncode != 1:
+        raise ValueError('feature branch remains or its removal could not be verified')
+    changed = []
+    for line in evidence['refs']:
+        ref, old = line.split()
+        current = git('rev-parse', '--verify', ref, check=False)
+        if ref != evidence['branch'] and current.returncode == 0 and current.stdout.strip() != old:
+            changed.append((ref, current.stdout.strip()))
+    if len(changed) != 1:
+        raise ValueError('cannot identify the successful squash; no receipt recorded')
+    finish_record(task_id, *changed[0], feature_sha=evidence['feature'])
+
+
+def finish_success(task_id):
+    # Called after full success; only a previously verified receipt can archive.
+    data = json.loads(record(task_id).read_text())
+    if not data.get('merged') or not data.get('receipt'):
+        evidence = os.environ.get('AGENT_TASK_FINISH_CONTEXT')
+        if not evidence:
+            raise ValueError('completion requires finish-record TASK_ID DEFAULT_REF MERGE_SHA before cleanup; use agent-task finish with older gfinish')
+        legacy_receipt(task_id, json.loads(evidence))
+    common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
+    if Path(data['binding']).parent != common:
+        raise ValueError('plan task is not bound to this repository')
     try:
         complete(task_id)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -253,18 +318,39 @@ def finish_success(task_id):
 
 
 def finish(args):
-    # Keep compatibility with gfinish versions without the direct success hook.
+    # Older gfinish has no pre-cleanup hook. Capture feature identity in advance
+    # and verify the resulting squash only after its successful return.
     task_id = finish_binding()
     primary = git('worktree', 'list', '--porcelain').stdout.splitlines()[0][9:]
     branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
-    status = subprocess.run(['gfinish', *args]).returncode
+    feature = git('rev-parse', 'HEAD').stdout.strip()
+    before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
+    evidence = dict(id=task_id, branch=branch, feature=feature, refs=before)
+    environment = dict(os.environ, AGENT_TASK_FINISH_CONTEXT=json.dumps(evidence))
+    status = subprocess.run(['gfinish', *args], env=environment).returncode
     os.chdir(primary)
     if status or not task_id:
         return status
-    if git('show-ref', '--verify', '--quiet', branch, check=False).returncode == 0:
-        print('Branch remains; no plan completion recorded.')
-        return 0
+    data = json.loads(record(task_id).read_text())
+    if not data.get('merged'):
+        if git('show-ref', '--verify', '--quiet', branch, check=False).returncode == 0:
+            print('Branch remains; no plan completion recorded.')
+            return 0
+        legacy_receipt(task_id, evidence)
     return finish_success(task_id)
+
+
+def retarget(task_id, repo):
+    target = Path(git('rev-parse', '--show-toplevel', cwd=repo).stdout.strip()).resolve()
+    with locked():
+        path = record(task_id)
+        data = json.loads(path.read_text())
+        if data.get('binding') or data.get('merged'):
+            raise ValueError('cannot retarget a bound or merged task')
+        data['repo'] = str(target)
+        write(path, data)
+    print('Retargeted plan task ' + task_id + ' to ' + str(target))
+    return 0
 
 
 def pull_request(url):
@@ -299,8 +385,13 @@ def bind_pr(task_id, url):
             raise ValueError('plan task is not bound to this repository')
         if data.get('merged') or pr['head']['ref'] != data['branch'].removeprefix('refs/heads/'):
             raise ValueError('task is already merged or PR head differs from its bound branch')
-        association = dict(url=url, id=pr['id'])
-        if data.get('pr') and data['pr'] != association:
+        head = pr['head']
+        if (not head.get('repo') or head['repo']['full_name'].lower() != pr['base']['repo']['full_name'].lower()
+                or pr['state'] != 'open' or pr['merged'] is not False
+                or head['sha'] != git('rev-parse', data['branch'] + '^{commit}').stdout.strip()):
+            raise ValueError('PR must be open and its head repository/commit must match current bound work')
+        association = dict(url=url, id=pr['id'], head=head['sha'], repository=head['repo']['full_name'].lower(), branch=head['ref'])
+        if data.get('pr') and any(data['pr'][key] != association[key] for key in ('url', 'id')):
             raise ValueError('task already has a different explicit PR association')
         data['pr'] = association
         write(path, data)
@@ -320,8 +411,14 @@ def reconcile():
             continue
         if not task.get('merged'):
             pr = pull_request(task['pr']['url'])
-            if pr['id'] != task['pr']['id']:
-                raise ValueError('PR identity changed; nothing archived')
+            association = task['pr']
+            if not all(key in association for key in ('repository', 'branch', 'head')):
+                raise ValueError('PR association lacks head evidence; while the PR is open, refresh with agent-task bind-pr ' + task['id'] + ' ' + association['url'])
+            if (pr['id'] != association['id'] or not pr['head'].get('repo')
+                    or pr['head']['repo']['full_name'].lower() != association['repository']
+                    or pr['head']['ref'] != association['branch']
+                    or pr['head']['sha'] != association['head']):
+                raise ValueError('PR identity/head changed; nothing archived. While open, refresh with agent-task bind-pr ' + task['id'] + ' ' + association['url'])
             if pr['merged'] is False:
                 continue
             if (pr['merged'] is not True or pr['state'] != 'closed' or not pr['merged_at']
@@ -349,6 +446,10 @@ def reconcile():
 
 
 def command(action, args):
+    if action == 'retarget' and len(args) == 2:
+        return retarget(*args)
+    if action == 'finish-record' and len(args) == 3:
+        return finish_record(*args)
     if action == 'bind-pr' and len(args) == 2:
         return bind_pr(*args)
     if action == 'reconcile' and not args:

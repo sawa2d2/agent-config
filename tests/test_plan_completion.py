@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
-from plan_completion import move
+from plan_completion import move, subtree
 
 
 class Completion(unittest.TestCase):
@@ -82,7 +82,7 @@ git('branch', '-D', branch)
         if not self.plan.read_text().startswith('# Repository'):
             self.plan.write_text('\n'.join(lines) + '\n' + self.plan.read_text())
         request = dict(lines=self.plan.read_text().splitlines(), kind='line',
-                       start=[index + 4, 0], end=[index + 4, 0], source=str(self.plan), server=server)
+                       start=[index + 4, 0], end=[subtree(self.plan.read_text().splitlines(), index + 4) - 1, 0], source=str(self.plan), server=server)
         task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
         sent = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
         metadata = sent['completion']
@@ -99,6 +99,125 @@ git('branch', '-D', branch)
         self.mark(data)
         self.cli('bind', data['id'])
         return data
+
+    def test_partial_selection_delivers_text_without_completion(self):
+        request, _ = self.selected()
+        for start, end, kind in [([6, 0], [6, 0], 'line'),
+                                 ([5, 0], [5, 0], 'line'),
+                                 ([5, 2], [6, 9], 'character'),
+                                 ([5, 0], [6, 3], 'character')]:
+            request.update(start=start, end=end, kind=kind)
+            task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+            self.assertIsNone(task['completion'])
+            self.assertTrue(task['prompt'])
+            sent = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
+            self.assertNotIn('completion', sent)
+        request.update(start=[5, 0], end=[7, 0], kind='character')
+        self.assertIsNotNone(json.loads(self.cli('prepare', data=dict(request=request)).stdout)['completion'])
+
+    def squash(self):
+        self.git('switch', '-q', 'main')
+        self.git('merge', '--squash', 'fix/fixture')
+        self.git('commit', '-qm', 'squash')
+        return self.git('rev-parse', 'HEAD')
+
+    def test_finish_receipt_precedes_cleanup_and_recovers(self):
+        data = self.bound()
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        self.cli('finish-record', data['id'], 'refs/heads/main', self.git('rev-parse', 'main'), ok=False)
+        self.cli('finish-success', data['id'], ok=False)
+        commit = self.squash()
+        self.cli('finish-record', data['id'], 'refs/heads/main', commit)
+        self.cli('finish-record', data['id'], 'refs/heads/main', commit)
+        record = json.loads(self.cli('list').stdout)[0]
+        self.assertTrue(Path(record['binding']).exists())
+        self.assertEqual(record['receipt']['commit'], commit)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        # Cleanup failed: the feature remains, but explicit archive recovery works.
+        self.cli('complete', data['id'])
+        self.cli('finish-success', data['id'])
+        self.cli('finish-record', data['id'], 'refs/heads/main', commit)
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        self.assertFalse(Path(record['binding']).exists())
+
+    def test_branch_deletion_alone_is_not_merge_evidence(self):
+        data = self.bound()
+        self.git('switch', '-q', 'main')
+        self.git('branch', '-D', 'fix/fixture')
+        self.cli('finish-success', data['id'], ok=False)
+        self.cli('complete', data['id'], ok=False)
+        self.assertNotIn(data['id'], self.done.read_text())
+
+    def test_explicit_retarget_preserves_identity_and_rejects_old_repo(self):
+        _, data = self.selected()
+        self.mark(data)
+        other = self.base / 'other'
+        self.git('clone', '-q', str(self.repo), str(other))
+        self.cli('retarget', data['id'], str(other))
+        record = json.loads(self.cli('list').stdout)[0]
+        self.assertEqual(record['id'], data['id'])
+        self.assertEqual(record['source'], data['source'])
+        self.cli('bind', data['id'], ok=False)
+        # Re-selecting the old routing target cannot silently undo correction.
+        request = dict(lines=self.plan.read_text().splitlines(), start=[5, 0], end=[6, 0], kind='line', source=str(self.plan))
+        task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.cli('send', data=dict(request=request, reviewed=task, confirmed=True), ok=False)
+        self.repo = other
+        self.cli('bind', data['id'])
+        self.cli('retarget', data['id'], str(other), ok=False)
+
+    def test_pr_rejects_fork_stale_commit_and_already_merged(self):
+        self.github_fixture()
+        data = self.bound()
+        original = json.loads(json.dumps(self.pr))
+        for kind in ('fork', 'stale', 'merged'):
+            self.pr = json.loads(json.dumps(original))
+            if kind == 'fork':
+                self.pr['head']['repo']['full_name'] = 'elsewhere/repo'
+            elif kind == 'stale':
+                self.pr['head']['sha'] = self.git('rev-parse', 'main')
+            else:
+                self.pr.update(merged=True, state='closed')
+            self.pr_file.write_text(json.dumps(self.pr))
+            self.cli('bind-pr', data['id'], self.pr_url, ok=False)
+        self.pr_file.write_text(json.dumps(original))
+        self.cli('bind-pr', data['id'], self.pr_url)
+        original['head']['sha'] = 'a' * 40
+        original.update(merged=True, state='closed', merged_at='today', merge_commit_sha='b' * 40)
+        self.pr_file.write_text(json.dumps(original))
+        self.cli('reconcile', ok=False)
+        self.assertNotIn(data['id'], self.done.read_text())
+
+    def test_old_integrated_callback_works_through_wrapper(self):
+        data = self.bound()
+        command = self.bin / 'gfinish'
+        script = command.read_text()
+        script = script.replace("branch = git('branch', '--show-current')", "task = subprocess.check_output(['agent-task', 'finish-binding'], text=True).strip()\nbranch = git('branch', '--show-current')")
+        script += "subprocess.run(['agent-task', 'finish-success', task], check=True)\n"
+        command.write_text(script)
+        self.cli('finish', '-y')
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    def test_pr_explicit_refresh_and_legacy_association_guidance(self):
+        self.github_fixture()
+        data = self.bound()
+        self.cli('bind-pr', data['id'], self.pr_url)
+        (self.repo / 'file').write_text('additional work\n')
+        self.git('commit', '-qam', 'additional')
+        self.pr['head']['sha'] = self.git('rev-parse', 'HEAD')
+        self.pr_file.write_text(json.dumps(self.pr))
+        self.assertIn('refresh with agent-task bind-pr', self.cli('reconcile', ok=False).stdout)
+        self.cli('bind-pr', data['id'], self.pr_url)
+        record_path = Path(self.env['XDG_STATE_HOME']) / 'agent-config/plan-tasks' / (data['id'] + '.json')
+        record = json.loads(record_path.read_text())
+        record['pr'] = dict(url=self.pr_url, id=self.pr['id'])
+        record_path.write_text(json.dumps(record))
+        self.assertIn('refresh with agent-task bind-pr', self.cli('reconcile', ok=False).stdout)
+        self.cli('bind-pr', data['id'], self.pr_url)
+        self.pr.update(merged=True, state='closed', merged_at='today', merge_commit_sha='b' * 40)
+        self.pr_file.write_text(json.dumps(self.pr))
+        self.cli('reconcile')
+        self.assertIn(data['id'], self.done.read_text())
 
     def test_plain_selection_children_and_persistent_recovery(self):
         self.plan.write_text('## Repository tasks\n- same task\n  - child\n    detail\n\n- same task\n')
@@ -141,6 +260,40 @@ git('branch', '-D', branch)
         self.assertEqual(self.git('branch', '--show-current'), 'main')
         self.assertIn(data['id'], self.done.read_text())
         self.assertNotIn(data['id'], self.plan.read_text())
+
+    @unittest.skipUnless(os.environ.get('LEGACY_GFINISH'), 'set LEGACY_GFINISH')
+    def test_installed_old_integrated_finish_through_wrapper(self):
+        (self.bin / 'gfinish').unlink()
+        (self.bin / 'gfinish').symlink_to(os.environ['LEGACY_GFINISH'])
+        self.real_remote()
+        data = self.bound()
+        self.cli('finish', '-y', '-m', 'legacy integration')
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        record = json.loads(self.cli('list').stdout)[0]
+        self.assertEqual(record['receipt']['kind'], 'git-squash')
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
+    def test_real_cleanup_failure_receipt_and_complete_recovery(self):
+        self.real_remote()
+        data = self.bound()
+        hook = self.base / 'remote.git/hooks/pre-receive'
+        hook.write_text("#!/bin/sh\nwhile read old new ref; do\n"
+                        "  if test \"$new\" = 0000000000000000000000000000000000000000; then exit 1; fi\n"
+                        "done\n")
+        hook.chmod(0o755)
+        before = self.plan.read_bytes(), self.done.read_bytes()
+        result = self.real_direct('-y', '-m', 'cleanup failure')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('agent-task complete ' + data['id'], result.stderr)
+        record = json.loads(self.cli('list').stdout)[0]
+        self.assertTrue(record['merged'])
+        self.assertFalse(record.get('completed'))
+        self.assertTrue(Path(record['binding']).exists())
+        self.assertEqual(record['receipt']['commit'], self.git('rev-parse', 'main'))
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.cli('complete', data['id'])
+        self.cli('complete', data['id'])
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
 
     def real_direct(self, *args, input=None):
         return subprocess.run([os.environ['REAL_GFINISH'], *args], cwd=self.repo,
@@ -238,7 +391,7 @@ git('branch', '-D', branch)
         self.pr_url = 'https://github.com/fixture/repo/pull/42'
         self.pr = dict(id=4242, number=42, html_url=self.pr_url,
                        base=dict(repo=dict(full_name='fixture/repo')),
-                       head=dict(ref='fix/fixture'), merged=False, state='open',
+                       head=dict(ref='fix/fixture', sha=self.git('rev-parse', 'HEAD'), repo=dict(full_name='fixture/repo')), merged=False, state='open',
                        merged_at=None, merge_commit_sha=None)
         self.pr_file = self.base / 'pr.json'
         self.env['PR_RESPONSE'] = str(self.pr_file)

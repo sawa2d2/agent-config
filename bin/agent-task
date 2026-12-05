@@ -136,12 +136,12 @@ def main():
             plan, done = plan_completion.move(data["plan"], data["done"], data["id"])
             print(json.dumps(dict(plan=plan, done=done), ensure_ascii=False))
             return 0
-        if action in ("bind", "finish", "finish-binding", "finish-success", "complete", "list", "bind-pr", "reconcile"):
+        if action in ("bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):
             return plan_completion.command(action, sys.argv[2:])
         if action == "edit" and len(sys.argv) == 2:
             return edit()
         require(action in ("prepare", "send") and len(sys.argv) == 2,
-                "Usage: agent-task edit | prepare|send < request.json | list | bind|complete ID | bind-pr ID PR_URL | reconcile | finish [gfinish arguments]")
+                "Usage: agent-task edit | prepare|send < request.json | list | bind|complete ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
             print(json.dumps({"cancelled": True}))
