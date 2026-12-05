@@ -26,6 +26,7 @@ class Tasks(unittest.TestCase):
         self.workspace = self.base / 'cockpit'
         self.workspace.mkdir()
         self.env = dict(os.environ, HOME=str(self.base), PATH=str(self.base) + os.pathsep + os.environ['PATH'],
+                        XDG_STATE_HOME=str(self.base / 'state'),
                         TMUX='fake', TMUX_PANE='%1', TASK_ROOT=str(ROOT), TASK_BASE=str(self.base),
                         TASK_LOG=str(self.base / 'sent'), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace))
         self.script('tmux', """

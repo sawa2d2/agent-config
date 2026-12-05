@@ -1,4 +1,6 @@
 """Plan workspace, deterministic routing and reviewed CodeCompanion payloads."""
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -74,6 +76,52 @@ def edit():
             stream.write("# Plan\n\n")
     if not note.is_file():
         raise ValueError(f"plan.md is not a file: {note}")
+    # Resolve cloud-note symlinks too: two workspaces may edit the same plan.
+    state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
+    state.mkdir(parents=True, exist_ok=True)
+    identity = hashlib.sha256(os.fsencode(note.resolve())).hexdigest()
+    with (state / (identity + ".lock")).open("a+") as owner:
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            owner.seek(0)
+            try:
+                running = json.load(owner)
+            except json.JSONDecodeError:
+                raise ValueError("OCP is already running for this plan, but its tmux pane is unavailable")
+            return existing_pane(running)
+        owner.seek(0)
+        owner.truncate()
+        json.dump(dict(pane=os.environ.get("TMUX_PANE"), tmux=os.environ.get("TMUX")), owner)
+        owner.flush()
+        # Keep the lock for the editor's lifetime; process exit releases it.
+        return open_editor(home, note)
+
+
+def existing_pane(running):
+    pane, server = running.get("pane"), running.get("tmux")
+    error = "OCP is already running for this plan, but its tmux pane is unavailable"
+    if not pane or not server:
+        raise ValueError(error)
+    command = ["tmux", "-S", server.split(",")[0]]
+    result = subprocess.run(command + ["display-message", "-p", "-t", pane,
+                                      "#{session_id} #{pane_id} #{pane_dead}"],
+                            capture_output=True, text=True)
+    fields = result.stdout.split()
+    if result.returncode or len(fields) != 3 or fields[1:] != [pane, "0"]:
+        raise ValueError(error)
+    try:
+        answer = input("OCP is already running for this plan. Switch to the existing pane? [Y/n] ")
+    except EOFError:
+        return 0
+    if answer.strip().lower() in ("", "y", "yes"):
+        for args in (["select-pane", "-t", pane], ["select-window", "-t", pane],
+                     ["switch-client", "-t", fields[0]]):
+            subprocess.run(command + args, check=True)
+    return 0
+
+
+def open_editor(home, note):
     cli = Path(__file__).resolve().parent.parent / "bin/agent-task"
     env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
                AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"))
