@@ -134,7 +134,7 @@ Inspect `agent-task list` first to confirm the explicit ID. Retarget rejects bou
 or merged tasks. Re-selection never silently changes the stored repository;
 update the plan's routing block explicitly if future selections should use it.
 
-After the user says exactly `approved` or `A`, the finalizer uses normal
+After the user says exactly `approved`, `Approved` or `A`, the finalizer uses normal
 `gfinish -y -m "branch summary"`, with its usual return to the primary worktree.
 The integrated dotfiles gfinish asks `agent-task finish-binding` for the explicit
 ID before merging. After the default-branch push succeeds (or local merge succeeds
@@ -193,7 +193,7 @@ existing target before appending. Repeating migration does not copy the same
 history twice. Unrelated explicit destinations remain unchanged.
 
 For delegated work without a plan ID, finalize with `agent-task finish` after
-exact `approved`/`A` approval. Its explicit launch association and verified squash
+exact `approved`/`Approved`/`A` approval. Its explicit launch association and verified squash
 receipt produce a worker history entry after successful gfinish, without reading
 or removing a plan item. Direct gfinish's plan-only hooks cannot record unbound
 workers. Reports, commits and pushes never append completion history. If history
@@ -466,7 +466,7 @@ the explicitly associated conversation, without writing task records.
 Durable task reports remain available with `codex-delegate --repo PATH --list`
 and `--status ID`. A report or turn-end alone does not establish completion.
 
-After exact `approved`/`A` authorization, the cockpit uses `agent-task finish`
+After exact `approved`/`Approved`/`A` authorization, the cockpit uses `agent-task finish`
 for finalization. Only a successful full `gfinish` return, verified squash evidence,
 and successful bound-plan completion qualify the corresponding worker for cleanup.
 The wrapper matches the launch ledger's explicit worktree and branch (and plan ID
@@ -552,7 +552,7 @@ substitute for explicit worker reports. Notifications contain worker ID, state, 
 at 1000 characters and repository, plus an instruction to review report/checks
 and Git evidence and give a concrete next action. They are model input; the
 persisted worker transcript is never read or injected. Notifications never
-approve merge, archive or cleanup; exact `approved`/`A` approval still applies.
+approve merge, archive or cleanup; exact `approved`/`Approved`/`A` approval still applies.
 
 Delivery uses the same pinned-conversation FIFO as selected requests. A busy
 conversation queues the notification behind existing entries, independent of
