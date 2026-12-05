@@ -68,5 +68,5 @@ Never use the following as a search root for grep, glob, list_files, find, rg, f
 - `~/Library` or any subdirectory of it (including `~/Library/CloudStorage` and `~/Library/CloudStorage/Box-Box`)
 - `/` or `/Users`
 
-Allowed roots include: the current workspace, `repo`, `~/worktrees`, `~/Dotfiles`, `~/.bob`, `/.local/share/agent-config`, `/tmp`, `~/Downloads`, and paths explictly provided by the usr.
-When asked to search broadly, always confirrm the specific directory before running a recursive scan.
+Allowed roots include: the current workspace, `repo`, `~/worktrees`, `~/Dotfiles`, `~/.bob`, `~/.local/share/agent-config`, `/tmp`, `~/Downloads`, and paths explicitly provided by the user.
+When asked to search broadly, always confirm the specific directory before running a recursive scan.
