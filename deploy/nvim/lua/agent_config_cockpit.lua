@@ -9,6 +9,7 @@ function M.attach(chat, workspace)
     return job(command, opts, callback)
   end
   chat.acp_connection = connection
+  connection._agent_config_workspace = workspace
   -- Upstream session/load silently falls back to session/new on failure.
   -- Override only this connection's establishment boundary to make resume strict
   -- and pin cwd even if the user switches editor windows during async startup.

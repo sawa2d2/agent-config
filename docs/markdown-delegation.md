@@ -119,6 +119,40 @@ cwd, and restores history using CodeCompanion's ACP renderer. No global plugin
 methods or personal settings are replaced. Version upgrades require rerunning
 the real-plugin test below.
 
+In the ACP chat buffer, normal-mode `<Space>ac` starts a new conversation with
+`session/new`, then clears local messages and context. It keeps the cockpit
+workspace even after `:lcd` changes, and bypasses automatic workspace resume.
+The old session remains available in the agent's history. The stock `gx` only
+clears local messages and does not reset the agent's conversation.
+
+`<Space>al` uses authentication advertised by the selected ACP agent:
+
+- Bob: `authenticate` with `methodId=sso`. Installed Bob Shell **2.1.0** syncs
+  stored credentials and starts browser SSO only when unauthenticated.
+- Codex: `authenticate` with `methodId=chat-gpt`. Installed codex-acp **2.8.0**
+  keeps a working ChatGPT login or opens browser login. API-key and device-code
+  login are not selected by this mapping.
+- Claude: installed claude-agent-acp **0.84.0** advertises terminal authentication
+  when the client declares support. Choose Claude Subscription or Anthropic
+  Console, then complete the advertised CLI flow in the new terminal split.
+  In an SSH/remote environment, the agent instead advertises its interactive
+  Claude CLI; run `/login` there. Close the terminal split to return to chat.
+  Claude's `authenticate` RPC does not implement these terminal methods, so the
+  mapping runs the adapter command with the advertised arguments instead.
+
+An already authenticated account is kept by Bob/Codex. Missing supported
+methods and authentication failures are reported without sending prompt text.
+Both mappings reject operations while ACP is busy or starting. General
+slash-command support is not added.
+
+Tests use installed CodeCompanion **19.27.0** with fake ACP agents and terminal
+commands, covering reset failure, new-session prompt routing, authentication
+success/failure/unavailable cases, and Claude selection cancellation and remote
+arguments. Bob's actual `initialize` response was also checked with an isolated
+HOME; Codex and Claude behavior was inspected in their installed source. Live
+authentication and user settings were not changed; browser login itself has not
+been exercised.
+
 After the relevant branches are merged, install from the persistent checkout:
 
 ```bash

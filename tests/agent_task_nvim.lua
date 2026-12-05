@@ -63,7 +63,7 @@ vim.api.nvim_set_current_win(plan_window)
 local expected = vim.env.AGENT_CONFIG_ACP_AGENT
 if expected == 'claude' then expected = 'claude_code' end
 assert(chat.adapter.name == expected, chat.adapter.name)
-if vim.env.ACP_SCENARIO and vim.env.ACP_SCENARIO:find('failure', 1, true) then
+if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failure' then
   wait_for(function()
     for _, message in ipairs(messages) do
       if message:find('no fallback', 1, true) then return true end
@@ -76,6 +76,81 @@ if vim.env.ACP_SCENARIO and vim.env.ACP_SCENARIO:find('failure', 1, true) then
   return
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
+local scenario = vim.env.ACP_SCENARIO
+if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 then
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  for _, key in ipairs({ '<Space>ac', '<Space>al' }) do
+    local mapping = vim.fn.maparg(key, 'n', false, true)
+    assert(mapping.buffer == 1 and type(mapping.callback) == 'function')
+  end
+  -- Both operations must refuse while a response is in flight.
+  chat.current_request = {}
+  keys('<Space>ac<Space>al')
+  assert(messages[#messages]:find('ACP is busy', 1, true))
+  chat.current_request = nil
+  if scenario:find('reset', 1, true) == 1 then
+    -- Control: the stock UI clear leaves the server-side conversation intact.
+    chat:clear()
+    assert(chat.acp_connection.session_id == 'previous')
+    local old = { role = 'user', content = 'Old conversation secret' }
+    chat:add_message(old)
+    chat:add_buf_message(old)
+    chat.context_items = { { id = 'old-context' } }
+    local old_messages = vim.deepcopy(chat.messages)
+    vim.cmd('lcd ' .. vim.fn.fnameescape(vim.env.TASK_REPO))
+    keys('<Space>ac')
+    wait_for(function() return not chat.current_request end)
+    if scenario == 'reset-failure' then
+      assert(chat.acp_connection.session_id == 'previous')
+      assert(vim.deep_equal(chat.messages, old_messages) and #chat.context_items == 1)
+      assert(messages[#messages]:find('clear failed', 1, true))
+    else
+      assert(chat.acp_connection.session_id == 'fresh', 'Reset must replace ACP session, bypassing latest-session resume')
+      assert(#chat.context_items == 0)
+      assert(not vim.inspect(chat.messages):find('Old conversation secret', 1, true))
+      assert(not table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find('Old conversation secret', 1, true))
+      local message = { role = 'user', content = 'Fresh conversation question' }
+      chat:add_message(message)
+      chat:add_buf_message(message)
+      chat:submit({ auto_submit = true })
+      wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
+      local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+      assert(logged:find('Fresh conversation question', 1, true))
+      assert(not logged:find('Old conversation secret', 1, true))
+    end
+  else
+    local old_messages = vim.deepcopy(chat.messages)
+    local selected = false
+    if chat.adapter.name == 'claude_code' then
+      vim.ui.select = function(items, opts, callback)
+        selected = true
+        assert(opts.format_item(items[2]) == 'Anthropic Console')
+        callback(scenario ~= 'login-cancel' and items[2] or nil)
+      end
+    end
+    keys('<Space>al')
+    wait_for(function() return not chat.current_request end)
+    assert(chat.acp_connection.session_id == 'previous' and vim.deep_equal(chat.messages, old_messages))
+    if scenario == 'login-cancel' then assert(selected, 'Claude must offer authentication choices') end
+    if scenario ~= 'login-cancel' then
+      local expected = scenario == 'login-unsupported' and 'does not advertise' or
+        scenario == 'login-failure' and 'login failed' or
+        chat.adapter.name == 'claude_code' and 'login terminal exited successfully' or 'authentication completed'
+      assert(messages[#messages]:find(expected, 1, true), vim.inspect(messages))
+    end
+    if chat.adapter.name == 'claude_code' and scenario ~= 'login-unsupported' and scenario ~= 'login-cancel' then
+      local terminal = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/terminal'), '\n'))
+      assert(terminal.cwd == vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE)
+      assert(vim.deep_equal(terminal.args, scenario == 'login-remote' and { '--cli' } or
+        { '--cli', 'auth', 'login', '--console' }), vim.inspect(terminal))
+    else
+      assert(vim.fn.filereadable(vim.env.TASK_BASE .. '/terminal') == 0)
+    end
+    assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Login must never send prompt text')
+  end
+  vim.cmd('qa!')
+  return
+end
 if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   vim.api.nvim_set_current_win(chat.ui.winnr)
   local message = { role = 'user', content = 'Cancel this fake response' }
