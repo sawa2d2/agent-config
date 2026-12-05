@@ -130,6 +130,10 @@ local function confirm_or_send(request, task, target, adapter, session, ticket)
       if ticket ~= submission then return end
       sending = false
       if not available(target, adapter, session) then return end
+      if result.completion then
+        local ok, err = pcall(require('agent_config_plan').mark, request, result.completion)
+        if not ok then notify(tostring(err)); return end
+      end
       require('codecompanion.interactions.chat').open({ ui = target.ui })
       vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
       -- Bypass buffer parsing so Markdown tokens and UTF-8 stay literal. The
@@ -194,6 +198,7 @@ function M.visual()
     lines = lines, start = { a[2] - 1, start_col }, ['end'] = { b[2] - 1, end_col },
     kind = mode == 'V' and 'line' or 'character',
     source = vim.api.nvim_buf_get_name(0),
+    server = vim.v.servername ~= '' and vim.v.servername or vim.fn.serverstart(),
   }
   if request.source == '' then request.source = '[unsaved buffer]' end
   -- Leave Visual mode without touching registers, marks used for extraction, or text.

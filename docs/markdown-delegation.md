@@ -60,6 +60,44 @@ trailing blank separators stay in the plan. `DONE_FILE` overrides the existing
 `~/e/done.md` default. This is an explicit CLI action; manually checking a box in
 Vim does not archive it automatically.
 
+Git selections within one top-level unchecked plan item carry an explicit plan
+task identity. On submission the editor appends `<!-- agent-task:ID -->` to that
+item, preserving its text and children. A previously clean plan buffer saves
+the marker; existing unsaved edits remain unsaved. Save those edits to retain
+the identity after editor exit. Arbitrary prose, multiple-item selections and directory work
+are not automatically associated with a task. The selected item's originating
+canonical plan path, `DONE_FILE` destination (or `~/e/done.md`), repository and
+editor address are retained under the existing XDG state directory. No whole
+plan snapshot is stored. IDs distinguish even identical task text.
+
+When delegation is authorized, the orchestrator includes `agent-task bind ID`
+in the worker instructions; the worker runs it in its assigned branch. This
+explicit association is stored in the repository's shared Git metadata and
+survives worktree deletion. Binding a different item to the same branch, or
+binding an item to a different repository/branch, fails instead of guessing.
+This does not grant merge permission.
+
+After the user says exactly `approved` or `A`, the finalizer uses
+`agent-task finish -y -m "branch summary"` in the existing finalization command,
+with its usual return to the primary worktree. This invokes external `gfinish`
+unchanged, including its approval-marker checks. Only success with the feature
+branch removed records a merge receipt and archives the associated item.
+Cancellation, failure, worker completion, checks, commits and pushes do not
+archive anything. Calling external `gfinish` directly does not run this wrapper;
+use the integrated finalization instructions for selected plan tasks.
+
+Completion uses the owning cockpit editor when it is open, including after
+reopening the cockpit. It preserves unrelated content and unsaved edits in both
+plan and done buffers. Previously clean buffers are saved; buffers with existing
+unsaved changes remain modified, with a notification to save them. When the
+editor is closed, completion uses the saved task marker. A missing or duplicated
+marker fails safely. If archival fails after a successful merge, the error prints
+`agent-task complete ID` for an archival-only retry; never merge again just to
+retry archival. The task ID in done prevents a repeated append, and conflicting
+content from a partial move is retained for explicit reconciliation. Existing
+branches without an association cannot be recovered from similar text or branch
+names; select and bind the intended item before finalizing.
+
 ## Optional target fields
 
 | Field | When omitted |
@@ -91,7 +129,8 @@ without fallback. IDs last only for that session's lifetime.
 - The actual unsaved buffer supplies both configuration and selected text.
   UTF-8 character selections honor inclusive/exclusive semantics; line selections
   join selected lines without adding a trailing newline. Block and virtual-column
-  selections are rejected. Registers, clipboard, notes and checkboxes stay intact.
+  selections are rejected. Registers, clipboard and checkbox state stay intact;
+  eligible Git tasks receive only their identity marker on submission.
 - A block belongs to its enclosing ATX heading. Nested unconfigured headings
   inherit the nearest configured ancestor. Siblings do not inherit each other's
   settings. A child block replaces the whole parent block; fields do not merge.
@@ -237,6 +276,7 @@ and the installed CodeCompanion with a fake ACP server (no paid agent calls):
 ```bash
 python3 tests/test_agent_task.py -q
 python3 tests/test_plan_cli.py -q
+python3 tests/test_plan_completion.py -q
 ```
 
 The real-plugin test defaults to `~/.local/share/agent-config/nix/codecompanion-nvim`

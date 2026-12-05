@@ -13,6 +13,11 @@ plan or start work on your own. Help clarify requirements, choose meaningful
 branch names, and delegate when the user requests it. Do not clear or end this
 conversation automatically. Each selection includes routing metadata computed
 by the editor bridge. Respect that target and its Git authorization. For Git
+selections carrying a plan task identity, include `agent-task bind ID` in the
+authorized worker prompt, to run from its assigned branch. After exact merge
+approval, finalize with `agent-task finish` and the usual gfinish arguments;
+this wraps gfinish without changing its approval checks. Never archive at
+worker completion, verification, commit or push. For Git
 work, use the repository root to create the worktree but start the worker at
 the corresponding relative subdirectory using --worktree-subdir. Never replace a subdirectory with
 the root. For directory work, use --cwd and do not create a branch/worktree or
@@ -56,13 +61,17 @@ def routing(path):
     return dict(mode="worktree", repo=str(root), subdir=relative)
 
 
-def send(task):
+def send(task, completion=None):
     # The editor owns the persistent ACP chat. This command only revalidates
     # routing and returns content; it never launches an agent or delivers input.
+    association = ("\nPlan task identity: " + completion['id'] +
+                   ". Include `agent-task bind " + completion['id'] +
+                   "` in the authorized worker prompt, to run in its assigned branch. "
+                   "Finalize after exact approved/A with `agent-task finish -y -m MESSAGE`.\n") if completion else ''
     return dict(content=(INTRO + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization")},
-                                    ensure_ascii=False) + "\n\nSelected text:\n" + task["prompt"]))
+                                    ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))
 
 
 def edit():
@@ -92,10 +101,11 @@ def edit():
             return existing_pane(running)
         owner.seek(0)
         owner.truncate()
+        server = str(state / (identity[:16] + ".sock"))
         json.dump(dict(pane=os.environ.get("TMUX_PANE"), tmux=os.environ.get("TMUX")), owner)
         owner.flush()
         # Keep the lock for the editor's lifetime; process exit releases it.
-        return open_editor(home, note)
+        return open_editor(home, note, server)
 
 
 def existing_pane(running):
@@ -121,13 +131,13 @@ def existing_pane(running):
     return 0
 
 
-def open_editor(home, note):
+def open_editor(home, note, server):
     cli = Path(__file__).resolve().parent.parent / "bin/agent-task"
     env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
                AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"))
     # Only this editor gets the development runtime and CLI.
     env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
-    return subprocess.call(["nvim", "--cmd",
+    return subprocess.call(["nvim", "--listen", server, "--cmd",
                             "lua vim.opt.runtimepath:prepend(vim.env.AGENT_CONFIG_DELEGATE_RUNTIME)",
                             "-c", "lua require('agent_config_delegate').open()", str(note)],
                            cwd=home, env=env)

@@ -7,6 +7,8 @@ import subprocess
 import sys
 from datetime import date
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from plan_completion import MARKER, subtree
 
 
 def read_text(path):
@@ -51,30 +53,21 @@ def complete_task(plan, done, text):
         raise ValueError("plan and done must be different files")
     lines = read_text(plan).splitlines(keepends=True)
     match = next(
-        (i for i, line in enumerate(lines) if line.rstrip("\r\n") == f"- [ ] {text}"),
+        (i for i, line in enumerate(lines) if MARKER.sub('', line.rstrip("\r\n")) == f"- [ ] {text}"),
         None,
     )
     if match is None:
         raise ValueError(f"task not found: {text}")
     # Indented continuation lines and child items belong to this task. Keep
     # blank separators only when followed by more of the same subtree.
-    end = match + 1
-    cursor = end
-    while cursor < len(lines):
-        line = lines[cursor]
-        if not line.strip():
-            cursor += 1
-            continue
-        if not line.startswith((' ', '\t')):
-            break
-        cursor += 1
-        end = cursor
+    end = subtree(lines, match)
+    task_text = lines[match].rstrip("\r\n")[6:]
     previous = read_text(done) if done.exists() else ""
     done.parent.mkdir(parents=True, exist_ok=True)
     with done.open("a", encoding="utf-8", newline="") as stream:
         if previous and not previous.endswith("\n"):
             stream.write("\n")
-        stream.write(f"- [x] {date.today().isoformat()}: {text}\n")
+        stream.write(f"- [x] {date.today().isoformat()}: {task_text}\n")
         stream.write("".join(lines[match + 1:end]))
         if end > match + 1 and not lines[end - 1].endswith("\n"):
             stream.write("\n")

@@ -76,6 +76,14 @@ class PlanCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.plan.read_text(), '# Plan\n\n## Next\n\n- [ ] new task\n## Later\n')
 
+    def test_done_matches_visible_text_and_preserves_selection_identity(self):
+        marker = ' <!-- agent-task:' + 'a' * 32 + ' -->'
+        self.plan.write_text('- [ ] selected' + marker + '\n- [ ] unrelated\n')
+        result = self.call('done', 'selected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plan.read_text(), '- [ ] unrelated\n')
+        self.assertIn('selected' + marker, self.done.read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

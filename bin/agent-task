@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_cockpit import directory, edit, routing, send, workspace
+import plan_completion
 
 
 class Invalid(ValueError):
@@ -26,11 +27,13 @@ def scopes(lines):
     nodes = [{"parent": None, "config": None}]
     stack = [(0, 0)]
     owners, config_lines = [], set()
+    fenced_lines = set()
     fence = None
     fields = None
     owner = None
     for index, line in enumerate(lines):
         if fence:
+            fenced_lines.add(index)
             closing = re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}\s*", line)
             if fields is not None:
                 config_lines.add(index)
@@ -55,6 +58,7 @@ def scopes(lines):
                 stack.append((level, len(nodes) - 1))
             opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
             if opening:
+                fenced_lines.add(index)
                 marker, info = opening.groups()
                 fence = (marker[0], len(marker))
                 if info.strip() == "agent-target":
@@ -70,7 +74,7 @@ def scopes(lines):
         while owner and nodes[owner]["config"] is None:
             owner = nodes[owner]["parent"]
         resolved.append(owner)
-    return nodes, resolved, config_lines
+    return nodes, resolved, config_lines, fenced_lines
 
 
 def git(path, *args):
@@ -97,7 +101,7 @@ def prepare(request):
             selected[-1] = selected[-1].encode()[:end[1]].decode()
     prompt = "\n".join(selected)
     require(prompt.strip(), "Empty selection")
-    nodes, owners, config_lines = scopes(lines)
+    nodes, owners, config_lines, fenced_lines = scopes(lines)
     touched = set(range(start[0], end[0] + 1))
     if kind == "character" and end[1] == 0 and end[0] > start[0]:
         touched.remove(end[0])
@@ -117,6 +121,7 @@ def prepare(request):
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
         require(not branch.startswith(("-", "@")) and branch != "HEAD" and git(path, "check-ref-format", "--branch", branch).returncode == 0, "Invalid branch name")
     return dict(prompt=prompt, path=str(path), branch=branch, session=session,
+                completion=plan_completion.selection(request, workspace(), fenced_lines),
                 **route, source=request.get("source", "[unsaved buffer]"),
                 start=start, end=end, kind=kind,
                 git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"
@@ -126,9 +131,17 @@ def prepare(request):
 def main():
     try:
         action = sys.argv[1] if len(sys.argv) >= 2 else ""
+        if action == "archive" and len(sys.argv) == 2:
+            data = json.load(sys.stdin)
+            plan, done = plan_completion.move(data["plan"], data["done"], data["id"])
+            print(json.dumps(dict(plan=plan, done=done), ensure_ascii=False))
+            return 0
+        if action in ("bind", "finish", "complete"):
+            return plan_completion.command(action, sys.argv[2:])
         if action == "edit" and len(sys.argv) == 2:
             return edit()
-        require(action in ("prepare", "send") and len(sys.argv) == 2, "Usage: agent-task edit | prepare|send < request.json")
+        require(action in ("prepare", "send") and len(sys.argv) == 2,
+                "Usage: agent-task edit | prepare|send < request.json | bind|complete ID | finish [gfinish arguments]")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
             print(json.dumps({"cancelled": True}))
@@ -138,7 +151,12 @@ def main():
             print(json.dumps(task, ensure_ascii=False))
             return 0
         require(task == data["reviewed"], "Reviewed task changed; prepare and review again")
-        result = send(task)
+        completion = None
+        if task["completion"] and task["mode"] == "worktree":
+            completion = plan_completion.register(task)
+        result = send(task, completion)
+        if completion:
+            result["completion"] = completion
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
