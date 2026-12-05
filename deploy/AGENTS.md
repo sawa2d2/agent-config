@@ -61,3 +61,12 @@ These govern all coding and maintenance work and override the process any skill,
 - Be direct and technically precise; avoid unnecessary explanation.
 - Explain consequential decisions and deviations from existing workflows.
 - Summarize changes, verification results, and remaining limitations.
+
+## File System Search Boundaries
+Never use the following as a search root for grep, glob, list_files, find, rg, fd, or any recursive directory scan:
+- `$HOME`/ `~` (the home directory itself)
+- `~/Library` or any subdirectory of it (including `~/Library/CloudStorage` and `~/Library/CloudStorage/Box-Box`)
+- `/` or `/Users`
+
+Allowed roots include: the current workspace, `repo`, `~/worktrees`, `~/Dotfiles`, `~/.bob`, `/.local/share/agent-config`, `/tmp`, `~/Downloads`, and paths explictly provided by the usr.
+When asked to search broadly, always confirrm the specific directory before running a recursive scan.
