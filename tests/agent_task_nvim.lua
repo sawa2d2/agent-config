@@ -57,7 +57,8 @@ for _, mode in ipairs({ 'n', 'i' }) do
   assert(mapping.buffer == 1 and type(mapping.callback) == 'function', 'Bind Ctrl+C only in ACP')
   assert(vim.fn.maparg('<C-s>', mode) ~= '', 'Keep Ctrl+S submission')
 end
-keys('<C-c>i<C-c><Esc>')
+keys('<C-c>i<C-c>')
+assert(vim.fn.mode() == 'n', 'Idle Ctrl+C must return to Normal mode')
 assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
 vim.api.nvim_set_current_win(plan_window)
 local expected = vim.env.AGENT_CONFIG_ACP_AGENT
@@ -151,19 +152,56 @@ if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 
   vim.cmd('qa!')
   return
 end
+if scenario == 'activity' or scenario == 'prompt-error' then
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  -- Put enough history above the request to reproduce submission from the top.
+  chat:add_buf_message({ role = 'llm', content = string.rep('history\n', 80) })
+  keys('gg')
+  local message = { role = 'user', content = 'Show activity and output' }
+  chat:add_message(message)
+  chat:add_buf_message(message)
+  chat:submit({ auto_submit = true })
+  assert(vim.wo[chat.ui.winnr].winbar == 'Thinking...')
+  assert(chat.ui:is_following(), 'Submission must show the bottom even for auto_submit')
+  if scenario == 'prompt-error' then
+    wait_for(function() return not chat.current_request end)
+    assert(vim.wo[chat.ui.winnr].winbar == '', 'Errors must clear activity')
+  else
+    local function contains(text)
+      return table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find(text, 1, true)
+    end
+    wait_for(function() return contains('output 79') end)
+    assert(vim.wo[chat.ui.winnr].winbar == 'Processing...', 'Streaming is still processing')
+    assert(chat.ui:is_following(), 'Follow incoming output from the bottom')
+    keys('gg')
+    vim.cmd('redraw')
+    assert(not chat.ui:is_following(), 'Control must start above the latest output')
+    vim.fn.writefile({}, vim.env.TASK_BASE .. '/continue-1')
+    wait_for(function() return contains('Second output') end)
+    assert(chat.ui:is_following(), 'Incoming output must return to latest even after scrolling up')
+    assert(vim.wo[chat.ui.winnr].winbar == 'Processing...')
+    vim.fn.writefile({}, vim.env.TASK_BASE .. '/continue-2')
+    wait_for(function() return contains('Third output') and not chat.current_request end)
+    assert(chat.ui:is_following() and vim.wo[chat.ui.winnr].winbar == '')
+  end
+  vim.cmd('qa!')
+  return
+end
 if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   vim.api.nvim_set_current_win(chat.ui.winnr)
   local message = { role = 'user', content = 'Cancel this fake response' }
   chat:add_message(message)
   chat:add_buf_message(message)
   chat:submit({ auto_submit = true })
+  assert(vim.wo[chat.ui.winnr].winbar == 'Thinking...', 'Submission must show activity immediately')
   wait_for(function() return chat.current_request and vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
-  keys(vim.env.ACP_SCENARIO == 'cancel-insert' and 'i<C-c><Esc>' or '<C-c>')
+  keys(vim.env.ACP_SCENARIO == 'cancel-insert' and 'i<C-c>' or '<C-c>')
   wait_for(function()
     return not chat.current_request and vim.fn.filereadable(vim.env.TASK_BASE .. '/cancelled') == 1
   end)
   assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
   assert(chat.acp_connection:is_connected() and chat.acp_connection.session_id == 'previous')
+  assert(vim.fn.mode() == 'n' and vim.wo[chat.ui.winnr].winbar == '')
   vim.cmd('qa!')
   return
 end
@@ -210,7 +248,7 @@ local original, original_lines = source()
 vim.api.nvim_win_set_cursor(0, { 6, 7 })
 keys('vllgD')
 prompt('日本語')
-keys('n')
+keys('no')
 assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0)
 assert(vim.deep_equal(vim.api.nvim_buf_get_lines(original, 0, -1, false), original_lines))
 assert(vim.fn.getreg('"') == 'register stays' and vim.fn.getreg('a') == 'named register stays')
@@ -228,7 +266,7 @@ vim.api.nvim_buf_set_lines(0, 5, 6, false, { 'é suffix' })
 vim.api.nvim_win_set_cursor(0, { 6, 0 })
 keys('vgD')
 prompt('é')
-keys('<CR>')
+keys('<C-c>')
 assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0)
 source()
 vim.api.nvim_win_set_cursor(0, { 6, 0 })
@@ -248,7 +286,7 @@ prompt('before 日本語 after\nsecond line')
 assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('Path: ' .. vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, 1, true))
 vim.cmd('lcd ' .. vim.fn.fnameescape(vim.env.TASK_ROOT))
 vim.api.nvim_buf_set_lines(original, 1, 3, false, { 'changed after review' })
-keys('y')
+keys('<CR>')
 wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
 wait_for(function() return not chat.current_request end)
 local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
@@ -264,7 +302,7 @@ vim.api.nvim_win_set_cursor(0, { 5, 0 })
 keys('VgD')
 prompt('before 日本語 after')
 assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('Session: $42', 1, true))
-keys('y')
+keys('yes')
 wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
 wait_for(function() return not chat.current_request end)
 logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
@@ -281,6 +319,27 @@ prompt('second line')
 assert(asked == 0)
 keys('n')
 assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0)
+-- Ctrl+C also invalidates a selection queued for CLI revalidation, before ACP
+-- has created a request handle. A late CLI result must not submit afterward.
+source()
+vim.api.nvim_win_set_cursor(0, { 6, 0 })
+keys('VgD')
+prompt('before 日本語 after')
+local system, pending = vim.system, nil
+vim.system = function(command, opts, callback)
+  assert(command[2] == 'send')
+  pending = callback
+  return {}
+end
+keys('y')
+assert(pending, 'Submission must reach revalidation')
+vim.api.nvim_set_current_win(chat.ui.winnr)
+keys('<C-c>')
+pending({ code = 0, stdout = vim.json.encode({ content = 'Cancelled queued selection' }), stderr = '' })
+vim.wait(50, function() return false end)
+vim.system = system
+assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Cancelled submission must never reach ACP')
+assert(not chat.current_request)
 -- A busy or changed ACP session must not receive a reviewed selection.
 source()
 vim.api.nvim_win_set_cursor(0, { 6, 0 })

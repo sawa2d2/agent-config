@@ -27,7 +27,7 @@ links = {
     '.claude/CLAUDE.md': 'deploy/AGENTS.md',
     '.codex/AGENTS.md': 'deploy/codex/AGENTS.md',
     **{f'.local/bin/{name}': f'bin/{name}' for name in (
-        'agent-task', 'agent-send', 'agent-delegate', 'bob-delegate', 'codex-delegate', 'codex-ralph', 'agent-backlog')},
+        'plan', 'agent-task', 'agent-send', 'agent-delegate', 'bob-delegate', 'codex-delegate', 'codex-ralph', 'agent-backlog')},
 }
 
 

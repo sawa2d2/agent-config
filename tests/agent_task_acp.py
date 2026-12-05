@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 
 assert os.getcwd() == os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE']
 
@@ -79,6 +80,19 @@ for line in sys.stdin:
         text = '\n'.join(part['text'] for part in params['prompt'])
         with open(os.environ['TASK_LOG'], 'w') as stream:
             json.dump(text, stream)
+        if scenario == 'prompt-error':
+            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='prompt failed'))), flush=True)
+            continue
+        if scenario == 'activity':
+            for index, text in enumerate(('\n'.join('output ' + str(i) for i in range(80)), '\nSecond output', '\nThird output')):
+                if index:
+                    deadline = time.monotonic() + 8
+                    while not os.path.exists(os.environ['TASK_BASE'] + '/continue-' + str(index)):
+                        if time.monotonic() > deadline:
+                            raise AssertionError('UI did not request next output')
+                        time.sleep(0.01)
+                print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                    sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))))), flush=True)
         if os.environ.get('ACP_SCENARIO', '').startswith('cancel-'):
             pending_prompt = request['id']
             continue

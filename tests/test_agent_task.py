@@ -176,7 +176,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         cases = [('bob', scenario) for scenario in (
             'resume', 'new', 'load-failure', 'list-failure', 'close-plan', 'close-plan-window',
             'close-acp', 'close-acp-window', 'close-acp-chat', 'cancel-normal', 'cancel-insert',
-            'reset', 'reset-failure', 'login', 'login-failure', 'login-unsupported')]
+            'reset', 'reset-failure', 'login', 'login-failure', 'login-unsupported', 'activity', 'prompt-error')]
         cases += [(choice, 'new') for choice in ('codex', 'claude', 'claude_code')]
         cases += [(choice, scenario) for choice in ('codex', 'claude') for scenario in ('reset', 'login', 'login-failure', 'login-unsupported')]
         cases += [('claude', scenario) for scenario in ('login-remote', 'login-cancel')]
@@ -187,7 +187,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 log.unlink(missing_ok=True)
                 started = self.base/'started'
                 started.unlink(missing_ok=True)
-                for marker in ('closed', 'sent', 'cancelled', 'terminal'):
+                for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
                 selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
@@ -214,7 +214,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), int(scenario in ('new', 'reset', 'reset-failure')))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith('cancel-') or scenario == 'reset')
+                expected_prompts = 2 if scenario == 'resume' else int(scenario.startswith('cancel-') or scenario in ('reset', 'activity', 'prompt-error'))
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

@@ -1,7 +1,69 @@
 -- CodeCompanion 19.27.0 ACP lifecycle integration, scoped to this chat only.
 local M = {}
 
+-- Keep presentation state out of chat messages and ACP history.
+local function presentation(chat)
+  local ui, activity = chat.ui, ''
+  local group = vim.api.nvim_create_augroup('AgentCockpit' .. chat.bufnr, { clear = true })
+  local function visible()
+    return ui.winnr and vim.api.nvim_win_is_valid(ui.winnr)
+      and vim.api.nvim_win_get_buf(ui.winnr) == chat.bufnr
+  end
+  local function status()
+    if visible() then
+      vim.wo[ui.winnr].winbar = activity
+    end
+  end
+  function ui:is_following()
+    return visible() and vim.api.nvim_win_call(self.winnr, function()
+      return vim.fn.line('w$') == vim.api.nvim_buf_line_count(chat.bufnr)
+    end)
+  end
+  function ui:resume_following()
+    if not visible() then return end
+    vim.api.nvim_win_call(self.winnr, function()
+      local last = vim.api.nvim_buf_line_count(chat.bufnr)
+      local line = vim.api.nvim_buf_get_lines(chat.bufnr, last - 1, last, false)[1]
+      vim.api.nvim_win_set_cursor(self.winnr, { last, #line })
+      vim.cmd('normal! zb')
+    end)
+  end
+  function ui:move_cursor()
+    self:resume_following()
+  end
+  -- Always show latest output, including same-line chunks and tool updates,
+  -- even if the user moved away from the bottom since the previous update.
+  for _, name in ipairs({ 'add_buf_message', 'update_buf_line' }) do
+    local original = chat[name]
+    chat[name] = function(self, ...)
+      local result = { original(self, ...) }
+      ui:resume_following()
+      return unpack(result)
+    end
+  end
+  chat:add_callback('on_submitted', function()
+    activity = 'Thinking...'
+    ui:resume_following()
+    status()
+  end)
+  vim.api.nvim_create_autocmd('User', {
+    group = group,
+    pattern = { 'CodeCompanionRequestStreaming', 'CodeCompanionRequestFinished',
+      'CodeCompanionChatDone', 'CodeCompanionChatStopped' },
+    callback = function(event)
+      if not event.data or event.data.bufnr ~= chat.bufnr then return end
+      activity = event.match == 'CodeCompanionRequestStreaming' and 'Processing...' or ''
+      status()
+    end,
+  })
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    group = group, buffer = chat.bufnr, once = true,
+    callback = function() vim.api.nvim_del_augroup_by_id(group) end,
+  })
+end
+
 function M.attach(chat, workspace)
+  presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
   local job = connection.methods.job
   connection.methods.job = function(command, opts, callback)

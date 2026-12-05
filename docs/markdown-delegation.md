@@ -1,10 +1,14 @@
 # Plan cockpit
 
-`plan edit` opens the existing CodeCompanion.nvim ACP client on the left
+`plan` (or `plan edit`) opens the existing CodeCompanion.nvim ACP client on the left
 and `~/cockpit-workspace/plan.md` on the right. The ACP chat hides line numbers
-and uses Ctrl+C in Normal and Insert mode to cancel the current response without
-closing the chat or session. Ctrl+C does nothing while idle; Ctrl+S submits a
-message.
+and uses Ctrl+C in Normal, Insert and Visual mode to cancel a queued submission
+or current response and return to Normal mode without closing the chat or
+session. While idle it only returns to Normal mode; typed text is kept.
+Ctrl+S submits a message. Submission immediately shows `Thinking...`, the first
+ACP update changes this to `Processing...`, and completion, error or cancellation
+clears activity. Submission and every incoming output update show the latest
+output at the bottom, even after scrolling up to inspect earlier messages.
 Closing either the plan window or the ACP chat also closes its companion and
 exits Neovim when no other windows remain. It connects and automatically resumes
 the most recently updated ACP session for that exact canonical workspace and configured adapter. It sends **no prompt on opening**.
@@ -14,7 +18,8 @@ The adapter must support ACP `session/list` and `session/load`. Equal update
 timestamps are resolved by session ID. Other workspaces are excluded.
 
 Select a sentence with `V` (or characters with `v`), press `<Space>ad`, review,
-then press `y` to submit once to that chat. `n`, Escape, Enter, and `q` cancel.
+then press Enter, `y` or `yes` at `[Y/n]` to submit once to that chat.
+`n`, `no`, Escape, Ctrl+C and `q` cancel.
 The chat remains available for follow-up conversation; repeated selections use
 the same ACP session. Sending an idea is not blanket implementation permission.
 The orchestration/delegation instructions accompany a confirmed selection only.
@@ -39,8 +44,18 @@ plan edit
 
 Run the symlink command only when `plan.md` does not already exist. Existing
 notes are preserved; a broken symlink fails explicitly. Without a note,
-`agent-task edit` creates a minimal `plan.md`. The private.d `plan` command is
-only the entry point; editor/chat startup and selection delivery belong to agent-config.
+`agent-task edit` creates a minimal `plan.md`. The `plan` CLI now belongs to
+agent-config, alongside editor/chat startup and selection delivery. `plan show`, `plan path` and `plan add TEXT` keep their
+existing behavior. `PLAN_FILE` overrides those operations and `plan done TEXT`;
+editing rejects an override pointing at a different note.
+
+`plan done "exact task text"` checks and moves the first matching top-level
+`- [ ]` task and all its indented continuation/child lines to `done.md`. Child
+checkboxes and content are kept as written; the root uses the existing
+`- [x] YYYY-MM-DD: text` convention. Blank lines inside the subtree move with it;
+trailing blank separators stay in the plan. `DONE_FILE` overrides the existing
+`~/e/done.md` default. This is an explicit CLI action; manually checking a box in
+Vim does not archive it automatically.
 
 ## Optional target fields
 
@@ -160,7 +175,7 @@ cd /path/to/persistent/agent-config && ./install
 ```
 
 Never install a development worktree into real HOME. The installer manages
-`~/.local/bin/agent-task` and `~/.local/share/agent-config/nvim` → `deploy/nvim`.
+`~/.local/bin/plan`, `~/.local/bin/agent-task` and `~/.local/share/agent-config/nvim` → `deploy/nvim`.
 The dotfiles Visual callback loads that runtime only on invocation and calls
 `require('agent_config_delegate').visual()` while Visual mode is active.
 A missing module, CodeCompanion, or ACP adapter is reported; there is no terminal-agent fallback.
@@ -173,14 +188,20 @@ process. The corresponding dotfiles runtime-override change is required for
 :lua vim.keymap.set('x', '<Space>ad', require('agent_config_delegate').visual)
 ```
 
-No installation or merge is required for this direct development test. `plan
-edit` additionally requires the private.d entry-point change.
+No installation or merge is required for this direct development test.
+The managed `plan` is installed from the persistent agent-config checkout.
+An existing external `~/bin/plan` (from private.d/dotfiles) can precede
+`~/.local/bin/plan` on PATH: replace that external launcher with a thin forwarder
+to the managed command, or adjust its ownership/PATH separately. This branch
+does not edit external repositories or settings. The installer refuses to
+replace an existing unmanaged `~/.local/bin/plan`; resolve that conflict explicitly.
+Use `command -v plan` to check the active entry point.
 
 ## Delivery and verification limits
 
 The preview shows the entire selected text, adapter, CodeCompanion buffer,
 canonical path, Git routing/authorization, branch, downstream tmux session and
-source lines. `y` revalidates routing and submits routing metadata plus exactly
+source lines. Enter/`y`/`yes` revalidates routing and submits routing metadata plus exactly
 the selected text, never surrounding prose. JSON is passed to the CLI on stdin;
 Neovim adds the resulting content directly to chat history and submits it without
 reparsing Markdown as CodeCompanion context tokens. A busy, closed, changed
@@ -210,6 +231,7 @@ and the installed CodeCompanion with a fake ACP server (no paid agent calls):
 
 ```bash
 python3 tests/test_agent_task.py -q
+python3 tests/test_plan_cli.py -q
 ```
 
 The real-plugin test defaults to `~/.local/share/agent-config/nix/codecompanion-nvim`
@@ -225,7 +247,7 @@ For an authorized live manual check, open the sample, confirm no startup prompt
 and the previous workspace history, cancel a selection, then submit a read-only
 question with `y`. Close and reopen to verify the same workspace conversation.
 
-Dotfiles owns only the `plan edit` entry point and Visual callback. Its optional
+Dotfiles only needs a thin `plan` forwarder and the Visual callback. Its optional
 runtime fallback should continue to honor `AGENT_CONFIG_DELEGATE_RUNTIME`, load
 `agent_config_delegate` on demand, and call `visual()` with Visual mode active.
 Dotfiles documentation/tests should describe the CodeCompanion side chat and

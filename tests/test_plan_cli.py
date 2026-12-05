@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Plan entry point and subtree completion, using only temporary notes."""
+from datetime import date
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PlanCLI(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.workspace = self.base / 'workspace'
+        self.workspace.mkdir()
+        self.plan = self.workspace / 'plan.md'
+        self.done = self.base / 'done.md'
+        self.env = dict(os.environ, HOME=str(self.base), PLAN_FILE=str(self.plan),
+                        DONE_FILE=str(self.done), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace),
+                        PATH=str(self.base) + os.pathsep + os.environ['PATH'])
+        command = self.base / 'agent-task'
+        command.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/invoked"\n')
+        command.chmod(0o755)
+
+    def call(self, *args):
+        return subprocess.run([str(ROOT / 'bin/plan'), *args], env=self.env,
+                              capture_output=True, text=True)
+
+    def test_bare_and_edit_open_editor_without_reading_or_changing_plan(self):
+        self.plan.write_text('# Plan\n')
+        for args in ((), ('edit',)):
+            result = self.call(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.base / 'invoked').read_text(), 'edit\n')
+            self.assertEqual(self.plan.read_text(), '# Plan\n')
+        self.assertEqual(self.call('show').stdout, '# Plan\n')
+        self.assertEqual(self.call('path').stdout, str(self.plan) + '\n')
+        self.env['PLAN_FILE'] = str(self.base / 'different.md')
+        self.assertNotEqual(self.call().returncode, 0)
+
+    def test_done_preserves_subtree_and_moves_only_first_exact_match(self):
+        before = '# Plan\n\n## Next\n'
+        subtree = '  details 日本語\n\n  - [ ] child\n    - [x] grandchild\n'
+        after = '\n- [ ] same task\n- [ ] unrelated\n'
+        self.plan.write_text(before + '- [ ] same task\n' + subtree + after)
+        self.done.write_text('# Done')
+        result = self.call('done', 'same task')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plan.read_text(), before + after)
+        self.assertEqual(self.done.read_text(), '# Done\n- [x] ' + date.today().isoformat() + ': same task\n' + subtree)
+        original = self.plan.read_bytes(), self.done.read_bytes()
+        self.assertNotEqual(self.call('done', 'missing').returncode, 0)
+        self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), original)
+
+    def test_completion_preserves_symlink_targets_and_child_line_endings(self):
+        cloud = self.base / 'cloud.md'
+        cloud.write_bytes(b'- [ ] task\r\n  - [ ] child\r\n\r\n# Keep\r\n')
+        self.plan.symlink_to(cloud)
+        result = self.call('done', 'task')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.plan.is_symlink())
+        self.assertEqual(cloud.read_bytes(), b'\r\n# Keep\r\n')
+        self.assertTrue(self.done.read_bytes().endswith(b'  - [ ] child\r\n'))
+        self.env['DONE_FILE'] = str(cloud)
+        original = cloud.read_bytes()
+        self.assertNotEqual(self.call('done', 'missing').returncode, 0)
+        self.assertEqual(cloud.read_bytes(), original)
+
+    def test_add_keeps_next_section_convention(self):
+        self.plan.write_text('# Plan\n\n## Next\n\n## Later\n')
+        result = self.call('add', 'new task')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plan.read_text(), '# Plan\n\n## Next\n\n- [ ] new task\n## Later\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

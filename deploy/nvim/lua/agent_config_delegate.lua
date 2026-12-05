@@ -2,6 +2,7 @@
 local M = {}
 local chat, workspace
 local sending = false
+local submission = 0
 
 local function notify(message)
   vim.notify('agent-task: ' .. message, vim.log.levels.INFO)
@@ -70,9 +71,13 @@ function M.open()
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
   local target = chat
-  vim.keymap.set({ 'n', 'i' }, '<C-c>', function()
+  vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
+    submission = submission + 1
+    sending = false
     if target.current_request or target.tool_orchestrator then target:stop() end
-  end, { buffer = target.bufnr, desc = 'Stop ACP response' })
+    vim.cmd('stopinsert')
+    vim.cmd('normal! ' .. string.char(27))
+  end, { buffer = target.bufnr, desc = 'Cancel ACP and return to Normal mode' })
   vim.api.nvim_create_autocmd('WinClosed', {
     pattern = { tostring(editor), tostring(target.ui.winnr) }, once = true,
     callback = function()
@@ -110,9 +115,9 @@ local function available(target, adapter, session)
   return true
 end
 
-local function preview(request, task, target, adapter, session)
+local function preview(request, task, target, adapter, session, ticket)
   local lines = {
-    'Send to cockpit — y sends; n / Esc / Enter cancels (default: no)',
+    'Send to cockpit? [Y/n] — Enter / y / yes sends; n / no / Esc / Ctrl+C cancels',
     'Agent: ' .. adapter.name .. '  CodeCompanion buffer: ' .. target.bufnr,
     'Path: ' .. task.path .. '  Routing: ' .. task.mode,
     'Session: ' .. (task.session ~= vim.NIL and task.session or '(current session)') .. '  Branch: ' .. (task.branch ~= vim.NIL and task.branch or '(agent chooses if delegating)'),
@@ -128,9 +133,11 @@ local function preview(request, task, target, adapter, session)
     consumed = true
     if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
     if not yes then notify('Cancelled'); return end
+    if ticket ~= submission then notify('Cancelled'); return end
     if not available(target, adapter, session) then return end
     sending = true
     run('send', { request = request, reviewed = task, confirmed = true }, function(result)
+      if ticket ~= submission then return end
       sending = false
       if not available(target, adapter, session) then return end
       require('codecompanion.interactions.chat').open({ ui = target.ui })
@@ -144,8 +151,10 @@ local function preview(request, task, target, adapter, session)
       if not ok then notify('Submission failed; inspect chat before retrying: ' .. tostring(err)) end
     end)
   end
-  vim.keymap.set('n', 'y', function() answer(true) end, { buffer = buffer })
-  for _, key in ipairs({ 'n', '<Esc>', '<CR>', 'q' }) do
+  for _, key in ipairs({ 'y', 'yes', '<CR>' }) do
+    vim.keymap.set('n', key, function() answer(true) end, { buffer = buffer })
+  end
+  for _, key in ipairs({ 'n', 'no', '<Esc>', '<C-c>', 'q' }) do
     vim.keymap.set('n', key, function() answer(false) end, { buffer = buffer })
   end
 end
@@ -184,12 +193,15 @@ function M.visual()
   if request.source == '' then request.source = '[unsaved buffer]' end
   -- Leave Visual mode without touching registers, marks used for extraction, or text.
   vim.cmd('normal! ' .. string.char(27))
+  submission = submission + 1
+  local ticket = submission
   local function resolve()
     run('prepare', { request = request }, function(task)
+      if ticket ~= submission then return end
       if task.prompt ~= table.concat(selected, '\n') then
         notify('Selection could not be represented exactly; nothing was sent'); return
       end
-      preview(request, task, target, adapter, session)
+      preview(request, task, target, adapter, session, ticket)
     end)
   end
   resolve()

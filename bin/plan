@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+
+def read_text(path):
+    with path.open(encoding="utf-8", newline="") as stream:
+        return stream.read()
+
+
+def write_text(path, text):
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        stream.write(text)
+
+
+def add_task(path, text):
+    content = read_text(path) if path.exists() else ""
+    lines = content.splitlines(keepends=True)
+    start = next(
+        (i for i, line in enumerate(lines) if line.rstrip() == "## Next"), None
+    )
+    if start is None:
+        content += "\n" if content and not content.endswith("\n") else ""
+        content += "## Next\n"
+        lines = [content]
+        end = len(lines)
+    else:
+        end = next(
+            (
+                i
+                for i in range(start + 1, len(lines))
+                if re.match(r"^##(?:\s|$)", lines[i])
+            ),
+            len(lines),
+        )
+    before = "".join(lines[:end])
+    if before and not before.endswith("\n"):
+        before += "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text(path, before + f"- [ ] {text}\n" + "".join(lines[end:]))
+
+
+def complete_task(plan, done, text):
+    if plan.resolve() == done.resolve():
+        raise ValueError("plan and done must be different files")
+    lines = read_text(plan).splitlines(keepends=True)
+    match = next(
+        (i for i, line in enumerate(lines) if line.rstrip("\r\n") == f"- [ ] {text}"),
+        None,
+    )
+    if match is None:
+        raise ValueError(f"task not found: {text}")
+    # Indented continuation lines and child items belong to this task. Keep
+    # blank separators only when followed by more of the same subtree.
+    end = match + 1
+    cursor = end
+    while cursor < len(lines):
+        line = lines[cursor]
+        if not line.strip():
+            cursor += 1
+            continue
+        if not line.startswith((' ', '\t')):
+            break
+        cursor += 1
+        end = cursor
+    previous = read_text(done) if done.exists() else ""
+    done.parent.mkdir(parents=True, exist_ok=True)
+    with done.open("a", encoding="utf-8", newline="") as stream:
+        if previous and not previous.endswith("\n"):
+            stream.write("\n")
+        stream.write(f"- [x] {date.today().isoformat()}: {text}\n")
+        stream.write("".join(lines[match + 1:end]))
+        if end > match + 1 and not lines[end - 1].endswith("\n"):
+            stream.write("\n")
+    del lines[match:end]
+    write_text(plan, "".join(lines))
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="plan",
+        usage="%(prog)s [COMMAND]",
+        description="Manage a Markdown plan.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Paths:
+  The cockpit plan is $AGENT_CONFIG_DELEGATE_WORKSPACE/plan.md;
+  the workspace defaults to $HOME/cockpit-workspace.
+  PLAN_FILE overrides the plan for show, path, add, and done.
+  edit always uses the cockpit plan: a different PLAN_FILE is rejected,
+  unless both paths resolve to the same symlink target. Unset PLAN_FILE
+  or point it at the cockpit plan before editing.
+  DONE_FILE defaults to $HOME/e/done.md and can be overridden independently.
+  done matches full top-level task text and moves the first matching subtree.
+
+Cockpit setup (run these yourself; plan edit does not perform setup):
+  Put agent-config's plan and agent-task on PATH and have Neovim with CodeCompanion.nvim
+  available. tmux is not required just to edit the plan.
+  Optionally export AGENT_CONFIG_DELEGATE_WORKSPACE=/path/to/workspace.
+  To use an existing cloud note, create a symlink in your chosen workspace:
+    workspace="${AGENT_CONFIG_DELEGATE_WORKSPACE:-$HOME/cockpit-workspace}"
+    mkdir -p "$workspace"
+    ln -s /path/to/existing/cloud/plan.md "$workspace/plan.md"
+  Use an unused destination for ln -s; keep the existing note in place.
+  plan edit invokes agent-task edit, which opens Neovim with an internal
+  CodeCompanion.nvim side chat. agent-config owns chat setup and selection
+  delivery; EDITOR is not used.
+""",
+    )
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("show", help="Print PLAN_FILE.")
+    commands.add_parser("path", help="Print the PLAN_FILE path.")
+    for name, help_text in (
+        ("add", "Append a task under ## Next."),
+        ("done", "Move a task to DONE_FILE."),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("text", metavar="TEXT")
+    commands.add_parser("edit", help="Open the cockpit plan (default).")
+    args = parser.parse_args()
+    workspace = Path(
+        os.environ.get(
+            "AGENT_CONFIG_DELEGATE_WORKSPACE", Path.home() / "cockpit-workspace"
+        )
+    )
+    cockpit_plan = workspace / "plan.md"
+    plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
+    done = Path(os.environ.get("DONE_FILE", Path.home() / "e/done.md"))
+    try:
+        if args.command == "show":
+            sys.stdout.write(read_text(plan))
+        elif args.command == "path":
+            print(plan)
+        elif args.command == "add":
+            add_task(plan, args.text)
+        elif args.command == "done":
+            complete_task(plan, done, args.text)
+        else:
+            if plan.resolve() != cockpit_plan.resolve():
+                raise ValueError(
+                    f"PLAN_FILE {plan} differs from cockpit plan {cockpit_plan}; "
+                    "unset PLAN_FILE or point it at the cockpit plan"
+                )
+            try:
+                return subprocess.run(["agent-task", "edit"]).returncode
+            except FileNotFoundError:
+                raise ValueError(
+                    "agent-task command not found; put agent-config's agent-task on PATH"
+                ) from None
+    except (OSError, ValueError) as exc:
+        print(f"plan: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
