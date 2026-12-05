@@ -50,6 +50,12 @@ local plan_ctrl_c = vim.fn.maparg('<C-c>', 'n')
 vim.wo.number, vim.wo.relativenumber = true, true
 vim.o.statusline = '%f %m%r %= %l:%c'
 if vim.env.ACP_SCENARIO == 'restart-resume' then vim.cmd('edit! ' .. vim.fn.fnameescape(vim.api.nvim_buf_get_name(0))) end
+local tab_checks
+if vim.env.ACP_SCENARIO:find('tab-', 1, true) == 1 then
+  tab_checks = dofile(vim.env.TASK_ROOT .. '/tests/ocp_tabs.lua')
+  tab_checks.setup()
+  plan_window = vim.api.nvim_get_current_win()
+end
 local chat = assert(vim.env.ACP_SCENARIO == 'restart-resume' and module.start() or module.open())
 if vim.env.ACP_SCENARIO == 'restart-resume' then
   assert(#vim.api.nvim_list_tabpages() == 3, 'Normal startup must restore section tabs without selecting or resending')
@@ -89,6 +95,11 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if tab_checks then
+  tab_checks.check(module, chat, keys, wait_for)
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'live-input' then
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_live_input.lua')
   vim.cmd('qa!')

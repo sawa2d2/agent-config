@@ -243,6 +243,16 @@ function M.open(fresh, section_key)
   default_chat = default_chat or chat
   chat._cockpit.tab = tab
   chat._cockpit.editor = editor
+  -- Session layouts can leave another native tab showing only this plan.
+  -- Close the redundant view, keeping its buffer in the cockpit editor.
+  for _, other in ipairs(vim.api.nvim_list_tabpages()) do
+    if other ~= tab and not conversations[other] then
+      local windows = vim.api.nvim_tabpage_list_wins(other)
+      if #windows == 1 and vim.api.nvim_win_get_buf(windows[1]) == plan_buffer then
+        vim.api.nvim_win_close(windows[1], false)
+      end
+    end
+  end
   vim.o.showtabline = 2
   require('agent_config_progress').watch(chat)
   _G.AgentCockpitNew = M.new
@@ -253,6 +263,9 @@ function M.open(fresh, section_key)
     vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
   end
   local target = chat
+  -- Avoid remapping gt into CodeCompanion's gtx/gty buffer-local mappings.
+  vim.keymap.set('n', 'H', 'gT', { buffer = target.bufnr, desc = 'Previous tab' })
+  vim.keymap.set('n', 'L', 'gt', { buffer = target.bufnr, desc = 'Next tab' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
     target._cockpit.sending = false
