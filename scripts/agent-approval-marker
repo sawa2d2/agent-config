@@ -1,35 +1,111 @@
 #!/usr/bin/env python3
-"""Claude Code, Bob Shell and Codex UserPromptSubmit hook: record that the user
-approved finalizing the current repository.
+"""Record a leading standalone /a or $a merge approval command.
 
-When the whole prompt, trimmed, is exactly "approved", "Approved" or "A", touch
-$AGENT_APPROVAL_DIR/<sha256 of the real path of the session's git top level>.
-gfinish (in the dotfiles) refuses to merge from an agent process tree without
-a fresh marker, so a question such as "approve 可能？" cannot count as
-approval. Each worktree has its own key, so approval only covers gfinish run
-in the worktree the session works in. The agent wrappers bin/claude, bin/bob and bin/codex set AGENT_APPROVAL_DIR.
-Outside a git repository, or without AGENT_APPROVAL_DIR, the hook does
-nothing; it never prints or blocks the prompt.
+An optional first argument selects an exact branch in this repository or a
+worktree path (quote spaces); the remaining text is instructions. Bare commands
+select only the current development worktree. Unresolved targets fail closed.
+Keep gfinish's real-worktree SHA256 key and mtime expiry/consumption protocol.
+The hook never blocks the prompt; diagnostics ask the agent to clarify targets.
 """
 
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 
 
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
+                          text=True, check=True).stdout.rstrip("\n")
+
+
+def worktrees(cwd):
+    records = git(cwd, "worktree", "list", "--porcelain", "-z").split("\0\0")
+    return [dict(field.split(" ", 1) for field in record.split("\0") if " " in field)
+            for record in records if record]
+
+
+def development_tree(top):
+    branch = git(top, "symbolic-ref", "--quiet", "--short", "HEAD")
+    try:
+        default = git(top, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        default = default[len("origin/"):]
+    except subprocess.CalledProcessError:
+        # Without a cached remote HEAD, the primary checkout is conservative
+        # evidence of the default branch; never authorize a cockpit by default.
+        default = worktrees(top)[0].get("branch", "")[len("refs/heads/"):]
+    return branch not in (default, "main", "master")
+
+
+def resolve_target(cwd, arguments):
+    current = os.path.realpath(git(cwd, "rev-parse", "--show-toplevel"))
+    if not arguments:
+        return current if development_tree(current) else None
+    lexer = shlex.shlex(arguments, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    selector = lexer.get_token()
+    # Instructions are prose, not shell syntax (e.g. "don't skip checks").
+    tokens = [token.strip("\"'") for token in
+              re.findall(r'''"[^"]*"|'[^']*'|\S+''', lexer.instream.read())]
+    trees = worktrees(current)
+    candidates = {os.path.realpath(tree["worktree"]) for tree in trees
+                  if tree.get("branch") == "refs/heads/" + selector}
+    path = Path(selector).expanduser()
+    if not path.is_absolute():
+        path = Path(cwd) / path
+    if path.is_dir():
+        top = os.path.realpath(git(path, "rev-parse", "--show-toplevel"))
+        if top == os.path.realpath(path):
+            candidates.add(top)
+    if len(candidates) != 1:
+        return None
+    target = candidates.pop()
+    # Multiple explicit worktree/branch selectors are not one approval.
+    for tree in worktrees(target) + trees:
+        if os.path.realpath(tree["worktree"]) == target:
+            continue
+        aliases = (tree["worktree"], tree.get("branch", "")[len("refs/heads/"):])
+        if any(token in aliases for token in tokens):
+            return None
+    for token in tokens:
+        path = Path(token).expanduser()
+        if not path.is_absolute():
+            path = Path(cwd) / path
+        if path.is_dir() and os.path.realpath(path) != target:
+            try:
+                if os.path.realpath(git(path, "rev-parse", "--show-toplevel")) == os.path.realpath(path):
+                    return None
+            except subprocess.CalledProcessError:
+                pass  # An instruction may name a directory outside Git.
+    return target if development_tree(target) else None
+
+
 def main():
     approval_dir = os.environ.get("AGENT_APPROVAL_DIR")
+    command = None
     try:
         event = json.load(sys.stdin)
         prompt, cwd = event["prompt"], event["cwd"]
-        if not approval_dir or not isinstance(prompt, str) or prompt.strip() not in ("approved", "Approved", "A"):
+        if not approval_dir or not isinstance(prompt, str):
             return
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True,
-                             text=True, check=True).stdout.rstrip("\n")
+        # Only up to three spaces are allowed: indented Markdown code and
+        # quoted/fenced mentions must never become commands after stripping.
+        command = re.fullmatch(r" {0,3}(?:/a|\$a)(?:[ \t\r\n]+(.*))?", prompt, re.DOTALL)
+        if not command:
+            return
+        top = resolve_target(cwd, (command.group(1) or "").strip())
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        if command is None:
+            return
+        top = None
+    if top is None:
+        print("agent-approval-marker: clarify one development branch or quoted worktree path; no approval recorded",
+              file=sys.stderr)
         return
     name = hashlib.sha256(os.path.realpath(top).encode()).hexdigest()
     try:

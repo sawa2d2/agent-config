@@ -6,69 +6,88 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export AGENT_APPROVAL_DIR="$tmp/approval"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-# A repository reached through a symlink: the marker names its real top level.
 mkdir -p "$tmp/real repo/sub" "$tmp/plain"
-git -C "$tmp/real repo" init -q
-ln -s "$tmp/real repo" "$tmp/link"
-marker="$AGENT_APPROVAL_DIR/$(printf %s "$(git -C "$tmp/link/sub" rev-parse --show-toplevel | xargs -d '\n' realpath)" | sha256sum | cut -c1-64)"
+git -C "$tmp/real repo" init -q -b main
+git -C "$tmp/real repo" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m base
+git -C "$tmp/real repo" worktree add -q -b feat "$tmp/linked wt"
+git -C "$tmp/real repo" worktree add -q -b unrelated "$tmp/unrelated"
+mkdir "$tmp/linked wt/sub"
+ln -s "$tmp/linked wt" "$tmp/link"
+marker_for() { printf '%s/%s' "$AGENT_APPROVAL_DIR" "$(printf %s "$1" | sha256sum | cut -c1-64)"; }
+marker=$(marker_for "$tmp/linked wt")
+main_marker=$(marker_for "$tmp/real repo")
+unrelated_marker=$(marker_for "$tmp/unrelated")
 hook() {
   PROMPT=$1 CWD=$2 python3 -c 'import json, os; print(json.dumps({"session_id": "s", "hook_event_name": "UserPromptSubmit", "cwd": os.environ["CWD"], "prompt": os.environ["PROMPT"]}))' \
-    | "$root/scripts/agent-approval-marker"
+    | "${APPROVAL_HOOK:-$root/scripts/agent-approval-marker}"
 }
 
-# Anything but exactly "approved", "Approved" or "A", trimmed, leaves no marker and prints nothing.
-for prompt in 'approve 可能？' 'APPROVED' 'Approved?' 'Approved, merge it' 'approved?' 'approved, merge it' 'not approved' 'a' 'A?' 'A ok' ''; do
+# Only a leading standalone command is approval, never old tokens or mentions.
+for prompt in 'approved' 'Approved' 'A' 'approve 可能？' 'APPROVED' 'Approved?' 'approved, merge it' 'not approved' 'a' '' '/approve' '/a?' '/a, feat' '$abc' 'please /a feat' '"/a feat"' "'/a feat'" '`/a feat`' '> /a feat' $'```\n/a feat\n```' $'    /a feat' $'\t/a feat' $'Example:\n/a feat'; do
   out=$(hook "$prompt" "$tmp/link/sub")
   [[ -z $out && ! -e $AGENT_APPROVAL_DIR ]] || fail "marker or output for: $prompt"
 done
 
-# "approved" with surrounding whitespace writes the marker for the repository's real top level.
-[[ -z $(hook $'  approved\n' "$tmp/link/sub") ]] || fail 'output on approval'
-[[ -f $marker ]] || fail "marker missing: $(ls -A "$AGENT_APPROVAL_DIR")"
-[[ $(ls -A "$AGENT_APPROVAL_DIR" | wc -l) == 1 ]] || fail 'extra markers'
-# "A" with surrounding whitespace is an alternative approval.
-rm -- "$marker"
-[[ -z $(hook $' A \n' "$tmp/link/sub") ]] || fail 'output on A approval'
-[[ -f $marker ]] || fail 'marker missing for A'
-# "Approved" is also exact and uses the same repository scope.
-rm -- "$marker"
-[[ -z $(hook $' Approved \n' "$tmp/link/sub") ]] || fail 'output on Approved approval'
-[[ -f $marker ]] || fail 'marker missing for Approved'
-# A Codex-shaped event uses its cwd, including a different worktree/repository.
+# Both commands accept targets and trailing instructions; a bare command in a
+# development worktree retains the real-path marker, including through symlinks.
+for prompt in '/a' '$a' $'  /a \n' '/a feat merge after checks' '$a feat 検証後にマージ' "/a feat don't skip checks"; do
+  [[ -z $(hook "$prompt" "$tmp/link/sub") ]] || fail 'output on approval'
+  [[ -f $marker ]] || fail "marker missing for: $prompt"
+  [[ $(ls -A "$AGENT_APPROVAL_DIR" | wc -l) == 1 ]] || fail 'extra markers'
+  rm "$marker"
+done
+# A cockpit/default checkout can explicitly select a different worktree, but
+# cannot approve itself or guess a target from a description/repository name.
+hook '/a feat merge after checks' "$tmp/real repo"
+[[ -f $marker && ! -e $main_marker && ! -e $unrelated_marker ]] || fail 'branch target leaked'
+rm "$marker"
+for prompt in '/a' '$a' '/a main' '/a unknown-target' '/a merge that task' '/a feat unrelated' '/a feat main' '/a "unterminated'; do
+  err=$(hook "$prompt" "$tmp/real repo" 2>&1 >/dev/null)
+  [[ $err == *clarify* && ! -e $marker && ! -e $main_marker && ! -e $unrelated_marker ]] || fail "ambiguous/default target accepted: $prompt"
+done
+# An unresolved target from a development session must not approve its cwd.
+hook '/a some other repository' "$tmp/link/sub" 2>/dev/null
+[[ ! -e $marker ]] || fail 'unresolved target approved current worktree'
+# Explicit worktree paths support spaces and cross-repository targets; cwd and
+# other worktrees receive no marker. A repository root alone is not a dev branch.
 mkdir "$tmp/other"
-git -C "$tmp/other" init -q
-other_marker="$AGENT_APPROVAL_DIR/$(printf %s "$tmp/other" | sha256sum | cut -c1-64)"
-printf '{"session_id":"codex","turn_id":"t","model":"test","permission_mode":"default","transcript_path":null,"hook_event_name":"UserPromptSubmit","cwd":"%s","prompt":"approved"}' "$tmp/other" \
-  | "$root/scripts/agent-approval-marker"
-[[ -f $other_marker && $other_marker != "$marker" ]] || fail 'Codex repository scope'
+git -C "$tmp/other" init -q -b main
+git -C "$tmp/other" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m base
+git -C "$tmp/other" worktree add -q -b feat "$tmp/other wt"
+other_marker=$(marker_for "$tmp/other wt")
+hook "/a \"$tmp/other wt\" merge after checks" "$tmp/link/sub"
+[[ -f $other_marker && ! -e $marker && ! -e $main_marker && ! -e $unrelated_marker ]] || fail 'cross-repository target isolation'
 rm "$other_marker"
-# A linked worktree has its own key, matching gfinish run in it: approval in
-# the main checkout's session does not cover it, approval in its session does.
-git -C "$tmp/real repo" commit -q --allow-empty -m base
-git -C "$tmp/real repo" worktree add -q -b feat "$tmp/linked wt"
-mkdir "$tmp/linked wt/sub"
-wt_marker="$AGENT_APPROVAL_DIR/$(printf %s "$tmp/linked wt" | sha256sum | cut -c1-64)"
-hook approved "$tmp/real repo"
-[[ ! -e $wt_marker ]] || fail 'main checkout approved a linked worktree'
-hook approved "$tmp/linked wt/sub"
-[[ -f $wt_marker && $wt_marker != "$marker" ]] || fail 'linked worktree marker missing'
-rm "$wt_marker"
-# Approving again refreshes the marker's time.
-touch -d '2 hours ago' "$marker"
-hook approved "$tmp/real repo"
+hook "/a feat \"$tmp/other wt\"" "$tmp/link/sub" 2>/dev/null
+[[ ! -e $marker && ! -e $other_marker ]] || fail 'multiple repository targets accepted'
+hook '\$a' "$tmp/other wt" # An escaped shell mention is not the command.
+[[ ! -e $other_marker ]] || fail 'escaped mention accepted'
+hook "\$a \"$tmp/linked wt\" 検証してマージ" "$tmp/other wt"
+[[ -f $marker && ! -e $other_marker ]] || fail 'quoted path target missing'
+rm "$marker"
+hook '/a "../linked wt" merge after checks' "$tmp/real repo"
+[[ -f $marker && ! -e $main_marker ]] || fail 'relative target path missing'
+# A cached nonstandard default branch is still a cockpit, never a bare target.
+git -C "$tmp/real repo" branch -m main trunk
+git -C "$tmp/real repo" update-ref refs/remotes/origin/trunk HEAD
+git -C "$tmp/real repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+hook /a "$tmp/real repo" 2>/dev/null
+[[ ! -e $main_marker ]] || fail 'nonstandard default branch approved'
+# Approval only refreshes the selected marker; an unrelated expired marker stays old.
+touch -d '2 hours ago' "$marker" "$unrelated_marker"
+hook '/a feat' "$tmp/real repo"
 [[ -n $(find "$marker" -mmin -1) ]] || fail 'marker not refreshed'
+[[ -z $(find "$unrelated_marker" -mmin -60) ]] || fail 'unrelated marker refreshed'
 
-# Outside a git repository, without AGENT_APPROVAL_DIR or with invalid input, nothing happens and the hook succeeds.
+# Invalid input, non-repositories and absent configuration do not block prompts.
 rm -rf "$AGENT_APPROVAL_DIR"
-hook approved "$tmp/plain" || fail 'failed outside a repository'
-hook approved "$tmp/missing" || fail 'failed for a missing cwd'
-(unset AGENT_APPROVAL_DIR; hook approved "$tmp/real repo") || fail 'failed without AGENT_APPROVAL_DIR'
-echo 'not json' | "$root/scripts/agent-approval-marker" || fail 'failed for invalid input'
-[[ ! -e $AGENT_APPROVAL_DIR ]] || fail 'marker written without approval in a repository'
-
-# An unwritable directory is reported but does not block the prompt.
+hook /a "$tmp/plain" || fail 'failed outside a repository'
+hook /a "$tmp/missing" || fail 'failed for a missing cwd'
+(unset AGENT_APPROVAL_DIR; hook /a "$tmp/link/sub") || fail 'failed without AGENT_APPROVAL_DIR'
+echo 'not json' | "${APPROVAL_HOOK:-$root/scripts/agent-approval-marker}" || fail 'failed for invalid input'
+[[ ! -e $AGENT_APPROVAL_DIR ]] || fail 'marker written without a valid target'
+# Write errors remain visible without blocking the prompt.
 printf x > "$AGENT_APPROVAL_DIR"
-err=$(hook approved "$tmp/real repo" 2>&1 >/dev/null) || fail 'blocked on a write error'
+err=$(hook /a "$tmp/link/sub" 2>&1 >/dev/null) || fail 'blocked on a write error'
 [[ $err == agent-approval-marker:* ]] || fail "write error not reported: $err"
-
 echo 'PASS: agent-approval-marker'

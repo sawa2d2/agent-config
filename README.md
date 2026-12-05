@@ -113,13 +113,20 @@ Use `codex -c tui.animations=true` to explicitly restore animations for a run.
 
 Installed by `./install` (`scripts/`):
 
-- Skills from `deploy/skills/` (`delegate`, `handoff`, `takeover`, `backlog`, `loop`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
+- Skills from `deploy/skills/` (`a`, `delegate`, `handoff`, `takeover`, `backlog`, `loop`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
 - Agent settings and themes (`install-claude-settings`, `install-bob-settings`, `install-bob-theme`, `install-codex-theme`, `install-codex-compaction`, `install-codex-subagent-model`).
   Bob task cost is unlimited by default (`session.maxCost: 0`). The next normal
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
   preserving other explicit values. To clear an existing task limit and resume
   immediately, run `bob chat --resume latest --max-cost 0`.
-- Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), `approved`/`Approved`/`A` merge marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
+- Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), [`/a` or `$a` merge approval](deploy/operations/codex-git.md) marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
+
+After an authorized install, the `a` skill exposes merge approval as `$a TARGET`
+in Codex (or select `a` through `/skills`), and `/a TARGET` in Bob/Claude.
+Codex does not register a custom bare `/a` slash entry. The hook recognizes
+the command text; skill installation supplies discovery/completion. Neither
+candidate registration nor installed hook copies change until deployment.
+See [approval syntax and target isolation](deploy/operations/codex-git.md).
 
 Further documentation:
 
@@ -196,7 +203,7 @@ as trusted in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). Existi
 settings are preserved. Workers start with `--sandbox danger-full-access` and
 `--ask-for-approval on-request`: this disables the Codex sandbox for the whole
 worker session while retaining approval requests. It does not authorize merges;
-the exact `approved`/`Approved`/`A` requirement and approval marker remain. Existing user
+the explicit `/a` or `$a` requirement and approval marker remain. Existing user
 permission to commit/push verified development-branch changes carries over without
 another conversational confirmation; runtime approval requirements still apply.
 The coordinator retains its existing permissions, so its shared `.git` launch or

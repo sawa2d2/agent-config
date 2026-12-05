@@ -53,9 +53,12 @@ ln -s "$package/deploy/AGENTS.md" "$HOME/.codex/AGENTS.md"
 bash "$package/install" > /dev/null
 bash "$package/install" > /dev/null
 for agent in .bob .claude .codex; do
-  cmp "$root/deploy/skills/backlog/SKILL.md" "$HOME/$agent/skills/backlog/SKILL.md"
-  [[ -f "$HOME/$agent/skills/backlog/.agent-config-managed" ]]
+  for skill in backlog a; do
+    cmp "$root/deploy/skills/$skill/SKILL.md" "$HOME/$agent/skills/$skill/SKILL.md"
+    [[ -f "$HOME/$agent/skills/$skill/.agent-config-managed" ]]
+  done
 done
+cmp "$root/deploy/skills/a/agents/openai.yaml" "$HOME/.codex/skills/a/agents/openai.yaml"
 cmp "$root/deploy/AGENTS.md" "$HOME/.bob/rules/agent-config.md"
 cmp "$root/deploy/AGENTS.md" "$HOME/.claude/CLAUDE.md"
 cmp "$root/deploy/codex/AGENTS.md" "$HOME/.codex/AGENTS.md"
@@ -75,7 +78,7 @@ for repository in repositories:
         shared = (root / 'deploy/AGENTS.md').read_text()
         if codex:
             assert text.startswith(shared.rstrip() + '\n\n')
-            assert 'only a user message exactly `approved`, `Approved` or `A`' in text
+            assert 'only a user message beginning with a standalone `/a` or `$a` command' in text
             assert 'codex-deleted-worktree.md' in text
         else:
             assert text == shared

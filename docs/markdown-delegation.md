@@ -141,7 +141,7 @@ Inspect `agent-task list` first to confirm the explicit ID. Retarget rejects bou
 or merged tasks. Re-selection never silently changes the stored repository;
 update the plan's routing block explicitly if future selections should use it.
 
-After the user says exactly `approved`, `Approved` or `A`, the finalizer uses normal
+After the user sends a leading standalone `/a` or `$a` command, the finalizer uses normal
 `gfinish -y -m "branch summary"`, with its usual return to the primary worktree.
 The integrated dotfiles gfinish asks `agent-task finish-binding` for the explicit
 ID before merging. After the default-branch push succeeds (or local merge succeeds
@@ -200,7 +200,7 @@ existing target before appending. Repeating migration does not copy the same
 history twice. Unrelated explicit destinations remain unchanged.
 
 For delegated work without a plan ID, finalize with `agent-task finish` after
-exact `approved`/`Approved`/`A` approval. Its explicit launch association and verified squash
+explicit `/a` or `$a` approval. Its explicit launch association and verified squash
 receipt produce a worker history entry after successful gfinish, without reading
 or removing a plan item. Direct gfinish's plan-only hooks cannot record unbound
 workers. Reports, commits and pushes never append completion history. If history
@@ -479,7 +479,7 @@ the explicitly associated conversation, without writing task records.
 Durable task reports remain available with `codex-delegate --repo PATH --list`
 and `--status ID`. A report or turn-end alone does not establish completion.
 
-After exact `approved`/`Approved`/`A` authorization, the cockpit uses `agent-task finish`
+After explicit `/a` or `$a` authorization, the cockpit uses `agent-task finish`
 for finalization. Only a successful full `gfinish` return, verified squash evidence,
 and successful bound-plan completion qualify the corresponding worker for cleanup.
 The wrapper matches the launch ledger's explicit worktree and branch (and plan ID
@@ -540,9 +540,9 @@ The dotfiles shell `git fetch`/`git pull` wrapper runs reconciliation after a
 successful synchronization and before pruning. Helper absence is optional;
 helper failure is returned to the caller. Direct `command git`, `gf`, and other
 clients do not use that shell wrapper; run `agent-task reconcile` explicitly.
-A verified Web UI merge needs no new `approved` prompt: reconcile reads GitHub
+A verified Web UI merge needs no new `/a` or `$a` command: reconcile reads GitHub
 state and archives the bound item, but never merges, pushes or deletes branches.
-The usual exact approval gate still applies when gfinish performs a merge.
+The usual scoped approval-marker gate still applies when gfinish performs a merge.
 The durable receipt includes PR identity, URL, merge timestamp and commit, and
 survives linked-worktree deletion. Missing markers or editor errors preserve the
 receipt and print `agent-task complete ID` for an archival-only retry.
@@ -565,7 +565,7 @@ substitute for explicit worker reports. Notifications contain worker ID, state, 
 at 1000 characters and repository, plus an instruction to review report/checks
 and Git evidence and give a concrete next action. They are model input; the
 persisted worker transcript is never read or injected. Notifications never
-approve merge, archive or cleanup; exact `approved`/`Approved`/`A` approval still applies.
+approve merge, archive or cleanup; explicit `/a` or `$a` approval still applies.
 
 Delivery uses the same pinned-conversation FIFO as selected requests. A busy
 conversation queues the notification behind existing entries, independent of
