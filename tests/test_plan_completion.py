@@ -177,6 +177,50 @@ git('branch', '-D', branch)
         path.write_text(json.dumps(data))
         self.cli('complete-worker', 'a' * 32, ok=False)
 
+    def test_unbound_worker_finish_after_source_worktree_removal(self):
+        # Run the CLI from tracked source that gfinish actually removes.
+        for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
+                     'lib/plan_completion.py', 'lib/delegate_startup.py'):
+            target = self.repo / name
+            target.parent.mkdir(exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        self.git('add', 'bin', 'lib')
+        self.git('commit', '-qm', 'fixture source')
+        feature = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'main')
+        linked = self.base / 'linked'
+        self.git('worktree', 'add', '-q', str(linked), 'fix/fixture')
+        path = self.worker()
+        data = json.loads(path.read_text())
+        data['worktree'] = str(linked)
+        path.write_text(json.dumps(data))
+        other = dict(data, id='b' * 32, branch='other', pane='%33',
+                     finalized=dict(kind='git-squash', commit='c' * 40))
+        other_path = path.with_name(other['id'] + '.json')
+        other_path.write_text(json.dumps(other))
+        plan_before = self.plan.read_bytes()
+
+        result = subprocess.run(['./bin/agent-task', 'finish', '-y'], cwd=linked,
+                                env=dict(self.env, PYTHONDONTWRITEBYTECODE='1'),
+                                text=True, capture_output=True)
+        self.assertFalse(linked.exists(), result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['finalized'], dict(kind='git-squash', feature=feature,
+                         default_ref='refs/heads/main', commit=self.git('rev-parse', 'main')))
+        self.assertEqual(saved['cleanup'], 'closed')
+        self.assertIn('finalized worker: fix/fixture', self.done.read_text())
+        self.assertEqual(self.done.read_text().count('agent-worker:' + data['id']), 1)
+        self.cli('complete-worker', data['id'])
+        self.assertEqual(self.done.read_text().count('agent-worker:' + data['id']), 1)
+        self.assertEqual(self.plan.read_bytes(), plan_before)
+        self.assertEqual(json.loads(other_path.read_text()), other)
+        args = json.loads((self.base / 'cleanup.json').read_text())
+        self.assertEqual(args[:4], ['if-shell', '-F', '-t', '%22'])
+        for guard in ('#{pid},123', '#{@codex_delegate_task},' + data['id'],
+                      '#{window_id},@8', '#{pane_pid},456', '#{window_panes},1'):
+            self.assertIn(guard, args[4])
+
     def test_default_registration_and_pending_history_migration(self):
         self.env.pop('DONE_FILE')
         _, data = self.selected()

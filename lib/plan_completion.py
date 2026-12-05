@@ -400,11 +400,12 @@ def finish_success(task_id):
     return 0
 
 
-def complete_worker(worker_id, recovery=True):
+def complete_worker(worker_id, recovery=True, delegate=None):
     """Record only an explicitly finalized, unbound worker; never read a plan."""
     if not re.fullmatch('[0-9a-f]{32}', worker_id):
         raise ValueError('invalid worker identity')
-    delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    if delegate is None:
+        delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
     primary, _, _ = delegate['repository']()
     data = delegate['read'](primary / '.codex-tasks' / (worker_id + '.json'))
     receipt = data.get('finalized') or {}
@@ -470,7 +471,8 @@ def finish(args):
         delegate, context, worker_id = worker
         delegate['update'](context, worker_id, finalized=receipt)
         if not task_id:
-            complete_worker(worker_id, recovery=False)
+            # gfinish may have removed the worktree containing this source.
+            complete_worker(worker_id, recovery=False, delegate=delegate)
         for result in delegate['cleanup_completed'](context, worker_id):
             print('Worker cleanup: ' + json.dumps(result))
     return 0
