@@ -479,6 +479,17 @@ the explicitly associated conversation, without writing task records.
 Durable task reports remain available with `codex-delegate --repo PATH --list`
 and `--status ID`. A report or turn-end alone does not establish completion.
 
+For Bob, Claude and Codex, a completed response can prefill an empty `## Me`
+input with a concrete next message. The shared editor recognizes explicit
+`Next user message:` / `Next message:` and Japanese equivalents (inline text
+or a following fenced block), plus quoted `Reply with` / `Respond with` and
+Japanese reply requests. Ambiguous alternatives leave the input empty. Existing
+input is preserved. The merge approval draft is `approved`; inserting it never
+submits, queues a request, or grants approval. Review or edit it, then explicitly
+submit with the normal chat keymap. Unrecognized prose does not create a draft.
+Submitting the agreed `approved` draft also grants no merge authorization under
+the current rules; merge approval requires the explicit `/a` or `$a` command.
+
 After explicit `/a` or `$a` authorization, the cockpit uses `agent-task finish`
 for finalization. Only a successful full `gfinish` return, verified squash evidence,
 and successful bound-plan completion qualify the corresponding worker for cleanup.

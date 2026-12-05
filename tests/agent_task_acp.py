@@ -102,6 +102,34 @@ for line in sys.stdin:
         with open(output, 'w') as stream:
             json.dump(text, stream)
         os.replace(output, os.environ['TASK_LOG'])
+        if scenario == 'next-message':
+            # Emulate the agents' UserPromptSubmit hook at the received-prompt
+            # boundary, using the real hook and an isolated test repository.
+            import subprocess
+            subprocess.run([sys.executable, os.environ['TASK_ROOT'] + '/scripts/agent-approval-marker'],
+                           input=json.dumps(dict(prompt=text, cwd=os.environ['TASK_REPO'])),
+                           text=True, check=True)
+            number = sum(json.loads(line)['method'] == 'session/prompt'
+                         for line in open(os.environ['TASK_BASE'] + '/acp.log'))
+            deadline = time.monotonic() + 10
+            while not os.path.exists(os.environ['TASK_BASE'] + '/next-' + agent + '-' + str(number)):
+                if time.monotonic() > deadline: raise AssertionError('Draft response not released')
+                time.sleep(0.01)
+            first = {'bob': 'Reply with `Inspect the worker diff`.',
+                     'claude': '次のメッセージ：\n\n```text\nInspect the worker diff\n```',
+                     'codex': 'Next user message: "Inspect the worker diff"'}[agent]
+            answer = {1: first, 2: 'Reply with `approved` to merge.',
+                      3: '「approved」と返信して。', 4: 'Next user message:\n```text\nReview tests\nthen explain the result\n```',
+                      5: 'Approval requires exactly `approved`; no next message requested.',
+                      6: 'Reply with `first option` or `second option`.',
+                      7: 'Respond with `A` to merge.', 8: 'No further message needed.'}[number]
+            # Thoughts must not become suggestions; message chunks must join.
+            updates = [('agent_thought_chunk', 'Reply with `wrong thought`.'),
+                       ('agent_message_chunk', answer[:13]), ('agent_message_chunk', answer[13:])]
+            for kind, chunk in updates:
+                print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                    sessionId=session_id, update=dict(sessionUpdate=kind,
+                        content=dict(type='text', text=chunk))))), flush=True)
         if (scenario == 'tabs' and session_id == 'previous') or scenario in ('request-queue', 'request-rapid') or scenario.startswith('queue-'):
             deadline = time.monotonic() + 10
             while not os.path.exists(os.environ['TASK_BASE'] + '/release-previous'):

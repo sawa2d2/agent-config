@@ -21,6 +21,7 @@ function M.attach(chat)
   local trusted, pending = 0, false
   local submitted = false
   local live, draft = false, { '' }
+  local response = {}
   local restore
   if chat.parsers then
     readers[chat] = function()
@@ -148,6 +149,13 @@ function M.attach(chat)
       local finishing = outer and live and name == 'ready_for_input'
       trusted = trusted + 1
       local opts = ...
+      if name == 'add_buf_message' and live then
+        local message_opts = select(2, ...)
+        if opts.role == 'llm' and message_opts and message_opts.type == chat.MESSAGE_TYPES.LLM_MESSAGE
+            and type(opts.content) == 'string' then
+          response[#response + 1] = opts.content
+        end
+      end
       -- The builder owns the transcript; remove the composition tail while it
       -- writes so streamed chunks never consume or overwrite the live draft.
       if outer and live then
@@ -206,12 +214,24 @@ function M.attach(chat)
   wrap(chat, 'update_buf_line')
   wrap(chat, 'submit')
   chat:add_callback('on_submitted', function()
+    response = {}
     submitted = true
     live = true
     draft = chat._cockpit.draft or { '' }
     chat._cockpit.draft = nil
     body = nil
     highlight()
+  end)
+  chat:add_callback('on_completed', function(_, result)
+    if result.error or result.status == 'error' then return end
+    restore()
+    if not body or not api.nvim_buf_is_valid(buffer) then return end
+    local input = api.nvim_buf_get_lines(buffer, body, -1, false)
+    if vim.trim(table.concat(input, '\n')) ~= '' then return end
+    local suggestion = require('agent_config_next_message').extract(table.concat(response))
+    if suggestion then
+      api.nvim_buf_set_lines(buffer, body, -1, false, vim.split(suggestion, '\n', { plain = true }))
+    end
   end)
   api.nvim_create_autocmd('BufWipeout', {
     group = group, buffer = buffer, once = true,

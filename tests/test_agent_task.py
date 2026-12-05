@@ -231,6 +231,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_live_input_queue(self):
         self.headless_nvim([('bob', 'live-input')])
 
+    def test_next_message_draft(self):
+        self.headless_nvim([(agent, 'next-message') for agent in ('bob', 'claude', 'codex')])
+
     def test_input_protection(self):
         self.headless_nvim([('bob', 'input-protection'), ('bob', 'input-protection-empty')])
 
@@ -273,6 +276,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
+                if scenario == 'next-message':
+                    selected_env['AGENT_APPROVAL_DIR'] = str(self.base / ('approval-' + choice))
                 if not scenario.startswith('restart-'):
                     selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + str(choice) + '-' + scenario))
                 selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
@@ -312,6 +317,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
+                if scenario == 'next-message':
+                    expected_prompts = 8
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:
