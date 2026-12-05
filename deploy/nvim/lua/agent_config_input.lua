@@ -33,7 +33,7 @@ function M.attach(chat)
   local sections = body and { { row = body - 1, user = true } } or {}
   local rendering = false
   local function colors()
-    api.nvim_set_hl(0, 'AgentCockpitMe', { bg = '#e6e6e6', fg = '#242424' })
+    api.nvim_set_hl(0, 'AgentCockpitMe', { bg = '#383838', fg = '#d8d8d8' })
   end
   colors()
   api.nvim_create_autocmd('ColorScheme', { group = group, callback = colors })

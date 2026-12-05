@@ -313,7 +313,8 @@ if scenario:find('input-protection', 1, true) == 1 then
   assert(marks[2][2] == heading - 1 and marks[2][4].hl_group == 'AgentCockpitMe')
   assert(marks[2][4].end_row == #original and marks[2][4].hl_eol)
   assert(marks[3][4].virt_text[1][1]:find('input', 1, true))
-  assert(vim.api.nvim_get_hl(0, { name = 'AgentCockpitMe' }).bg == 0xe6e6e6)
+  local me = vim.api.nvim_get_hl(0, { name = 'AgentCockpitMe' })
+  assert(me.bg == 0x383838 and me.fg == 0xd8d8d8)
   -- Submit immediately after another forbidden edit, exercising the parser boundary.
   vim.cmd('normal! ggdd')
   keys('<C-s>')
