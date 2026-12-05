@@ -4,6 +4,8 @@ local M = {}
 -- Keep presentation state out of chat messages and ACP history.
 local function presentation(chat)
   local ui, activity = chat.ui, ''
+  local timer, original, frame
+  local frames = { '|', '/', '-', '\\' }
   local group = vim.api.nvim_create_augroup('AgentCockpit' .. chat.bufnr, { clear = true })
   local function visible()
     return ui.winnr and vim.api.nvim_win_is_valid(ui.winnr)
@@ -12,6 +14,24 @@ local function presentation(chat)
   local function status()
     if visible() then
       vim.wo[ui.winnr].winbar = activity
+      if activity ~= '' then
+        original = original or vim.wo[ui.winnr].statusline
+        local format = original
+        -- The installed DotfilesStatusline places %m immediately after the
+        -- title: Neovim renders it as [-] for this nonmodifiable chat.
+        if format == '%!DotfilesStatusline()' then
+          local previous = vim.g.statusline_winid
+          vim.g.statusline_winid = ui.winnr
+          format = vim.api.nvim_win_call(ui.winnr, vim.fn.DotfilesStatusline)
+          vim.g.statusline_winid = previous
+        end
+        frame = (frame or 0) % #frames + 1
+        vim.wo[ui.winnr].statusline = format:gsub('%%m', '[' .. frames[frame] .. ']')
+      elseif original then
+        vim.wo[ui.winnr].statusline = original
+        original = nil
+      end
+      vim.cmd('redrawstatus')
     end
   end
   function ui:is_following()
@@ -43,6 +63,12 @@ local function presentation(chat)
   end
   chat:add_callback('on_submitted', function()
     activity = 'Thinking...'
+    if not timer then
+      timer = vim.uv.new_timer()
+      timer:start(100, 100, vim.schedule_wrap(function()
+        if vim.api.nvim_buf_is_valid(chat.bufnr) then status() end
+      end))
+    end
     ui:resume_following()
     status()
   end)
@@ -53,12 +79,18 @@ local function presentation(chat)
     callback = function(event)
       if not event.data or event.data.bufnr ~= chat.bufnr then return end
       activity = event.match == 'CodeCompanionRequestStreaming' and 'Processing...' or ''
+      if activity == '' and timer then
+        timer:stop(); timer:close(); timer = nil
+      end
       status()
     end,
   })
   vim.api.nvim_create_autocmd('BufWipeout', {
     group = group, buffer = chat.bufnr, once = true,
-    callback = function() vim.api.nvim_del_augroup_by_id(group) end,
+    callback = function()
+      if timer then timer:stop(); timer:close(); timer = nil end
+      vim.api.nvim_del_augroup_by_id(group)
+    end,
   })
 end
 

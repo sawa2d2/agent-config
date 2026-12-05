@@ -252,3 +252,33 @@ runtime fallback should continue to honor `AGENT_CONFIG_DELEGATE_RUNTIME`, load
 `agent_config_delegate` on demand, and call `visual()` with Visual mode active.
 Dotfiles documentation/tests should describe the CodeCompanion side chat and
 workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settings.
+
+## Durable Codex progress
+
+`:CodexTasks /absolute/repository/path` opens a floating, read-only report view
+(refresh every three seconds, `r` to refresh, `q` to close). Specify the target
+repository when the cockpit workspace is outside Git. It reads the original
+checkout's existing `.codex-tasks/*.json`: branch, explicit report status, latest
+summary and UTC report time survive ACP reset, editor exit and worker termination.
+An old `running` report remains a dated report, not evidence of a live worker.
+Use `codex-delegate --repo PATH --status ID` for separate pane/Git observations
+and checks/commits. Stop/turn-end never completes a task.
+
+`:CodexTasks! /absolute/repository/path` additionally cleans completed windows on
+each refresh while the view is open. The equivalent one-shot CLI is
+`codex-delegate --repo PATH --cleanup-completed`. Only explicit `completed`
+reports qualify; failed, blocked, unreported and merely stopped tasks remain.
+Cleanup checks the original tmux server, pane task token, original pane process, window ID and sole-pane
+condition inside tmux, then kills only that pane. Split delegations, legacy records
+without window identity, reused/moved panes and windows with extra panes are
+retained. Reports, worktrees and branches are never removed. Reopen the view after
+an editor restart to resume monitoring/cleanup; no daemon or database is installed.
+
+The cockpit spinner replaces the title-adjacent `%m` marker in the installed
+`DotfilesStatusline()` (normally `[-]` on the chat buffer), only in the chat window
+while a request is active. It restores the original statusline on finish/error/Stop.
+Other expression-based statuslines are left intact; external Vim configuration is
+not modified.
+
+Run the isolated persistence, cleanup and headless progress/spinner checks with
+`python3 tests/test_codex_progress.py -q`. They never use the live tmux server.

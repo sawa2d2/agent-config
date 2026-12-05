@@ -140,6 +140,43 @@ def observe(data, root):
     return result
 
 
+def cleanup_completed(context):
+    """Close only a still-owned sole pane; never remove durable reports."""
+    results = []
+    with writing(*context) as state:
+        for path in sorted(state.glob("*.json")):
+            data = read(path)
+            if (data.get("report") or {}).get("state") != "completed":
+                continue
+            if not data.get("window") or not data.get("pane_pid") or data.get("cleanup") == "closed":
+                continue
+            pane, window = data.get("pane", ""), data["window"]
+            if not re.fullmatch(r"%[0-9]+", pane) or not re.fullmatch(r"@[0-9]+", window):
+                raise ValueError("invalid stored tmux identity")
+            # Evaluate ownership and the sole-pane constraint inside tmux. Kill
+            # the pane, never the window: a concurrent split cannot lose peers.
+            conditions = [f"#{{==:#{{pid}},{data['tmux_server']}}}",
+                          f"#{{==:#{{@codex_delegate_task}},{data['id']}}}",
+                          f"#{{==:#{{window_id}},{window}}}",
+                          f"#{{==:#{{pane_pid}},{data['pane_pid']}}}",
+                          "#{==:#{window_panes},1}"]
+            condition = conditions[0]
+            for item in conditions[1:]:
+                condition = "#{&&:" + condition + "," + item + "}"
+            try:
+                result = run("tmux", "if-shell", "-F", "-t", pane, condition,
+                             f"kill-pane -t {pane} ; display-message -p closed",
+                             "display-message -p retained")
+            except subprocess.SubprocessError as error:
+                results.append(dict(id=data["id"], result="unavailable", error=str(getattr(error, "stderr", None) or error).strip()))
+                continue
+            if result == "closed":
+                data.update(cleanup="closed", cleaned_at=now())
+                replace(path, data)
+            results.append(dict(id=data["id"], result=result))
+    return results
+
+
 def worker_prompt(prompt, task_id):
     command = f"{shlex.quote(str(Path(__file__).resolve()))} --report {task_id}"
     return prompt + f"""
@@ -288,7 +325,9 @@ def launch(args, context):
         update(context, task_id, session=session, tmux_server=server)
         launch_dir = worktree_directory(directory, args.worktree_subdir)
         pane = create_pane(args, launch_dir, args.branch)
-        update(context, task_id, pane=pane)
+        update(context, task_id, pane=pane,
+               pane_pid=run("tmux", "display-message", "-p", "-t", pane, "#{pane_pid}"),
+               window=None if args.pane else run("tmux", "display-message", "-p", "-t", pane, "#{window_id}"))
         run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_task", task_id)
         submit(pane, command)
         update(context, task_id, launch="sent")
@@ -358,6 +397,7 @@ def main():
     parser.add_argument("--session", help="create a window in this exact tmux session ID (e.g. $7); no fallback")
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--status", metavar="ID", help="inspect stored result, Git refs and on-demand pane identity")
     mode.add_argument("--report", metavar="ID", help="worker report: ID {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
@@ -386,22 +426,22 @@ def main():
         else:
             if (not argv[0].startswith("-") or
                     (any(item.startswith("--cwd=") for item in prefix) and
-                     argv[0] not in ("--", "--list", "--status", "--report"))):
+                     argv[0] not in ("--", "--list", "--status", "--report", "--cleanup-completed"))):
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
-    if args.session is not None and (args.pane or args.list or args.status or args.report):
+    if args.session is not None and (args.pane or args.list or args.status or args.report or args.cleanup_completed):
         parser.error("--session cannot combine with --pane or management commands")
-    if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.status or args.report):
+    if args.worktree_subdir != "." and (args.cwd is not None or args.list or args.status or args.report or args.cleanup_completed):
         parser.error("--worktree-subdir applies only to branch launch")
     if args.cwd is not None:
-        if not args.cwd or args.repo is not None or args.list or args.status or args.report:
+        if not args.cwd or args.repo is not None or args.list or args.status or args.report or args.cleanup_completed:
             parser.error("--cwd cannot be empty or combined with --repo or management commands")
         if not args.branch or args.prompt is not None or args.summary is not None or args.checks is not None or args.commit:
             parser.error("--cwd requires exactly one nonempty prompt")
         launch_directory(args)
         return
-    if args.pane and (args.list or args.status or args.report):
+    if args.pane and (args.list or args.status or args.report or args.cleanup_completed):
         parser.error("--pane applies only to launch")
     if args.report:
         if args.branch not in ("running", "needs-input", "completed", "failed") or not args.summary or not args.summary.strip() or args.prompt:
@@ -410,11 +450,11 @@ def main():
             parser.error("completed/failed reports require nonempty --checks")
     elif args.summary is not None or args.checks is not None or args.commit:
         parser.error("report fields require --report")
-    if (args.list or args.status) and (args.branch or args.prompt or args.model):
+    if (args.list or args.status or args.cleanup_completed) and (args.branch or args.prompt or args.model):
         parser.error("read commands do not take launch arguments")
     if args.report and args.model:
         parser.error("--model applies only to launch")
-    if not (args.list or args.status or args.report) and (not args.branch or args.branch.startswith("-")):
+    if not (args.list or args.status or args.report or args.cleanup_completed) and (not args.branch or args.branch.startswith("-")):
         parser.error("a new branch is required")
     if args.repo is not None:
         if not args.repo:
@@ -426,7 +466,9 @@ def main():
     root, common, worktrees = context
     state = root / ".codex-tasks"
     no_symlink(state)
-    if args.list:
+    if args.cleanup_completed:
+        print(json.dumps(cleanup_completed(context), ensure_ascii=False, indent=2))
+    elif args.list:
         print(json.dumps([read(path) for path in sorted(state.glob("*.json"))], ensure_ascii=False, indent=2))
     elif args.status or args.report:
         task_id = args.status or args.report

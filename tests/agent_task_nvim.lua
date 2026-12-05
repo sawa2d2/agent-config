@@ -46,6 +46,7 @@ vim.api.nvim_buf_set_name(0, vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.m
 local plan_window = vim.api.nvim_get_current_win()
 local plan_ctrl_c = vim.fn.maparg('<C-c>', 'n')
 vim.wo.number, vim.wo.relativenumber = true, true
+vim.o.statusline = '%f %m%r %= %l:%c'
 local chat = assert(module.open())
 assert(vim.api.nvim_win_get_position(chat.ui.winnr)[2] < vim.api.nvim_win_get_position(plan_window)[2], 'ACP must be left of plan.md')
 assert(not vim.wo[chat.ui.winnr].number and not vim.wo[chat.ui.winnr].relativenumber, 'ACP must hide line numbers')
@@ -162,6 +163,9 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   chat:add_buf_message(message)
   chat:submit({ auto_submit = true })
   assert(vim.wo[chat.ui.winnr].winbar == 'Thinking...')
+  local spinner = vim.wo[chat.ui.winnr].statusline
+  assert(spinner:find('[|]', 1, true), spinner)
+  wait_for(function() return vim.wo[chat.ui.winnr].statusline ~= spinner end)
   assert(chat.ui:is_following(), 'Submission must show the bottom even for auto_submit')
   if scenario == 'prompt-error' then
     wait_for(function() return not chat.current_request end)
@@ -184,6 +188,7 @@ if scenario == 'activity' or scenario == 'prompt-error' then
     wait_for(function() return contains('Third output') and not chat.current_request end)
     assert(chat.ui:is_following() and vim.wo[chat.ui.winnr].winbar == '')
   end
+  assert(vim.wo[chat.ui.winnr].statusline == '%f %m%r %= %l:%c', 'Restore original statusline')
   vim.cmd('qa!')
   return
 end

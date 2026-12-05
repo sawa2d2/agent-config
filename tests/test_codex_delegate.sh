@@ -75,6 +75,7 @@ else:
             if a[a.index('-t') + 1] == '$99': sys.exit(1)
             print('$42' if a[a.index('-t') + 1] == '$42' else '$7')
         elif a[-1] == '#{pid}': print('123')
+        elif a[-1] == '#{window_id}': print('@1')
         elif a[-1] == '#{pane_pid}': print('100')
         elif a[-1] == '#{pane_dead}': print(os.environ.get('DEAD', '0'))
         elif a[-1] == '#{@delegate_ready}': print((base / 'ready').read_text() if (base / 'ready').exists() else '')
