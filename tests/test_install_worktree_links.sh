@@ -6,6 +6,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export CODEX_HOME="$HOME/.codex"
+export XDG_STATE_HOME="$HOME/.local/state"
+unset AGENT_CONFIG_THEME_VARIANT
 mkdir -p "$HOME"
 
 python3 - "$root/install" "$tmp" <<'PY'
@@ -41,8 +43,14 @@ def git(*args):
     return run('git', '-C', str(primary), *args)
 
 
+def run_installer(checkout=primary, force=False):
+    return subprocess.run([os.environ.get('INSTALL_TEST_BASH', 'bash'),
+                           str(checkout / 'install'), *(['--force'] if force else [])],
+                          text=True, capture_output=True)
+
+
 def install(checkout=primary, refused=None):
-    result = subprocess.run(['bash', str(checkout / 'install')], text=True, capture_output=True)
+    result = run_installer(checkout, force=True)
     if refused is None:
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert 'stub: install-claude-plugins' in result.stdout, 'installer did not finish'
@@ -74,6 +82,9 @@ for name in (
     path = primary / 'scripts' / name
     path.parent.mkdir(exist_ok=True)
     path.write_text(f"printf 'stub: {name}\\n'\n")
+# Failure injection stays outside the source tree so a failed forced run starts clean.
+with (primary / 'scripts/install-claude-plugins').open('a') as stream:
+    stream.write('[ ! -f "$HOME/fail-install" ]\n')
 git('add', '.')
 git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
 remote = base / 'remote.git'
@@ -86,9 +97,112 @@ run('git', '-C', str(linked), 'push', '-qu', 'origin', 'linked')
 # Fresh install and idempotence from the persistent original checkout.
 install()
 install()
+# The cache is scoped to this isolated HOME and repository; subinstallers are stubs.
+state_dir = home / '.local/state/agent-config/install'
+
+
+def assert_run(skipped=False, force=False):
+    result = run_installer(force=force)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert ('SKIP: installation unchanged' in result.stdout) == skipped, f'expected skipped={skipped}'
+    assert ('stub: install-claude-plugins' in result.stdout) != skipped, result.stdout
+    return result
+
+
+assert_run(skipped=True)
+assert len(list(state_dir.iterdir())) == 1, 'success fingerprint missing'
+# Pull must still happen before skipping; a pulled commit must run installation.
+updater = base / 'updater'
+run('git', 'clone', '-q', str(remote), '-b', 'main', str(updater))
+run('git', '-C', str(updater), 'config', 'user.name', 'Test')
+run('git', '-C', str(updater), 'config', 'user.email', 'test@example.com')
+(updater / 'deploy/AGENTS.md').write_text('updated upstream\n')
+run('git', '-C', str(updater), 'commit', '-qam', 'upstream change')
+run('git', '-C', str(updater), 'push', '-q')
+assert_run()
+assert (primary / 'deploy/AGENTS.md').read_text() == 'updated upstream\n'
+assert_run(skipped=True)
+# Tracked and untracked dirty sources must neither skip nor record success.
+source = primary / 'deploy/AGENTS.md'
+original = source.read_text()
+source.write_text('dirty\n')
+assert_run()
+assert not list(state_dir.iterdir())
+assert_run()
+source.write_text(original)
+assert_run()
+untracked = primary / 'untracked-input'
+untracked.write_text('dirty\n')
+assert_run()
+assert not list(state_dir.iterdir())
+untracked.unlink()
+assert_run()
+# Theme contents, override and destination/PATH changes invalidate success.
+theme = home / '.config/dotfiles/theme'
+theme.parent.mkdir(parents=True)
+for variant in ('teal', 'blue'):
+    theme.write_text(variant + '\n')
+    assert_run()
+    assert_run(skipped=True)
+for variable, value in (
+    ('AGENT_CONFIG_THEME_VARIANT', 'orange'),
+    ('CODEX_HOME', str(home / 'alternate codex')),
+    ('XDG_CONFIG_HOME', str(home / 'alternate config')),
+    ('PATH', str(base / 'extra-bin') + os.pathsep + os.environ['PATH']),
+):
+    old = os.environ.get(variable)
+    os.environ[variable] = value
+    assert_run()
+    assert_run(skipped=True)
+    if old is None:
+        del os.environ[variable]
+    else:
+        os.environ[variable] = old
+    assert_run()
+# Tool availability can change without changing PATH itself.
+old_path = os.environ['PATH']
+tool_dir = base / 'fixture-bin'
+tool_dir.mkdir()
+os.environ['PATH'] = str(tool_dir) + os.pathsep + old_path
+assert_run()
+assert_run(skipped=True)
+tool = tool_dir / 'rtk'
+tool.write_text('#!/bin/sh\nexit 0\n')
+tool.chmod(0o755)
+assert_run()
+assert_run(skipped=True)
+tool.unlink()
+assert_run()
+os.environ['PATH'] = old_path
+assert_run()
+# Force repairs a missing output even though the input fingerprint still matches.
+prompt = home / '.codex/prompts/delegate.md'
+prompt.unlink()
+assert_run(force=True)
+assert prompt.is_symlink()
+assert_run(skipped=True)
+# Failure after partial work invalidates a previous success, including --force.
+failure = home / 'fail-install'
+failure.touch()
+result = run_installer(force=True)
+assert result.returncode != 0
+assert not list(state_dir.iterdir()), 'failed run retained success'
+failure.unlink()
+assert_run()
+assert_run(skipped=True)
+# An unchanged source with a failed pull must also invalidate success.
+git('branch', '--unset-upstream')
+result = run_installer()
+assert result.returncode != 0
+assert 'There is no tracking information' in result.stderr
+assert not list(state_dir.iterdir()), 'failed pull retained success'
+git('branch', '--set-upstream-to=origin/main', 'main')
+assert_run()
+assert_run(skipped=True)
+
 # A development installer must stop before pull or any HOME mutation.
 run('git', '-C', str(linked), 'branch', '--unset-upstream')
-result = subprocess.run(['bash', str(linked / 'install')], text=True, capture_output=True)
+result = run_installer(linked)
 assert result.returncode != 0
 assert 'Refusing global installation from a linked worktree' in result.stderr
 assert 'There is no tracking information' not in result.stderr
@@ -170,7 +284,7 @@ seed_old_worktree_links()
 git('branch', '--unset-upstream')
 shutil.rmtree(home)
 home.mkdir()
-result = subprocess.run(['bash', str(primary / 'install')], text=True, capture_output=True)
+result = run_installer()
 assert result.returncode != 0, 'installer continued after pull failed'
 assert 'There is no tracking information' in result.stderr, result.stderr
 assert not (home / '.local/share/agent-config/operations').exists()

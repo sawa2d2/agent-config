@@ -20,8 +20,12 @@ curl -fsSL https://raw.githubusercontent.com/sawa2d2/agent-config/main/bootstrap
 This clones into `~/agent-config` (override with `AGENT_CONFIG_DIR`) and runs
 `./install`. Run global installation only from the persistent original checkout;
 linked development worktrees are rejected before pull or HOME changes. Re-running
-`./install` is safe: installed items are skipped and unmanaged files are never
-overwritten.
+`./install` still pulls updates, then skips installation when the last run succeeded
+with the same clean source, environment and saved theme. Dirty sources and failed
+runs are retried. Use `./install --force` to repair installed files or refresh
+upstream tools and skills even when inputs are unchanged. Success fingerprints
+live under `${XDG_STATE_HOME:-$HOME/.local/state}/agent-config/install/`.
+Unmanaged files are never overwritten.
 
 To enable the launchers in interactive Bash or Zsh, add to your startup file:
 

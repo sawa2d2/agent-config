@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+force=false
+for arg in "$@"; do
+  case "$arg" in
+    --force) force=true ;;
+    *) printf 'Usage: ./install [--force]\n' >&2; exit 2 ;;
+  esac
+done
+
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # Global links must outlive development worktrees removed by finalization.
 original_root=$(git -C "$repo_dir" worktree list --porcelain | sed -n '1s/^worktree //p')
@@ -8,7 +16,41 @@ if [[ "$original_root" != "$repo_dir" ]]; then
   printf 'Refusing global installation from a linked worktree: %s\nRun the installer from the persistent original checkout: %s/install\n' "$repo_dir" "$original_root" >&2
   exit 1
 fi
-git -C "$repo_dir" pull
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agent-config/install"
+state_file="$state_dir/$(printf '%s' "$repo_dir" | git hash-object --stdin)"
+# Always pull before comparing inputs, including on an unchanged rerun.
+if ! git -C "$repo_dir" pull; then
+  rm -f -- "$state_file"
+  exit 1
+fi
+
+# Match dotfiles' successful-install fingerprint: only clean, unchanged inputs
+# can reuse a success. --force also refreshes upstream tools and repairs outputs.
+install_key() {
+  git -C "$repo_dir" rev-parse HEAD
+  git -C "$repo_dir" hash-object "$repo_dir/install"
+  printf '%s\n' "$repo_dir" "$HOME" "${CODEX_HOME:-}" \
+    "${XDG_CONFIG_HOME:-}" "$PATH" "${AGENT_CONFIG_THEME_VARIANT:-}"
+  uname -sm
+  local tool theme_file
+  for tool in python3 rtk brew curl sha256sum shasum uv pipx specify nix claude pyright-langserver; do
+    command -v "$tool" || true
+  done
+  theme_file="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/theme"
+  if [[ -f "$theme_file" ]]; then
+    git -C "$repo_dir" hash-object "$theme_file"
+  fi
+}
+
+install_state=$(install_key | git hash-object --stdin)
+install_dirty=$(git -C "$repo_dir" status --porcelain --untracked-files=all)
+if [[ "$force" == false && -z "$install_dirty" && -f "$state_file" &&
+      $(cat "$state_file") == "$install_state" ]]; then
+  printf 'SKIP: installation unchanged (%s)\n' "$repo_dir"
+  exit 0
+fi
+# Invalidate the old success before any work: partial/dirty failures must retry.
+rm -f -- "$state_file"
 # Only registered checkouts establish ownership of another checkout's links.
 # Missing worktrees remain recognizable until Git prunes their registration.
 worktree_records=""
@@ -128,3 +170,12 @@ bash "$repo_dir/scripts/install-tools"
 bash "$repo_dir/scripts/install-nix-tools"
 # After install-nix-tools, which may provide the claude CLI on a new machine.
 bash "$repo_dir/scripts/install-claude-plugins"
+
+if [[ -z "$install_dirty" &&
+      -z $(git -C "$repo_dir" status --porcelain --untracked-files=all) &&
+      $(install_key | git hash-object --stdin) == "$install_state" ]]; then
+  mkdir -p -- "$state_dir"
+  state_tmp=$(mktemp "$state_file.XXXXXXXX")
+  printf '%s\n' "$install_state" > "$state_tmp"
+  mv -f -- "$state_tmp" "$state_file"
+fi
