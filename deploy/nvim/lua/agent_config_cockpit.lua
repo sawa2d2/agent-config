@@ -12,6 +12,9 @@ local function presentation(chat)
       and vim.api.nvim_win_get_buf(ui.winnr) == chat.bufnr
   end
   local function status()
+    -- Tab animation belongs to the conversation even when its window is hidden.
+    if activity ~= '' then frame = (frame or 0) % #frames + 1 end
+    chat._cockpit.spinner = activity ~= '' and frames[frame] or nil
     if visible() then
       vim.wo[ui.winnr].winbar = require('agent_config_usage').text(chat)
         .. (activity ~= '' and (' | ' .. activity) or '')
@@ -26,15 +29,14 @@ local function presentation(chat)
           format = vim.api.nvim_win_call(ui.winnr, vim.fn.DotfilesStatusline)
           vim.g.statusline_winid = previous
         end
-        frame = (frame or 0) % #frames + 1
         vim.wo[ui.winnr].statusline = format:gsub('%%m', '[' .. frames[frame] .. ']')
       elseif original then
         vim.wo[ui.winnr].statusline = original
         original = nil
       end
       vim.cmd('redrawstatus')
-      vim.cmd('redrawtabline')
     end
+    vim.cmd('redrawtabline')
   end
   function ui:is_following()
     return visible() and vim.api.nvim_win_call(self.winnr, function()

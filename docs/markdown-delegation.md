@@ -713,6 +713,8 @@ retained. Reports, worktrees and branches are never removed. No daemon or databa
 The cockpit spinner replaces the title-adjacent `%m` marker in the installed
 `DotfilesStatusline()` (normally `[-]` on the chat buffer), only in the chat window
 while a request is active. It restores the original statusline on finish/error/Stop.
+Conversation tabs display the same spinner frame during the request, including
+background tabs and hidden chat windows, using the existing presentation timer.
 Other expression-based statuslines are left intact; external Vim configuration is
 not modified.
 

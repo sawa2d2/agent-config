@@ -95,6 +95,11 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+local function tab_spinner(target)
+  local number = vim.api.nvim_tabpage_get_number(target._cockpit.tab)
+  local label = assert(module.tabline():match('%%' .. number .. 'T(.-)%%T'))
+  return label:match('%[([|/%-\\])%]')
+end
 if scenario == 'message-boundaries' then
   local previous = 'Previous workspace question\n## Me\n```markdown\n## Assistant\n```\nStill same message'
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_input_history.lua')(chat, previous, previous)
@@ -280,7 +285,13 @@ if scenario == 'tabs' then
   assert(chat.current_request)
   vim.api.nvim_set_current_tabpage(second_tab)
   assert(vim.api.nvim_buf_get_lines(second.bufnr, -2, -1, false)[1] == 'Second unsent draft')
-  assert(module.tabline():find(' *', 1, true), 'Running tab must have indicator')
+  assert(tab_spinner(chat), 'Running background tab must have a spinner')
+  assert(not tab_spinner(second) and not tab_spinner(parent), 'Idle tabs must not spin')
+  local frame = tab_spinner(chat)
+  -- A hidden chat window must not stop its conversation tab animation.
+  vim.api.nvim_win_set_buf(chat.ui.winnr, plan)
+  wait_for(function() return tab_spinner(chat) ~= frame end)
+  vim.api.nvim_win_set_buf(chat.ui.winnr, chat.bufnr)
   editor = second_editor
   vim.api.nvim_set_current_win(second_editor)
   local source_lines = registered
@@ -300,16 +311,27 @@ if scenario == 'tabs' then
   keys('VgD')
   wait_for(preview)
   keys('y')
+  wait_for(function() return second.current_request end)
+  assert(tab_spinner(chat) and tab_spinner(second), 'Concurrent conversations must both spin')
+  local focus = vim.api.nvim_get_current_win()
+  local cursor = vim.api.nvim_win_get_cursor(focus)
+  local first_frame, second_frame = tab_spinner(chat), tab_spinner(second)
+  wait_for(function() return tab_spinner(chat) ~= first_frame and tab_spinner(second) ~= second_frame end)
+  assert(vim.api.nvim_get_current_win() == focus and
+    vim.deep_equal(cursor, vim.api.nvim_win_get_cursor(focus)), 'Animation must preserve focus and cursor')
+  vim.fn.writefile({}, vim.env.TASK_BASE .. '/release-second')
   wait_for(function()
     local text = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
     return text:find(source_lines[8], 1, true) and not second.current_request
   end)
   assert(chat.current_request, 'Second conversation must run while first is pending')
+  assert(tab_spinner(chat) and not tab_spinner(second), 'Completion must stop only its own spinner')
   assert(vim.api.nvim_buf_get_lines(second.bufnr, -2, -1, false)[1] == 'Second unsent draft',
     vim.inspect(vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)))
   local before = vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)
   vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/release-previous')
   wait_for(function() return not chat.current_request end)
+  assert(not tab_spinner(chat) and not tab_spinner(second), 'Background completion must clear its spinner')
   assert(vim.api.nvim_get_current_tabpage() == second_tab, 'Background response must not switch tabs')
   assert(vim.deep_equal(before, vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)), 'Response leakage')
   assert(table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find('Only first conversation answer', 1, true))
@@ -547,6 +569,7 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   assert(vim.wo[chat.ui.winnr].winbar:find(' | Thinking...', 1, true))
   local spinner = vim.wo[chat.ui.winnr].statusline
   assert(spinner:find('[|]', 1, true), spinner)
+  assert(tab_spinner(chat), 'Submission must start the tab spinner immediately')
   wait_for(function() return vim.wo[chat.ui.winnr].statusline ~= spinner end)
   assert(chat.ui:is_following(), 'Submission must show the bottom even for auto_submit')
   if scenario == 'prompt-error' then
@@ -570,6 +593,7 @@ if scenario == 'activity' or scenario == 'prompt-error' then
     wait_for(function() return contains('Third output') and not chat.current_request end)
     assert(chat.ui:is_following() and vim.wo[chat.ui.winnr].winbar == require('agent_config_usage').text(chat))
   end
+  assert(not tab_spinner(chat), 'Completion or error must clear the tab spinner')
   assert(vim.wo[chat.ui.winnr].statusline == '%f %m%r %= %l:%c', 'Restore original statusline')
   vim.cmd('qa!')
   return
@@ -647,12 +671,14 @@ if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   chat:add_buf_message(message)
   chat:submit({ auto_submit = true })
   assert(vim.wo[chat.ui.winnr].winbar:find(' | Thinking...', 1, true), 'Submission must show activity immediately')
+  assert(tab_spinner(chat), 'Cancellation fixture must start with a spinning tab')
   wait_for(function() return chat.current_request and vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
   keys(vim.env.ACP_SCENARIO == 'cancel-insert' and 'i<C-c>' or '<C-c>')
   wait_for(function()
     return not chat.current_request and vim.fn.filereadable(vim.env.TASK_BASE .. '/cancelled') == 1
   end)
   assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
+  assert(not tab_spinner(chat), 'Cancellation must clear the tab spinner')
   assert(chat.acp_connection:is_connected() and chat.acp_connection.session_id == 'previous')
   assert(vim.fn.mode() == 'n' and vim.wo[chat.ui.winnr].winbar == require('agent_config_usage').text(chat))
   vim.cmd('qa!')

@@ -146,6 +146,11 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
                                                 content=dict(type='text', text='Only first conversation answer'))))), flush=True)
+        if scenario == 'tabs' and session_id != 'previous':
+            deadline = time.monotonic() + 10
+            while not os.path.exists(os.environ['TASK_BASE'] + '/release-second'):
+                if time.monotonic() > deadline: raise AssertionError('Second chat not released')
+                time.sleep(0.01)
         if scenario == 'live-input':
             number = sum(json.loads(line)['method'] == 'session/prompt'
                          for line in open(os.environ['TASK_BASE'] + '/acp.log'))

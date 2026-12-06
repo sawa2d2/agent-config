@@ -23,7 +23,7 @@ function M.tabline()
       name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
       local selected = tab == vim.api.nvim_get_current_tabpage()
       table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'AgentCockpitTab') .. '# ' ..
-        name .. (target.current_request and ' *' or '') ..
+        name .. (target._cockpit.spinner and (' [' .. target._cockpit.spinner .. ']') or '') ..
         ((target._cockpit.recovered_workers or 0) > 0 and (' Recovered ' .. target._cockpit.recovered_workers) or '') ..
         (pending(target) > 0 and (' Queued ' .. pending(target)) or '') ..
         (target._cockpit.queue[1] and target._cockpit.queue[1].error and ' Failed' or '') .. ' %T')

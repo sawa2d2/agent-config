@@ -238,6 +238,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_ocp_tab_navigation(self):
         self.headless_nvim([('bob', case) for case in ('tab-navigation', 'tab-plan-view', 'tab-preserve-views')])
 
+    def test_ocp_tab_spinner(self):
+        self.headless_nvim([('bob', case) for case in ('tabs', 'activity', 'prompt-error', 'cancel-normal', 'cancel-insert')])
+
     def test_conversation_tabs(self):
         self.headless_nvim([('bob', 'tabs'), ('bob', 'message-boundaries')])
 
@@ -316,7 +319,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 log.unlink(missing_ok=True)
                 started = self.base/'started'
                 started.unlink(missing_ok=True)
-                for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous'):
+                for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous', 'release-second'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
                 if scenario == 'next-message':
