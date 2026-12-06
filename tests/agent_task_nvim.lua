@@ -109,6 +109,11 @@ if scenario == 'next-message' then
   vim.cmd('qa!')
   return
 end
+if scenario == 'tab-usage' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_usage.lua')(module, chat, wait_for)
+  vim.cmd('qa!')
+  return
+end
 if tab_checks then
   tab_checks.check(module, chat, keys, wait_for)
   vim.cmd('qa!')
@@ -539,20 +544,20 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   chat:add_message(message)
   chat:add_buf_message(message)
   chat:submit({ auto_submit = true })
-  assert(vim.wo[chat.ui.winnr].winbar == 'Thinking...')
+  assert(vim.wo[chat.ui.winnr].winbar:find(' | Thinking...', 1, true))
   local spinner = vim.wo[chat.ui.winnr].statusline
   assert(spinner:find('[|]', 1, true), spinner)
   wait_for(function() return vim.wo[chat.ui.winnr].statusline ~= spinner end)
   assert(chat.ui:is_following(), 'Submission must show the bottom even for auto_submit')
   if scenario == 'prompt-error' then
     wait_for(function() return not chat.current_request end)
-    assert(vim.wo[chat.ui.winnr].winbar == '', 'Errors must clear activity')
+    assert(vim.wo[chat.ui.winnr].winbar == require('agent_config_usage').text(chat), 'Errors must clear activity')
   else
     local function contains(text)
       return table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find(text, 1, true)
     end
     wait_for(function() return contains('output 79') end)
-    assert(vim.wo[chat.ui.winnr].winbar == 'Processing...', 'Streaming is still processing')
+    assert(vim.wo[chat.ui.winnr].winbar:find(' | Processing...', 1, true), 'Streaming is still processing')
     assert(chat.ui:is_following(), 'Follow incoming output from the bottom')
     keys('gg')
     vim.cmd('redraw')
@@ -560,10 +565,10 @@ if scenario == 'activity' or scenario == 'prompt-error' then
     vim.fn.writefile({}, vim.env.TASK_BASE .. '/continue-1')
     wait_for(function() return contains('Second output') end)
     assert(chat.ui:is_following(), 'Incoming output must return to latest even after scrolling up')
-    assert(vim.wo[chat.ui.winnr].winbar == 'Processing...')
+    assert(vim.wo[chat.ui.winnr].winbar:find(' | Processing...', 1, true))
     vim.fn.writefile({}, vim.env.TASK_BASE .. '/continue-2')
     wait_for(function() return contains('Third output') and not chat.current_request end)
-    assert(chat.ui:is_following() and vim.wo[chat.ui.winnr].winbar == '')
+    assert(chat.ui:is_following() and vim.wo[chat.ui.winnr].winbar == require('agent_config_usage').text(chat))
   end
   assert(vim.wo[chat.ui.winnr].statusline == '%f %m%r %= %l:%c', 'Restore original statusline')
   vim.cmd('qa!')
@@ -641,7 +646,7 @@ if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   chat:add_message(message)
   chat:add_buf_message(message)
   chat:submit({ auto_submit = true })
-  assert(vim.wo[chat.ui.winnr].winbar == 'Thinking...', 'Submission must show activity immediately')
+  assert(vim.wo[chat.ui.winnr].winbar:find(' | Thinking...', 1, true), 'Submission must show activity immediately')
   wait_for(function() return chat.current_request and vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
   keys(vim.env.ACP_SCENARIO == 'cancel-insert' and 'i<C-c>' or '<C-c>')
   wait_for(function()
@@ -649,7 +654,7 @@ if vim.env.ACP_SCENARIO:find('cancel-', 1, true) == 1 then
   end)
   assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
   assert(chat.acp_connection:is_connected() and chat.acp_connection.session_id == 'previous')
-  assert(vim.fn.mode() == 'n' and vim.wo[chat.ui.winnr].winbar == '')
+  assert(vim.fn.mode() == 'n' and vim.wo[chat.ui.winnr].winbar == require('agent_config_usage').text(chat))
   vim.cmd('qa!')
   return
 end

@@ -96,6 +96,10 @@ for line in sys.stdin:
             if scenario == 'message-boundaries': text += '\n## Me\n```markdown\n## Assistant\n```\nStill same message'
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate=kind, content=dict(type='text', text=text))))), flush=True)
+        if scenario == 'tab-usage':
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                sessionId=session_id, update=dict(sessionUpdate='usage_update', used=123, size=1000,
+                    cost=dict(amount=0.25, currency='USD'))))), flush=True)
         result = {}
     elif method == 'session/prompt':
         assert params['sessionId'] == session_id

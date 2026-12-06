@@ -34,6 +34,25 @@ each retains its own ACP connection, history and unsent draft. New conversations
 always create a new ACP session, including while another response is running.
 Manual tabs do not create or register headings.
 
+The left chat's sticky winbar shows the latest ACP session usage alongside activity:
+`Ctx: used/size tok | Cost: amount unit`. Context is the provider's current-context
+snapshot, not total session token consumption. Cost is the provider-reported
+cumulative session cost, not a bill or remaining balance; its currency/credit unit
+is preserved. Missing data stays `unavailable`, including before the first update
+and after a session reset. Each conversation owns its own snapshot; updates do not
+switch tabs, move editor focus, or enter chat history. No extra polling or model
+requests are made.
+
+Provider inspection: installed codex-acp 2.8.0 emits context used/size without cost;
+claude-agent-acp 0.84.0 emits context and USD cost when available. The inspected Bob
+ACP implementation does not emit usage updates (its schema recognizes them), so
+context/cost remain unavailable there; Bob also shows `Coins: unavailable`. Bob's
+local database records task cost and request context tokens, but those are not a
+coin balance and this minimal ACP display does not query that database. Cumulative
+session token totals and coin balances are not supplied by this usage-update path.
+Resumed conversations remain unavailable unless the provider replays usage.
+See the [ACP usage-update contract](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/prompt-turn.mdx#session-usage-updates).
+
 A selection under a Markdown `###` heading opens/reuses that section's conversation
 and visibly switches to it. A later heading of level 1–3 ends the section;
 level 4–6 headings stay inside it, and fenced-code headings are ignored. Outside

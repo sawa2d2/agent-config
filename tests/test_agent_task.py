@@ -232,6 +232,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_automatic_worker_logs(self):
         self.headless_nvim([('codex', 'worker-logs')])
 
+    def test_ocp_session_usage(self):
+        self.headless_nvim([(agent, 'tab-usage') for agent in ('bob', 'codex', 'claude')])
+
     def test_ocp_tab_navigation(self):
         self.headless_nvim([('bob', case) for case in ('tab-navigation', 'tab-plan-view', 'tab-preserve-views')])
 
@@ -363,7 +366,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 4, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 4 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input'))))
+                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 4 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))

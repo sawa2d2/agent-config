@@ -13,7 +13,8 @@ local function presentation(chat)
   end
   local function status()
     if visible() then
-      vim.wo[ui.winnr].winbar = activity
+      vim.wo[ui.winnr].winbar = require('agent_config_usage').text(chat)
+        .. (activity ~= '' and (' | ' .. activity) or '')
       if activity ~= '' then
         original = original or vim.wo[ui.winnr].statusline
         local format = original
@@ -77,7 +78,7 @@ local function presentation(chat)
   vim.api.nvim_create_autocmd('User', {
     group = group,
     pattern = { 'CodeCompanionRequestStreaming', 'CodeCompanionRequestFinished',
-      'CodeCompanionChatDone', 'CodeCompanionChatStopped' },
+      'CodeCompanionChatDone', 'CodeCompanionChatStopped', 'CodeCompanionChatCleared' },
     callback = function(event)
       if not event.data or event.data.bufnr ~= chat.bufnr then return end
       activity = event.match == 'CodeCompanionRequestStreaming' and 'Processing...' or ''
@@ -87,6 +88,10 @@ local function presentation(chat)
       status()
     end,
   })
+  vim.api.nvim_create_autocmd({ 'BufWinEnter', 'TabEnter' }, {
+    group = group, callback = status,
+  })
+  status()
   vim.api.nvim_create_autocmd('BufWipeout', {
     group = group, buffer = chat.bufnr, once = true,
     callback = function()
@@ -94,6 +99,7 @@ local function presentation(chat)
       vim.api.nvim_del_augroup_by_id(group)
     end,
   })
+  return status
 end
 
 local function section_directory(adapter)
@@ -111,7 +117,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     or ((vim.env.XDG_RUNTIME_DIR or (vim.env.HOME .. '/.cache')) .. '/agent-approval')
   chat._cockpit.approval_dir = approval_dir
   require('agent_config_input').attach(chat)
-  presentation(chat)
+  local refresh_usage = presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
   local job = connection.methods.job
   connection.methods.job = function(command, opts, callback)
@@ -125,6 +131,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     return job(command, opts, callback)
   end
   chat.acp_connection = connection
+  require('agent_config_usage').attach(chat, refresh_usage)
   connection._agent_config_workspace = workspace
   -- Upstream session/load silently falls back to session/new on failure.
   -- Override only this connection's establishment boundary to make resume strict
@@ -253,6 +260,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     self.session_id = latest and latest.sessionId or result.sessionId
     local ok, err = pcall(require('agent_config_progress').origin, chat)
     if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end
+    refresh_usage()
     return true
   end
 end
