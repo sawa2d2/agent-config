@@ -144,8 +144,9 @@ end
 
 -- Opening authenticates/resumes ACP, but never submits a user message.
 function M.open(fresh, section_key, resume_origin)
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' then notify('Model startup disabled by --no-llm'); return end
   local chat = active()
-  local chosen = vim.env.AGENT_CONFIG_ACP_AGENT
+  local chosen = resume_origin and resume_origin.adapter or vim.env.AGENT_CONFIG_ACP_AGENT
   if chosen == 'claude' then chosen = 'claude_code' end
   if chosen ~= 'bob' and chosen ~= 'claude_code' and chosen ~= 'codex' then
     notify('set AGENT_CONFIG_ACP_AGENT={codex|claude|bob} before launching Neovim'); return
@@ -261,6 +262,7 @@ function M.open(fresh, section_key, resume_origin)
   end
   vim.o.showtabline = 2
   require('agent_config_progress').watch(chat)
+  require('agent_config_actions').watch(workspace, editor)
   _G.AgentCockpitNew = M.new
   _G.AgentCockpitTabline = M.tabline
   vim.o.tabline = '%!v:lua.AgentCockpitTabline()'
@@ -317,6 +319,15 @@ function M.open(fresh, section_key, resume_origin)
         end, vim.api.nvim_list_wins())
         local only_chat = #windows == 1 and vim.api.nvim_win_get_buf(windows[1]) == target.bufnr
         conversations[tab] = nil
+        -- Shared action buffer survives other tabs, but this view belongs to
+        -- the closing notes/chat layout.
+        if vim.api.nvim_tabpage_is_valid(tab) then
+          for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+            if vim.b[vim.api.nvim_win_get_buf(win)].agent_config_actions then
+              vim.api.nvim_win_close(win, true)
+            end
+          end
+        end
         if vim.api.nvim_buf_is_valid(target.bufnr) then target:close() end
         if vim.api.nvim_win_is_valid(editor) then
           vim.api.nvim_set_current_win(editor)
@@ -334,6 +345,9 @@ end
 
 -- Match all three durable identity fields. Never route by a title, task or pane.
 function M.focus_origin(identity)
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' then
+    notify('Reply: ' .. identity.adapter .. ' / ' .. identity.session .. '; reopen plan without --no-llm to reply'); return
+  end
   for tab, target in pairs(conversations) do
     local connection = target.acp_connection
     if vim.api.nvim_tabpage_is_valid(tab) and connection and
@@ -344,10 +358,8 @@ function M.focus_origin(identity)
       return target
     end
   end
-  local adapter = vim.env.AGENT_CONFIG_ACP_AGENT
-  if adapter == 'claude' then adapter = 'claude_code' end
-  if identity.workspace ~= workspace or identity.adapter ~= adapter then
-    notify('Action belongs to another workspace/adapter; nothing sent'); return
+  if identity.workspace ~= workspace then
+    notify('Action belongs to another workspace; nothing sent'); return
   end
   vim.cmd('tabnew')
   vim.api.nvim_win_set_buf(0, plan_buffer)
@@ -358,6 +370,15 @@ end
 
 -- Startup restores saved section sessions without routing a selection or sending.
 function M.start()
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' then
+    workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
+    plan_buffer = vim.api.nvim_get_current_buf()
+    require('agent_config_plan').setup(plan_buffer)
+    local editor = vim.api.nvim_get_current_win()
+    require('agent_config_actions').watch(workspace, editor)
+    vim.api.nvim_set_current_win(editor)
+    return
+  end
   local chat = M.open()
   if not chat then return end
   local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)

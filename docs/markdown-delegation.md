@@ -482,9 +482,9 @@ workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settin
 
 ## Action Required
 
-Each cockpit tab shows **Action Required** immediately right of worker logs,
-below the conversation; the notes column is unchanged. Entries cover all exact
-origins in this workspace/adapter, so pending decisions in other conversations
+Each cockpit tab shows the same **Action Required** buffer below the plan/notes,
+while worker logs stay below the conversation. Entries cover all exact
+origins in this workspace across all adapters, so pending decisions in other conversations
 remain visible. The compact read-only pane wraps on narrow layouts and scrolls
 normally. Enter on an item's title, request, or reply line opens that exact ACP
 conversation (loading its saved session if necessary). It never inserts text,
@@ -787,3 +787,25 @@ These operations add no merge permission and never automatically finalize.
 Focused checks: `python3 tests/test_plan_progress.py -q` exercises identity,
 state/action correspondence, action updates/resolution, legacy tasks, edited
 projection conflicts, neighboring content, and live unsaved Neovim buffers.
+
+
+### Accepted chat work and notes-only editing
+
+The coordinator records independently actionable, user-authorized chat work it
+accepts with `plan add TEXT`, retaining original wording or a clearly labeled
+derived description. Discussion alone is not authorization. Check relevant
+existing entries for semantic duplicates; exact unchecked entries (including
+existing task markers) are not appended again. A running cockpit receives the
+addition through its editor, preserving unsaved changes and existing identities.
+If editor recording fails, reconcile it before retrying; do not overwrite the
+file directly. Discovered real TODOs remain for the user to retain or delete.
+Recording does not bind a task or complete branch work. Existing authorized
+`agent-task finish` history/archival rules remain unchanged.
+
+`plan --no-llm` (also `plan edit --no-llm`) opens the plan and common Action
+Required list without CodeCompanion, ACP or an orchestrator. The normal `plan`
+default remains unchanged and both modes share existing editor coordination.
+In notes-only mode, action selection reports its exact reply adapter/session;
+it does not start a model. Reopen without `--no-llm` to reply. The common list
+uses one watcher per editor, not one per conversation, and retains the same
+explicit action IDs and resolve semantics.

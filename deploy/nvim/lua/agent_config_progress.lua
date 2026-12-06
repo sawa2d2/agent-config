@@ -47,7 +47,6 @@ function M.watch(target)
   vim.wo[window].winbar = 'Worker logs (human only)'
   api.nvim_win_set_height(window, 8)
   vim.wo[window].number, vim.wo[window].relativenumber = false, false
-  require('agent_config_actions').watch(target, window)
   local timer = vim.uv.new_timer()
   local busy, stopped = false, false
   local displayed_lines

@@ -39,6 +39,7 @@ local close
 progress.watch({ bufnr = composer, ui = { winnr = api.nvim_get_current_win() },
   adapter = { name = 'codex' }, acp_connection = { session_id = 'test' },
   add_callback = function(_, event, callback) assert(event == 'on_closed'); close = callback end })
+require('agent_config_actions').watch('/workspace', editor)
 local logs, actions, log_window, action_window
 for _, win in ipairs(api.nvim_list_wins()) do
   local buf = api.nvim_win_get_buf(win)

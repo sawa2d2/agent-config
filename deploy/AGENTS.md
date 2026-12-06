@@ -68,6 +68,10 @@ These govern all coding and maintenance work and override the process any skill,
 - Explain consequential decisions and deviations from existing workflows.
 - Summarize changes, verification results, and remaining limitations.
 
+## Cockpit accepted work
+
+- Record independently actionable chat work accepted by the coordinator after user authorization in the user's `plan.md` using `plan add TEXT`. Keep original wording or label a derived description clearly. Check relevant existing entries for semantic duplicates; the command preserves live unsaved edits and skips exact duplicates. Discussion alone is not authorized work. Recording does not create a plan binding; only an explicit plan task ID permits association. Worker completion must not archive work; retain the existing authorized finalization/history mechanism.
+
 ## Cockpit Action Required
 
 - When an exact OCP origin is supplied, maintain user-action entries with `agent-task action` (JSON on stdin). Before asking for merge approval, implementation permission, a specification/design decision, or real user verification, send `{"op":"set","origin":"/exact/origin.json","title":"Task title","category":"decision","request":"Exact requested decision/action"}`. Categories are `merge`, `permission`, `decision`, `verification`. For verification include the operation and expected result; do not request synthetic checks already automated.

@@ -53,6 +53,13 @@ Existing task records are authoritative; HTML comments are only projections.
 No explicit plan ID means no association or progress update. Leave legacy ID-only
 tasks alone until their actual state is established. The owning editor preserves
 unsaved changes; if projection fails, report it and retry after reconciliation.
+Record independently actionable chat work that the user authorized and the
+coordinator accepted in the user's plan.md using `plan add TEXT`. Preserve the
+original user wording, or explicitly label a derived description. Check relevant
+existing entries to avoid semantic duplicates; the command skips exact duplicates
+and uses the owning editor to preserve unsaved edits. Mere discussion is not
+accepted work or permission to implement. Recording does not create a task ID,
+plan binding, or completion; never infer those from prose.
 Append newly discovered TODOs or unresolved follow-up work to the user's plan.md
 with enough context to resume, preserving editor buffers and user edits and
 avoiding duplicate entries. Record only real new follow-ups, not task history.
@@ -111,7 +118,7 @@ def send(task, completion=None):
                                     ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))
 
 
-def edit():
+def edit(no_llm=False):
     home = workspace()
     note = home / "plan.md"
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
@@ -170,10 +177,10 @@ def edit():
         owner.seek(0)
         owner.truncate()
         server = str(state / (identity[:16] + ".sock"))
-        json.dump(running, owner)
+        json.dump(dict(running, source=str(note.resolve()), server=server), owner)
         owner.flush()
         # Keep the lock for the editor's lifetime; process exit releases it.
-        return open_editor(home, note, server)
+        return open_editor(home, note, server, no_llm)
 
 
 def pane_session(running):
@@ -209,10 +216,11 @@ def existing_pane(running, session=None):
     return 0
 
 
-def open_editor(home, note, server):
+def open_editor(home, note, server, no_llm=False):
     cli = Path(__file__).resolve().parent.parent / "bin/agent-task"
     env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
-               AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"))
+               AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"),
+               AGENT_CONFIG_NO_LLM="1" if no_llm else "0")
     # Only this editor gets the development runtime and CLI.
     env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
     # Session restoration runs on VimEnter and can close an earlier chat split.
@@ -222,3 +230,32 @@ def open_editor(home, note, server):
                             "-c", "autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').start() end)",
                             str(note)],
                            cwd=home, env=env)
+
+
+def record_in_editor(path, text):
+    """Use the existing editor owner, never overwrite a live plan buffer."""
+    state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
+    owners = []
+    for lock in state.glob('*.lock'):
+        with lock.open('r') as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                owner = json.load(stream)
+                if owner.get('source') != str(path.resolve()):
+                    # Older owners cannot safely identify their live buffer.
+                    if not owner.get('source'):
+                        raise ValueError('Existing cockpit lacks recording support; restart it before plan add')
+                    continue
+                owners.append(owner)
+    if len(owners) > 1:
+        raise ValueError('Multiple editors own this plan; close extra editors before plan add')
+    if not owners:
+        return False
+    payload = json.dumps(dict(source=str(path.resolve()), text=text), ensure_ascii=False)
+    expression = "luaeval(\"require('agent_config_plan').add(_A)\", " + json.dumps(payload) + ")"
+    result = subprocess.run(['nvim', '--server', owners[0]['server'], '--remote-expr', expression],
+                            capture_output=True, text=True, timeout=10)
+    if result.returncode or result.stdout.strip() != 'ok':
+        raise ValueError('Plan editor recording failed: ' + result.stdout + result.stderr)
+    return True

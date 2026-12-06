@@ -3,23 +3,29 @@ local M = {}
 local categories = { merge = 'Merge approval', permission = 'Implementation permission',
   decision = 'Specification/design decision', verification = 'Real verification' }
 
-function M.watch(target, log_window)
+local shared
+function M.watch(workspace, editor)
   local api = vim.api
+  local function display(buffer)
+    local window
+    api.nvim_win_call(editor, function()
+      vim.cmd('belowright split')
+      window = api.nvim_get_current_win()
+      api.nvim_win_set_buf(window, buffer)
+    end)
+    vim.wo[window].winbar = 'Action Required'
+    vim.wo[window].number, vim.wo[window].relativenumber = false, false
+    vim.wo[window].wrap = true
+  end
+  if shared and api.nvim_buf_is_valid(shared) then display(shared); return end
   local buffer = api.nvim_create_buf(false, true)
+  shared = buffer
   vim.bo[buffer].bufhidden = 'hide'
   vim.bo[buffer].undolevels = -1
   vim.bo[buffer].modifiable = false
   vim.b[buffer].agent_config_human_only = true
   vim.b[buffer].agent_config_actions = true
-  local window
-  api.nvim_win_call(log_window, function()
-    vim.cmd('belowright vsplit')
-    window = api.nvim_get_current_win()
-    api.nvim_win_set_buf(window, buffer)
-  end)
-  vim.wo[window].winbar = 'Action Required'
-  vim.wo[window].number, vim.wo[window].relativenumber = false, false
-  vim.wo[window].wrap = true
+  display(buffer)
   local rows, busy, stopped = {}, false, false
   local timer = vim.uv.new_timer()
   local displayed_lines
@@ -42,19 +48,15 @@ function M.watch(target, log_window)
     if stopped then return end
     stopped = true
     timer:stop(); timer:close()
-    if api.nvim_win_is_valid(window) then pcall(api.nvim_win_close, window, true) end
-    if api.nvim_buf_is_valid(buffer) then api.nvim_buf_delete(buffer, { force = true }) end
+    shared = nil
   end
-  target:add_callback('on_closed', stop)
-  api.nvim_create_autocmd('BufWipeout', { buffer = target.bufnr, once = true, callback = stop })
+  api.nvim_create_autocmd('BufWipeout', { buffer = buffer, once = true, callback = stop })
   local function refresh()
     if stopped or busy then return end
-    local connection = target.acp_connection
-    if not connection then return end
     busy = true
     local ok, err = pcall(vim.system, { 'agent-task', 'action' }, {
       text = true, stdin = vim.json.encode({ op = 'list', directory = require('agent_config_progress').directory(),
-        workspace = connection._agent_config_workspace, adapter = target.adapter.name }),
+        workspace = workspace }),
     }, function(result)
       vim.schedule(function()
         busy = false

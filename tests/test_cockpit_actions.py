@@ -16,14 +16,14 @@ class Actions(unittest.TestCase):
             base = Path(directory)
             origins = base / 'origins'
             origins.mkdir()
-            def origin(session):
-                identity = [directory, 'codex', session]
+            def origin(session, adapter='codex'):
+                identity = [directory, adapter, session]
                 key = hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
                 path = origins / (key + '.json')
                 path.write_text(json.dumps(dict(zip(('workspace', 'adapter', 'session'), identity))))
                 return str(path)
             first = origin('11111111-1111-1111-1111-111111111111')
-            second = origin('22222222-2222-2222-2222-222222222222')
+            second = origin('22222222-2222-2222-2222-222222222222', 'claude_code')
             env = dict(os.environ, AGENT_CONFIG_OCP_ORIGINS=str(origins),
                        AGENT_CONFIG_OCP_WORKSPACE=directory, AGENT_CONFIG_OCP_ADAPTER='codex',
                        CODEX_THREAD_ID='11111111-1111-1111-1111-111111111111')
@@ -49,6 +49,7 @@ class Actions(unittest.TestCase):
             call(False, op='resolve', id=item['id'])
             call(op='resolve', id=item['id'], resolution='Handled verification result')
             self.assertEqual([x['id'] for x in listing()], [other['id']])
+            self.assertEqual(listing()[0]['destination']['adapter'], 'claude_code')
             # A new process restores persisted state; no status/log inference.
             record = json.loads((Path(first + '.actions') / (item['id'] + '.json')).read_text())
             self.assertEqual(record['status'], 'resolved')

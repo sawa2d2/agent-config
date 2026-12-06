@@ -2,6 +2,8 @@
 """Plan entry point and subtree completion, using only temporary notes."""
 from datetime import datetime
 import os
+import fcntl
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,6 +22,7 @@ class PlanCLI(unittest.TestCase):
         self.plan = self.workspace / 'plan.md'
         self.done = self.base / 'done.md'
         self.env = dict(os.environ, HOME=str(self.base), PLAN_FILE=str(self.plan),
+                        XDG_STATE_HOME=str(self.base / "state"),
                         DONE_FILE=str(self.done), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace),
                         PATH=str(self.base) + os.pathsep + os.environ['PATH'])
         command = self.base / 'agent-task'
@@ -41,6 +44,32 @@ class PlanCLI(unittest.TestCase):
         self.assertEqual(self.call('path').stdout, str(self.plan) + '\n')
         self.env['PLAN_FILE'] = str(self.base / 'different.md')
         self.assertNotEqual(self.call().returncode, 0)
+
+    def test_no_llm_forwarding(self):
+        for args in (('--no-llm',), ('edit', '--no-llm'), ('--no-llm', 'edit')):
+            result = self.call(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.base / 'invoked').read_text(), 'edit\n--no-llm\n')
+        self.assertNotEqual(self.call('--no-llm', 'add', 'task').returncode, 0)
+
+    def test_add_does_not_fall_back_from_unavailable_editor(self):
+        self.plan.write_text('# Keep disk unchanged\n')
+        state = self.base / 'state/agent-config/cockpit'
+        state.mkdir(parents=True)
+        with (state / 'owner.lock').open('w') as owner:
+            json.dump(dict(source=str(self.plan), server=str(self.base / 'missing.sock')), owner)
+            owner.flush()
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            result = self.call('add', 'accepted')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Plan editor recording failed', result.stderr)
+            self.assertEqual(self.plan.read_text(), '# Keep disk unchanged\n')
+
+    def test_add_skips_existing_identity(self):
+        original = '- [ ] same <!-- agent-task:' + 'a' * 32 + ' -->\n'
+        self.plan.write_text(original)
+        self.assertEqual(self.call('add', 'same').returncode, 0)
+        self.assertEqual(self.plan.read_text(), original)
 
     def test_done_preserves_subtree_and_moves_only_first_exact_match(self):
         before = '# Plan\n\n## Next\n'

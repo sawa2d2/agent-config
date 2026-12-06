@@ -169,6 +169,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                 cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_notes_only_cli(self):
+        result = subprocess.run(['python3', str(ROOT / 'tests/test_plan_no_llm.py'), '-q'],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_headless_nvim(self):
         self.headless_nvim()
 
@@ -314,7 +319,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                              'Closing the editor must not control tmux workers')
                 command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
                            'claude_code': 'claude-agent-acp'}[choice]
-                self.assertEqual(Path(started.read_text()).name, command)
+                self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
                 if scenario == 'actions':

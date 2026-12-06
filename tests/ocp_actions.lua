@@ -15,10 +15,9 @@ end
 local buffer, window = view(first, 'agent_config_actions')
 local logs, log_window = view(first, 'agent_config_worker_logs')
 local function layout()
-  local pos, log_pos = api.nvim_win_get_position(window), api.nvim_win_get_position(log_window)
-  assert(pos[1] == log_pos[1] and pos[2] == log_pos[2] + api.nvim_win_get_width(log_window) + 1,
-    'Actions must be immediately right of logs')
-  assert(pos[2] < api.nvim_win_get_position(first._cockpit.editor)[2], 'Keep notes on the right')
+  local pos = api.nvim_win_get_position(window)
+  local notes = api.nvim_win_get_position(first._cockpit.editor)
+  assert(pos[2] == notes[2] and pos[1] > notes[1], 'Actions must be below notes')
 end
 layout()
 vim.o.columns = 60
@@ -37,9 +36,12 @@ assert(item.worker == nil and item.plan == nil)
 wait(function() return text(buffer):find('May I implement', 1, true) end)
 assert(text(buffer):find('Implementation permission', 1, true) and text(buffer):find('Reply: codex / previous', 1, true))
 assert(vim.fn.isdirectory(origin .. '.workers') == 0, 'Pre-worker item requires no worker')
+vim.env.AGENT_CONFIG_ACP_AGENT = 'claude'
 local second = assert(module.new())
+vim.env.AGENT_CONFIG_ACP_AGENT = 'codex'
 wait(function() return second.acp_connection:is_connected() end)
 local other_buffer, other_window = view(second, 'agent_config_actions')
+assert(other_buffer == buffer, 'All tabs share one action buffer')
 local other_origin = origins.origin(second)
 local other = action({ op = 'set', origin = other_origin, title = 'Other decision',
   category = 'decision', request = 'Choose CSV or JSON.' })
@@ -86,7 +88,7 @@ action({ op = 'resolve', origin = origin, id = item.id, resolution = 'Handled us
 wait(function() return not text(buffer):find('Before delegation', 1, true) and text(buffer):find('Other decision', 1, true) end)
 assert(#listing() == 1 and listing()[1].id == other.id)
 -- Persisted entry with an absent tab restores its exact saved session, no new session.
-local saved_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'codex', session = 'saved-action-session' }
+local saved_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'claude_code', session = 'saved-action-session' }
 local saved_origin = origins.directory() .. '/' .. vim.fn.sha256(vim.json.encode({ saved_identity.workspace, saved_identity.adapter, saved_identity.session })) .. '.json'
 vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
 local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'merge', request = 'Review the exact target before approval.' })
@@ -95,6 +97,7 @@ select(window, 'Restored discussion')
 local restored = module.open()
 wait(function() return restored.acp_connection:is_connected() end)
 assert(restored.acp_connection.session_id == 'saved-action-session')
+assert(restored.adapter.name == 'claude_code')
 assert(not restored.current_request and #restored._cockpit.queue == 0)
 local restored_buffer = view(restored, 'agent_config_actions')
 wait(function() return text(restored_buffer):find('Restored discussion', 1, true) end)

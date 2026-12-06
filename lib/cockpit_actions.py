@@ -84,13 +84,13 @@ def window(name, task_id):
 def command(request):
     op = request['op']
     if op == 'list':
-        # Scope by the exact workspace/adapter, not by the selected tab or plan.
+        # One workspace list across adapters, independent of selected tab or plan.
         selected = origin(request) if request.get('origin') else None
         paths = [Path(selected)] if selected else sorted(Path(request['directory']).glob('*.json'))
         items = []
         for path in paths:
             identity = read(path)
-            if not selected and (identity['workspace'] != request['workspace'] or identity['adapter'] != request['adapter']):
+            if not selected and (identity['workspace'] != request['workspace']):
                 continue
             name = worker_log.origin(sys.modules[__name__], str(path))
             for entry in sorted(Path(name + '.actions').glob('*.json')):

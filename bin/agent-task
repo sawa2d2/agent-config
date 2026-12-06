@@ -148,8 +148,8 @@ def main():
             return 0
         if action in ("migrate-history", "reconcile-worker", "complete-worker", "bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):
             return plan_completion.command(action, sys.argv[2:])
-        if action == "edit" and len(sys.argv) == 2:
-            return edit()
+        if action == "edit" and sys.argv[2:] in ([], ["--no-llm"]):
+            return edit(no_llm="--no-llm" in sys.argv[2:])
         require(action in ("prepare", "send") and len(sys.argv) == 2,
                 "Usage: agent-task edit | progress|project < progress.json | action < action.json | prepare|send < request.json | list | bind|complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
         data = json.load(sys.stdin)
