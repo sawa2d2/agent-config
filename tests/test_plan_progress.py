@@ -44,6 +44,19 @@ class Progress(unittest.TestCase):
         request.update(values)
         return cockpit_actions.command(request)
 
+    def test_explicit_continuation_authorization(self):
+        for extra in (dict(authorized=True), dict(authorized=False),
+                      dict(authorized=True, origin=str(self.origin), actor='worker')):
+            with self.assertRaises(ValueError):
+                self.set(**extra)
+        data = self.set(authorized=True, origin=str(self.origin))
+        self.assertEqual(data['continuation_origin'], str(self.origin))
+        self.assertTrue(data['progress']['authorized'])
+        self.assertNotIn('binding', data)
+        data = self.set()
+        self.assertNotIn('authorized', data['progress'])
+        self.assertEqual(data['continuation_origin'], str(self.origin))
+
     def test_identity_roundtrip_and_neighbors(self):
         self.assertEqual(self.project(), self.original)
         self.set()

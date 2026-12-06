@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / 'lib'))
 import cockpit_actions as api
 import plan_completion as plans
 import work_continuation as continuation
+import plan_progress
 
 
 class Continuation(unittest.TestCase):
@@ -39,7 +40,7 @@ class Continuation(unittest.TestCase):
         path.write_text(json.dumps(data))
 
     def call(self, action='continue', **extra):
-        return continuation.command(api, action, dict(origin=str(self.origin), **extra))
+        return continuation.command(api, action, dict(origin=str(self.origin), token="test-request", **extra))
 
     def task(self, **progress):
         identity = 'c'*32
@@ -68,11 +69,13 @@ class Continuation(unittest.TestCase):
         self.worker['report']['reported_at'] = 'two'
         self.worker['notifications'][0]['reported_at'] = 'two'
         self.save(self.ledger, self.worker)
-        self.assertEqual(len(self.call()['items']), 1)
+        self.assertEqual(self.call()['items'], [])
         self.assertFalse(self.call('continue-check', revisions=revisions))
+        self.assertTrue(self.call('continue-release'))
+        self.assertEqual(len(self.call()['items']), 1)
 
     def test_competing_editors_claim_once(self):
-        request = dict(origin=str(self.origin), revisions=[i['revision'] for i in self.call()['items']])
+        request = dict(origin=str(self.origin), token="race", revisions=[i['revision'] for i in self.call()['items']])
         def claim():
             result = subprocess.run([str(ROOT/'bin/codex-delegate'), '--ocp', 'continue-claim'],
                                     input=json.dumps(request), capture_output=True, text=True)
@@ -81,6 +84,79 @@ class Continuation(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: claim(), range(2)))
         self.assertEqual(sorted(results), [False, True])
+
+    def test_coordinator_without_worker_requires_explicit_owner_authorization(self):
+        self.worker['notifications'] = []
+        self.save(self.ledger, self.worker)
+        identity = 'f'*32
+        self.save(plans.record(identity), dict(id=identity))
+        request = dict(id=identity, state='pending', actor='coordinator',
+                       summary='Authorized checks remain', next='Run checks')
+        plan_progress.set_progress(request)
+        self.assertEqual(self.call()['items'], [])
+        plan_progress.set_progress(dict(request, authorized=True, origin=str(self.origin)))
+        items = self.call()['items']
+        self.assertEqual([item['plan'] for item in items], [identity])
+        self.assertNotIn('worker', items[0])
+        # Unrelated unassociated approval must not block explicitly owned work.
+        self.save(Path(str(self.origin)+'.actions') / ('e'*32+'.json'),
+                  dict(origin=str(self.origin), status='open'))
+        self.assertEqual(len(self.call()['items']), 1)
+        other = self.root / 'other.json'
+        self.save(other, dict(workspace=str(self.root), adapter='codex', session='other'))
+        self.assertEqual(continuation.command(api, 'continue', dict(origin=str(other)))['items'], [])
+        with self.assertRaisesRegex(ValueError, 'transferred'):
+            plan_progress.set_progress(dict(request, authorized=True, origin=str(other)))
+        for state, actor in [('blocked', 'coordinator'), ('running', 'worker')]:
+            plan_progress.set_progress(dict(request, state=state, actor=actor))
+            self.assertEqual(self.call()['items'], [])
+        plan_progress.set_progress(request)
+        self.assertEqual(self.call()['items'], [], 'authorization must be explicit for the next step')
+
+    def test_bound_coordinator_without_worker_and_other_origin_are_distinct(self):
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        task = self.task()
+        task['repo'] = str(self.root)
+        self.save(plans.record(task['id']), task)
+        plan_progress.set_progress(dict(id=task['id'], state='pending', actor='coordinator',
+            summary='Authorized coordinator work', next='Run checks', authorized=True, origin=str(self.origin)))
+        self.worker['notifications'] = []
+        self.worker['report']['state'] = 'running'
+        self.save(self.ledger, self.worker)
+        self.assertEqual(self.call()['items'], [], 'explicit owner must not bypass running worker')
+        del self.worker['plan_task']
+        self.save(self.ledger, self.worker)
+        self.assertEqual([i['plan'] for i in self.call()['items']], [task['id']])
+        other = dict(self.worker, id='e'*32, plan_task=task['id'], ocp_origin='another-origin')
+        self.save(self.root / '.codex-tasks' / (other['id']+'.json'), other)
+        self.assertEqual(self.call()['items'], [], 'must not adopt a different origin worker')
+
+    def test_safe_release_expiry_and_no_progress_reevaluation(self):
+        revisions = [i['revision'] for i in self.call()['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-release'))  # known unsent cancellation/enqueue failure
+        self.assertEqual(len(self.call()['items']), 1)
+        with patch.object(continuation.time, 'time', return_value=100):
+            self.assertTrue(self.call('continue-claim', revisions=revisions))
+        with patch.object(continuation.time, 'time', return_value=221):
+            self.assertFalse(self.call('continue-start', revisions=revisions))
+            self.assertEqual(len(self.call()['items']), 1)
+            replacement = dict(origin=str(self.origin), token='replacement', revisions=revisions)
+            self.assertTrue(continuation.command(api, 'continue-claim', replacement))
+            self.assertFalse(self.call('continue-release'))
+            self.assertFalse(self.call('continue-start', revisions=revisions))
+            self.assertTrue(continuation.command(api, 'continue-start', replacement))
+        # No automatic timeout of sending/uncertain operations, including restart.
+        self.assertEqual(self.call()['items'], [])
+        self.assertTrue(continuation.command(api, 'continue-release', replacement))  # successful turn
+        self.assertEqual(len(self.call()['items']), 1, 'no-progress turn must allow state reevaluation')
+
+    def test_legacy_attempts_are_not_reinterpreted_as_unsent(self):
+        path = Path(str(self.origin)+'.actions') / '.continuations'
+        self.save(path, [i['revision'] for i in self.call()['items']])
+        self.assertEqual(self.call()['items'], [])
+        self.assertIn('Legacy', self.call()['missing'][0])
+        self.assertFalse(self.call('continue-release'))
 
     def test_delivery_uncertainty_and_existing_event_ownership(self):
         for delivery in ('pending', 'sending', 'failed'):

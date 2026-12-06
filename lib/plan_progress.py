@@ -62,6 +62,17 @@ def set_progress(request):
             if not isinstance(next_action, str) or not next_action.strip() or any(c in next_action for c in '\r\n\0'):
                 raise ValueError('Describe the next coordinator/worker action on one line')
             value.update(actions=[], next=next_action)
+        if 'authorized' in request:
+            if value['actor'] != 'coordinator' or request['authorized'] is not True:
+                raise ValueError('Continuation authorization requires the coordinator actor and literal true')
+            # An explicit attestation for this next step, never inferred from prose.
+            if not request.get('origin'):
+                raise ValueError('Continuation authorization requires an explicit origin')
+            owner = cockpit_actions.origin(dict(origin=request['origin']))
+            if data.get('continuation_origin', owner) != owner:
+                raise ValueError('Continuation owner cannot be transferred by progress')
+            data['continuation_origin'] = owner
+            value['authorized'] = True
         previous = data.get('progress')
         data['progress'] = value
         progress(data)  # Validate against authoritative action records before saving.

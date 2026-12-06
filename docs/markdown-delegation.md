@@ -1017,14 +1017,31 @@ a fresh cockpit process before this path can be verified in a live session.
 
 While the plan buffer is loaded, each open OCP conversation checks its exact
 origin every 60 seconds. The timer stops when the plan unloads or that conversation
-closes. The checker makes no model calls. It reads only workers registered to that
+closes. The checker makes no model calls. It reads workers registered to that
 origin, their existing report/review state, explicit plan bindings and progress,
-and open Action Required records. It does not read plan prose or select legacy
-items. Existing event notifications retain priority and their delivery protocol.
+open Action Required records, and explicitly owned coordinator progress records.
+It does not read plan prose or select legacy items. Existing event notifications retain priority and their delivery protocol.
 
 A delivered but unreviewed report, or a bound task explicitly naming the
 coordinator as the next actor in `pending`/`running` state after a terminal worker
-report, can request continuation. Finalized/merged/completed work, worker-only
+report, can request continuation. For coordinator work without a worker, record the already authorized next step using the existing progress API:
+
+```bash
+printf '%s\n' '{"id":"EXPLICIT_PLAN_ID","state":"pending","actor":"coordinator","summary":"Checks remain","next":"Run the authorized checks","origin":"/exact/origin.json","authorized":true}' | agent-task progress
+```
+
+This explicitly records `continuation_origin` in the existing task record and
+`authorized: true` in its progress. It creates no plan ID or branch binding and
+does not confer merge/install permission. Only use it for an existing explicit
+plan ID and actual user authorization. Ownership cannot be transferred by a
+progress update. Subsequent progress updates must explicitly attest authorization
+for the next coordinator step again; omitted authorization disables this path.
+Other origins and legacy prose/records cannot supply ownership. A branch binding
+alone does not imply a worker: its original repository ledger is checked for an
+explicit worker association. Worker-associated work keeps its report gates, and
+another origin’s worker is never adopted.
+
+Finalized/merged/completed work, worker-only
 execution, blocked progress (including unresolved dependencies), user-owned
 waiting, and worker-associated open actions do not. An unrelated action does not
 suppress independent work. Pending notifications remain with event delivery;
@@ -1033,16 +1050,25 @@ suppress independent work. Pending notifications remain with event delivery;
 The checker skips responding or queued conversations. It rereads state immediately
 before enqueueing and again before sending through the existing FIFO, preserving
 Me drafts and the exact ACP session. A locked origin-local
-`.actions/.continuations` ledger retains attempted revision hashes across editor
-restarts/competing editors. This is deduplication, not approval, delivery evidence,
-review, or completion. An unchanged attempted revision is not automatically
-retried, even after cancellation or a crash between claim and send: inspect the
-queue and conversation before a manual continuation. A changed report or progress
-revision can become eligible again. No merge marker, action resolution, archival,
-installation, or settings change is performed by polling.
+`.actions/.continuations` ledger holds one tokenized in-flight reservation per
+origin, shared by competing editors. A queued reservation expires after 120 seconds;
+the exact token must still be current at the final send-time state check. Known
+unsent cancellation, enqueue failure and successful turn completion release it.
+The next 60-second tick reevaluates remaining work even when its revision did not
+change. This is state reevaluation, not replay of an operation or authority to
+execute stale instructions. Drafts and the existing queue remain authoritative.
 
-Limits: existing plan records without a worker binding do not identify their
-owning OCP or authorization, so they cannot independently trigger this checker.
+Once submission starts, the reservation does not expire. Failed/interrupted ACP
+submission or a crash after start can have uncertain effects and requires inspection
+of the owning conversation; it is not automatically replayed. An old-format attempted
+revision ledger likewise cannot establish delivery and is reported for inspection,
+not silently reset. These uncertain cases remain a deliberate automatic-resume
+limit. Polling never performs merge, action resolution, archival, installation,
+or settings changes. Tests use isolated ledgers and fake ACP responses; they do not
+establish live provider behavior or deploy these source changes.
+
+Limits: coordinator work without an explicit existing plan ID and the owner/
+authorization attestation cannot independently trigger this checker.
 Terminal workers lacking explicit plan/progress state are reported as missing
 state instead of inferring a next action. Dependency release requires the
 coordinator to update the existing blocked progress; there is no dependency graph

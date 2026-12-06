@@ -11,10 +11,18 @@ end
 function M.watch(target, plan, watch_queue)
   local timer = vim.uv.new_timer()
   local stopped, polling, warning = false, false, nil
+  local reserved, queued, sending
+  local function release()
+    if reserved then
+      call('continue-release', reserved)
+      reserved, queued = nil, nil
+    end
+  end
   local function stop()
     if stopped then return end
     stopped = true
     timer:stop(); timer:close()
+    if not sending then release() end
   end
   target:add_callback('on_closed', stop)
   vim.api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, { buffer = plan, once = true, callback = stop })
@@ -31,7 +39,15 @@ function M.watch(target, plan, watch_queue)
     end
   end
   local function poll()
-    if polling or not available() then return end
+    if polling then return end
+    if reserved and not sending then
+      local present = false
+      for _, entry in ipairs(target._cockpit.queue) do
+        if entry == queued then present = true end
+      end
+      if not present then release() end
+    end
+    if not available() then return end
     local connection, adapter = target.acp_connection, target.adapter
     local session = connection.session_id
     local ok, origin = pcall(require('agent_config_worker_notifications').origin, target)
@@ -53,10 +69,13 @@ function M.watch(target, plan, watch_queue)
           if #state.items == 0 then return end
           local revisions = {}
           for _, item in ipairs(state.items) do table.insert(revisions, item.revision) end
-          local request = { origin = origin, revisions = revisions }
-          -- Synchronous final reread/claim immediately before enqueue: competing
-          -- timers/editors cannot enqueue the same unchanged revision twice.
-          if not call('continue-claim', request) or not available() or not same() then return end
+          local request = { origin = origin, revisions = revisions,
+            token = vim.fn.sha256(origin .. vim.fn.getpid() .. tostring(vim.uv.hrtime())) }
+          -- Reserve across editors; release known unsent work, never an
+          -- uncertain submission. Expiry cannot authorize a stale queue entry.
+          if not call('continue-claim', request) then return end
+          reserved, sending = request, false
+          if not available() or not same() then release(); return end
           local content = 'Continue authorized assigned actionable work for exact OCP origin ' .. origin ..
             '\nEvidence to recheck: ' .. vim.json.encode(state.items) ..
             '\nReview reports and current state before acting. Continue independent executable work; ' ..
@@ -64,16 +83,37 @@ function M.watch(target, plan, watch_queue)
             'approval, user actions, dependencies, and installation/settings permissions. ' ..
             'Record reviewed report revisions and the actual next actor/state. This request grants no new authority.'
           local entry = { prompt = content, content = content, adapter = adapter, session = session, state = 'Queued' }
+          queued = entry
           entry.validate = function()
             local valid = call('continue-check', request)
-            return valid and not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
+            valid = valid and not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
               not target.current_request and not target._cockpit.sending and
               #target._cockpit.queue == 1 and target._cockpit.queue[1] == entry
+            if not valid then release() end
+            return valid
           end
+          entry.claim = function()
+            assert(call('continue-start', request), 'Continuation reservation expired or state changed')
+            assert(not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
+              not target.current_request and #target._cockpit.queue == 1 and
+              target._cockpit.queue[1] == entry, 'Continuation owner became unavailable')
+            sending = true
+          end
+          entry.complete = function() release(); sending = false end
+          entry.fail = function() if not sending then release() end end
           table.insert(target._cockpit.queue, entry)
           watch_queue(target)
         end)
-        if not success then warn(tostring(failure)) end
+        if not success then
+          if not sending then
+            for index, entry in ipairs(target._cockpit.queue) do
+              if entry == queued then table.remove(target._cockpit.queue, index); break end
+            end
+            local released, err = pcall(release)
+            if not released then failure = tostring(failure) .. '; release: ' .. tostring(err) end
+          end
+          warn(tostring(failure))
+        end
       end)
     end)
     if not started then polling = false; warn(tostring(err)) end

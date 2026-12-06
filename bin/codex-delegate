@@ -442,7 +442,7 @@ def main():
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
-    mode.add_argument("--ocp", choices=("poll", "snapshot", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
+    mode.add_argument("--ocp", choices=("poll", "snapshot", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check", "continue-start", "continue-release"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
     mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")

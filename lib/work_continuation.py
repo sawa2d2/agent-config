@@ -1,6 +1,7 @@
-"""Read only assigned work; claim each actionable revision at most once."""
+"""Read explicit assigned work and serialize in-flight continuation requests."""
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import cockpit_actions
@@ -18,10 +19,12 @@ def snapshot(api, name):
             actions.append(item)
     waiting = {a.get('worker') for a in actions if a.get('worker')}
     items, missing = [], []
+    assigned = set()
     for ref in sorted(Path(name + '.workers').glob('*.json')):
         binding = api.read(ref)
         worker = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
         identity = worker['id']
+        assigned.update(plans.worker_plan_ids(worker))
         if identity != binding['id'] or worker.get('ocp_origin') != name:
             raise ValueError('Worker origin association changed')
         if (worker.get('finalized') or identity in waiting or
@@ -38,6 +41,7 @@ def snapshot(api, name):
         def waiting_task(task):
             progress = task.get('progress') or {}
             return (task.get('completed') or task.get('merged') or
+                    task.get('continuation_origin', name) != name or
                     progress.get('actor') == 'user' or progress.get('state') == 'blocked')
         if tasks and all(waiting_task(task) for task in tasks):
             continue
@@ -68,6 +72,31 @@ def snapshot(api, name):
             if progress['actor'] == 'coordinator' and progress['state'] in ('pending', 'running'):
                 items.append(dict(worker=identity, repo=binding['repo'], plan=task_id, progress=progress,
                                   updated=(task.get('progress_history') or [None])[-1]))
+    # Coordinator-only work has no worker registry entry. Only the explicit
+    # progress attestation establishes its owner and authorized next step.
+    for path in sorted(plans.state(create=False).glob('*.json')):
+        task = api.read(path)
+        progress = task.get('progress') or {}
+        if (task.get('continuation_origin') != name or task['id'] in assigned or
+                task.get('merged') or task.get('completed') or
+                progress.get('authorized') is not True or
+                progress.get('actor') != 'coordinator' or
+                progress.get('state') not in ('pending', 'running')):
+            continue
+        if task.get('binding'):
+            if task['id'] not in plans.binding_ids(api.read(Path(task['binding']))):
+                raise ValueError('Plan branch binding changed')
+            # A branch binding alone is not a worker assignment. Check the
+            # authoritative original-root ledger, including other origins,
+            # without adopting or executing any of their work.
+            first = plans.git('worktree', 'list', '--porcelain', '-z', cwd=task['repo']).stdout.split('\0')[0]
+            if not first.startswith('worktree '):
+                raise ValueError('Original repository root unavailable')
+            ledger = Path(first[len('worktree '):]) / '.codex-tasks'
+            if any(task['id'] in plans.worker_plan_ids(api.read(ref)) for ref in ledger.glob('*.json')):
+                continue
+        items.append(dict(plan=task['id'], progress=progress,
+                          updated=(task.get('progress_history') or [None])[-1]))
     for item in items:
         item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
     return dict(items=items, missing=missing)
@@ -75,21 +104,44 @@ def snapshot(api, name):
 
 def command(api, action, request):
     name = notifications.origin(api, request['origin'])
-    # Serialize competing editor instances and retain attempts across restarts.
-    # An attempt is not delivery, review, authorization, or completion.
+    # Queued reservations expire safely: a stale editor must successfully start
+    # its exact token before submitting. Sending/uncertain requests never expire.
     with cockpit_actions.locked(name) as folder:
         path = folder / '.continuations'
-        attempted = api.read(path) if path.exists() else []
+        flight = api.read(path) if path.exists() else None
+        # The old revision list cannot prove whether a send happened. Do not
+        # silently reinterpret it as a safely abandoned queued reservation.
+        if isinstance(flight, list):
+            return dict(items=[], missing=['Legacy continuation attempts require inspection']) if action == 'continue' else False
+        now = time.time()
+        if flight and flight['state'] == 'queued' and flight['expires'] <= now:
+            flight = None
+        token = request.get('token')
+        owns = bool(flight and token and flight['token'] == token)
+        if action == 'continue-release':
+            if owns:
+                cockpit_actions.save(path, None)
+            return owns
         result = snapshot(api, name)
+        expected = request.get('revisions', [])
+        valid = bool(owns and expected == flight['revisions'] and
+                     any(i['revision'] in expected for i in result['items']))
         if action == 'continue-check':
-            expected = request.get('revisions', [])
-            return any(i['revision'] in expected for i in result['items'])
-        result['items'] = [i for i in result['items'] if i['revision'] not in attempted]
-        if action == 'continue-claim':
-            expected = request.get('revisions', [])
-            current = [i['revision'] for i in result['items']]
-            if not expected or current != expected:
+            return owns and flight['state'] == 'queued' and valid
+        if action == 'continue-start':
+            if not owns or flight['state'] != 'queued' or not valid:
                 return False
-            cockpit_actions.save(path, attempted + current)
+            flight['state'] = 'sending'
+            cockpit_actions.save(path, flight)
             return True
+        if action == 'continue-claim':
+            current = [i['revision'] for i in result['items']]
+            if flight or not token or not expected or current != expected:
+                return False
+            cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120))
+            return True
+        if flight:
+            result['items'] = []
+            if flight['state'] == 'sending':
+                result['missing'].append('Continuation delivery is in flight or uncertain; inspect the owning conversation')
         return result
