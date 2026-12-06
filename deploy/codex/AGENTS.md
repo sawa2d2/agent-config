@@ -55,7 +55,7 @@ These govern all coding and maintenance work and override the process any skill,
 - When a multi-step command sequence recurs, propose a script so later runs cost one call.
 
 ## Handoff
-- Record newly discovered, independently actionable ideas outside the authorized task scope in the user's `plan.md` using editor-safe `plan add TEXT`, with enough context and an explicit unapproved label. Check relevant entries for duplicates. Recording an idea does not authorize execution. Do not append routine Next notes, task history or remaining steps of accepted work; keep actual state in existing task progress and preserve approved completion archival.
+- Record new tasks or out-of-scope ideas in the user's plan only when the user requests recording and specifies a destination. Use the owning editor, preserve unsaved changes, and never create a catch-all heading or overwrite a live buffer through direct file writes. Keep details, remaining steps and actual state with the existing task. Recording does not authorize execution or change approved completion archival.
 - For user-authorized future-task storage or consultation, read and follow the `backlog` skill and use `agent-backlog`; reading the backlog does not authorize starting its tasks.
 - Every turn resends the whole conversation: when a task is finished and the next request is unrelated, suggest a new session.
 - Keep work state in the repository (commits, plan files) so another agent or session can continue without the transcript.
@@ -95,7 +95,7 @@ This is the normative control flow; preserve it across handoff and recovery. Ctr
 
 ## Cockpit accepted work
 
-- Record independently actionable chat work accepted by the coordinator after user authorization in the user's `plan.md` using `plan add TEXT`. Keep original wording or label a derived description clearly. Check relevant existing entries for semantic duplicates; the command preserves live unsaved edits and skips exact duplicates. Discussion alone is not authorized work. Recording does not create a plan binding; only an explicit plan task ID permits association. Worker completion must not archive work; retain the existing authorized finalization/history mechanism.
+- Accepting chat work does not require adding it to the plan. When the user requests recording, preserve their wording or clearly label a derived description, check relevant duplicates, and use the explicit destination and editor-safe write rules above. Recording does not create a plan binding; only an explicit plan task ID permits association. Worker completion must not archive work; retain the existing authorized finalization/history mechanism.
 
 ## Cockpit Action Required
 

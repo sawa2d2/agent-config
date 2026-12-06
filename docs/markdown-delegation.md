@@ -1,6 +1,6 @@
 # Plan cockpit
 
-`plan` (or `plan edit`) opens the existing CodeCompanion.nvim ACP client on the left
+`plan` opens the existing CodeCompanion.nvim ACP client on the left
 and the shared `~/cockpit-workspace/plan.md` buffer on the right. The ACP chat hides line numbers
 and uses Ctrl+C in Normal, Insert and Visual mode to cancel a queued submission
 or current response and return to Normal mode without closing the chat or
@@ -115,23 +115,15 @@ cloud note, so neither this integration nor dotfiles needs a cloud-specific path
 export AGENT_CONFIG_DELEGATE_WORKSPACE="$HOME/cockpit-workspace" # default
 mkdir -p "$AGENT_CONFIG_DELEGATE_WORKSPACE"
 ln -s "/absolute/cloud/path/my-plan.md" "$AGENT_CONFIG_DELEGATE_WORKSPACE/plan.md"
-plan edit
+plan
 ```
 
 Run the symlink command only when `plan.md` does not already exist. Existing
 notes are preserved; a broken symlink fails explicitly. Without a note,
 `agent-task edit` creates a minimal `plan.md`. The `plan` CLI now belongs to
-agent-config, alongside editor/chat startup and selection delivery. `plan show`, `plan path` and `plan add TEXT` keep their
-existing behavior. `PLAN_FILE` overrides those operations and `plan done TEXT`;
+agent-config, alongside editor/chat startup and selection delivery. `plan show` and `plan path` keep their existing behavior.
+`PLAN_FILE` overrides those operations;
 editing rejects an override pointing at a different note.
-
-`plan done "exact task text"` checks and moves the first matching top-level
-`- [ ]` task and all its indented continuation/child lines to `done.md`. Child
-checkboxes and content are kept as written; the root uses the existing
-`- [x] YYYY-MM-DDTHH:MM:SS+HH:MM: text` convention. Blank lines inside the subtree move with it;
-trailing blank separators stay in the plan. `DONE_FILE` overrides the
-`~/cockpit-workspace/done.md` default. This is an explicit CLI action; manually checking a box in
-Vim does not archive it automatically.
 
 Git selections touching a top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
 task identity. On submission the editor appends `<!-- agent-task:ID -->` to that
@@ -493,11 +485,12 @@ When authorized, orchestration uses `codex-delegate --repo ROOT
 with `--worktree-subdir`. Directory work uses `--cwd PATH`; explicit sessions
 use `--session ID`. Existing delegate prompt-argv limits still apply.
 
-Record newly discovered, independently actionable ideas outside authorized scope
-with editor-safe `plan add TEXT`, explicitly labeled unapproved, after checking
-relevant duplicates. Recording does not authorize execution or change completion
-archival. Keep routine next steps and actual state in existing task progress;
-do not append Next notes or task history in place of continuing accepted work.
+Record new tasks or out-of-scope ideas only when the user requests recording
+and specifies a destination. Use the owning editor, preserve unsaved changes,
+and check relevant duplicates. Do not create a catch-all heading or overwrite
+a live buffer through direct file writes. Recording does not authorize execution
+or change completion archival. Keep details, remaining steps and actual state with the
+existing task.
 
 After bound plan completion, the worker ledger is reconciled from the explicit
 plan association and verified squash receipt. Recover older stale workers with
@@ -1015,19 +1008,16 @@ Focused timing checks: `python3 tests/test_task_timing.py -q`.
 
 ### Accepted chat work and notes-only editing
 
-The coordinator records independently actionable, user-authorized chat work it
-accepts with `plan add TEXT`, retaining original wording or a clearly labeled
-derived description. Discussion alone is not authorization. Check relevant
-existing entries for semantic duplicates; exact unchecked entries (including
-existing task markers) are not appended again. A running cockpit receives the
-addition through its editor, preserving unsaved changes and existing identities.
-If editor recording fails, reconcile it before retrying; do not overwrite the
-file directly. New out-of-scope ideas are labeled unapproved; routine remaining
-steps stay in existing task progress rather than new plan bullets.
-Recording does not bind a task or complete branch work. Existing authorized
-`agent-task finish` history/archival rules remain unchanged.
+Accepting chat work does not require adding it to the plan. When the user
+requests recording, retain original wording or a clearly labeled derived
+description and use their explicit destination in the owning editor. Preserve
+unsaved changes and existing identities, and check relevant entries for
+semantic duplicates. Do not create a catch-all heading or overwrite a live
+buffer through direct file writes. Details and routine remaining steps stay
+with the existing task. Recording does not bind a task or complete branch work.
+Existing authorized `agent-task finish` history/archival rules remain unchanged.
 
-`plan --no-llm` (also `plan edit --no-llm`) opens the plan and common Action
+`plan --no-llm` opens the plan and common Action
 Required list without CodeCompanion, ACP or an orchestrator. The normal `plan`
 default remains unchanged and both modes share existing editor coordination.
 In notes-only mode, action selection reports its exact reply adapter/session;

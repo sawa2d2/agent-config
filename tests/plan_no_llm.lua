@@ -17,24 +17,13 @@ for _, win in ipairs(api.nvim_list_wins()) do
   end
 end
 assert(actions)
--- RPC is served while the external CLI waits; do not block the editor event loop.
-local function record(text)
-  local result
-  vim.system({vim.env.TASK_ROOT .. '/bin/plan', 'add', text}, {text=true}, function(r) result=r end)
-  assert(vim.wait(5000, function() return result ~= nil end, 10))
-  assert(result.code == 0, result.stdout .. result.stderr)
-end
-record('Clean accepted task')
-assert(not vim.bo[notes].modified)
+assert(require('agent_config_plan').add == nil, 'No task-add RPC')
 local initial = vim.fn.readfile(api.nvim_buf_get_name(notes))
-assert(initial[#initial] == '- [ ] Clean accepted task')
-api.nvim_buf_set_lines(notes, 0, -1, false, { 'Unsaved draft', '## Next', '- [ ] identity <!-- agent-task:' .. string.rep('a', 32) .. ' -->', '## Later' })
-record('identity')
-record('Accepted original wording')
-record('Accepted original wording')
-assert(vim.deep_equal(api.nvim_buf_get_lines(notes, 0, -1, false), {
- 'Unsaved draft', '## Next', '- [ ] identity <!-- agent-task:' .. string.rep('a', 32) .. ' -->',
- '- [ ] Accepted original wording', '## Later' }))
+api.nvim_buf_set_lines(notes, 0, -1, false, { 'Unsaved draft', '## Tasks', '- [ ] keep' })
+local before = api.nvim_buf_get_lines(notes, 0, -1, false)
+local result = vim.system({vim.env.TASK_ROOT .. '/bin/plan', 'add', '--section', 'Tasks', 'new task'}, {text=true}):wait()
+assert(result.code == 2 and result.stderr:find("invalid choice: 'add'", 1, true), result.stdout .. result.stderr)
+assert(vim.deep_equal(api.nvim_buf_get_lines(notes, 0, -1, false), before))
 assert(vim.bo[notes].modified)
 assert(vim.deep_equal(vim.fn.readfile(api.nvim_buf_get_name(notes)), initial), 'Do not save unrelated edits')
 vim.cmd('tabnew')
@@ -45,5 +34,5 @@ assert(api.nvim_buf_is_valid(actions))
 delegate.new()
 delegate.focus_origin({workspace=vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,adapter='codex',session='saved'})
 assert(not package.loaded.codecompanion and not package.loaded.agent_config_cockpit)
-print('PASS: no-model startup, shared watcher, editor recording and identity')
+print('PASS: no-model startup, shared watcher and unavailable task addition')
 vim.cmd('qa!')

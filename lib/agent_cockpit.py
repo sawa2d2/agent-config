@@ -88,17 +88,15 @@ without an approval command must not displace the substantive selected question.
 No explicit plan ID means no plan association or plan progress update. Leave legacy ID-only
 tasks alone until their actual state is established. The owning editor preserves
 unsaved changes; if projection fails, report it and retry after reconciliation.
-Record independently actionable chat work that the user authorized and the
-coordinator accepted in the user's plan.md using `plan add TEXT`. Preserve the
-original user wording, or explicitly label a derived description. Check relevant
-existing entries to avoid semantic duplicates; the command skips exact duplicates
-and uses the owning editor to preserve unsaved edits. Mere discussion is not
-accepted work or permission to implement. Recording does not create a task ID,
-plan binding, or completion; never infer those from prose.
-Record newly discovered, independently actionable ideas outside authorized scope
-with editor-safe `plan add TEXT`, labeled unapproved, after checking relevant
-duplicates. Recording does not authorize execution. Do not append routine next
-steps or history; use existing task progress. Keep completion archival unchanged.
+Accepting chat work does not require adding it to the plan. Record new tasks
+or out-of-scope ideas only when the user requests recording and specifies a
+destination. Use the owning editor and preserve unsaved changes; never create
+a catch-all heading or overwrite a live buffer through direct file writes.
+Preserve original user wording or clearly label a derived description, and
+check relevant duplicates. Keep details, remaining steps and actual state with
+the existing task. Mere discussion is not permission to implement. Recording
+does not authorize execution, create a task ID or plan binding, or change
+completion archival.
 Selection submission starts a conversation;
 it is not blanket authorization to implement or delegate every idea.
 """
@@ -274,32 +272,3 @@ def open_editor(home, note, server, no_llm=False):
                             "-c", "autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').start() end)",
                             str(note)],
                            cwd=home, env=env)
-
-
-def record_in_editor(path, text):
-    """Use the existing editor owner, never overwrite a live plan buffer."""
-    state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
-    owners = []
-    for lock in state.glob('*.lock'):
-        with lock.open('r') as stream:
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                owner = json.load(stream)
-                if owner.get('source') != str(path.resolve()):
-                    # Older owners cannot safely identify their live buffer.
-                    if not owner.get('source'):
-                        raise ValueError('Existing cockpit lacks recording support; restart it before plan add')
-                    continue
-                owners.append(owner)
-    if len(owners) > 1:
-        raise ValueError('Multiple editors own this plan; close extra editors before plan add')
-    if not owners:
-        return False
-    payload = json.dumps(dict(source=str(path.resolve()), text=text), ensure_ascii=False)
-    expression = "luaeval(\"require('agent_config_plan').add(_A)\", " + json.dumps(payload) + ")"
-    result = subprocess.run(['nvim', '--server', owners[0]['server'], '--remote-expr', expression],
-                            capture_output=True, text=True, timeout=10)
-    if result.returncode or result.stdout.strip() != 'ok':
-        raise ValueError('Plan editor recording failed: ' + result.stdout + result.stderr)
-    return True

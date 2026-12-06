@@ -143,11 +143,10 @@ Further documentation:
 Use `agent-task` and the on-demand Neovim `agent_config_delegate.visual()` module
 to send an exact Visual selection to the agent beside `plan.md`. Set
 `AGENT_CONFIG_DELEGATE_CONFIRM=1` to enable the optional confirmation preview.
-`plan` (also `plan edit`) opens the note and a CodeCompanion ACP side chat, automatically
+`plan` opens the note and a CodeCompanion ACP side chat, automatically
 resuming the previous workspace session without sending a startup prompt. The
 installer supplies the plan CLI and managed runtime link; dotfiles supplies the
-Visual mapping. `plan done TEXT` archives a completed task with its nested
-items. See [Markdown delegation](docs/markdown-delegation.md) for
+Visual mapping. See [Markdown delegation](docs/markdown-delegation.md) for
 configuration, scope rules, examples, and installation after merge.
 
 ## Delegation from chat

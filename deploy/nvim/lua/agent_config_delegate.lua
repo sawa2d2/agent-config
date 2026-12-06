@@ -752,7 +752,7 @@ function M.visual()
   local end_col = (#positions == 1 and start_col or 0) + #selected[#selected]
   local source_buffer = vim.api.nvim_get_current_buf()
   local target = active()
-  if not target then notify('Open the cockpit with plan edit first'); return end
+  if not target then notify('Open the cockpit with plan first'); return end
   local request = {
     lines = lines, start = { a[2] - 1, start_col }, ['end'] = { b[2] - 1, end_col },
     kind = mode == 'V' and 'line' or 'character',

@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class NoModel(unittest.TestCase):
-    def test_cli_editor_and_recording(self):
+    def test_cli_editor_without_task_addition(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             workspace = base / 'workspace'

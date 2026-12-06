@@ -152,31 +152,6 @@ local function snapshot(task, plan, done)
   return path
 end
 
-function M.add(encoded)
-  local ok, result = pcall(function()
-    local task = vim.json.decode(encoded)
-    local b = buffer(task.source)
-    check_disk(b)
-    local dirty = vim.bo[b].modified
-    local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
-    for _, line in ipairs(lines) do
-      local visible = line:gsub(' <!%-%- agent%-task:[0-9a-f]+ %-%->', '')
-      if visible == '- [ ] ' .. task.text then return 'ok' end
-    end
-    local first, last
-    for i, line in ipairs(lines) do
-      if line == '## Next' then first = i
-      elseif first and line:match('^##%s') then last = i - 1; break end
-    end
-    local added = vim.split('- [ ] ' .. task.text, '\n', { plain = true })
-    if not first then table.insert(added, 1, '## Next') end
-    vim.api.nvim_buf_set_lines(b, last or #lines, last or #lines, false, added)
-    if not dirty then vim.api.nvim_buf_call(b, function() vim.cmd('silent update') end) end
-    return 'ok'
-  end)
-  return ok and result or ('error: ' .. tostring(result))
-end
-
 function M.progress(encoded)
   local ok, result = pcall(function()
     local task = vim.json.decode(encoded)
