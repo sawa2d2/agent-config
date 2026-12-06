@@ -224,7 +224,14 @@ function M.attach(chat)
         body = nil
         if name == 'ready_for_input' then live = false end
       end
-      if name == 'render' then sections = {}; rendering = true end
+      if name == 'render' then
+        sections = {}; rendering = true
+        -- render replaces the entire transcript. Keeping its old trees makes
+        -- Tree-sitter copy them for edits to text that is about to be discarded.
+        for _, parser in pairs(chat.parsers or {}) do parser:invalidate(true) end
+        local highlighter = vim.treesitter.highlighter.active[buffer]
+        if highlighter then highlighter.tree:invalidate(true) end
+      end
       local result = { pcall(function(...)
         if name == 'ready_for_input' and submitted and not (opts and opts.auto_submit)
             and chat._last_role == 'user' then
