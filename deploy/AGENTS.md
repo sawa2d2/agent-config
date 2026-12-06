@@ -81,3 +81,12 @@ These govern all coding and maintenance work and override the process any skill,
 - For Merge/Permit, register an optional structured `reply` with `target` equal to the exact origin and literal `content`; never derive executable replies from prose. Merge content starts with literal `$a` followed by the quoted exact absolute worktree path, also in `reply.worktree`. Permit content identifies `reply.task`. The human key submits only the displayed registered reply through the existing editor/approval hook. Without a reply it only opens the owning conversation. Pending/sent is not resolution; agents must not simulate human activation via `claim`/`sent`. Registration/polling/navigation never grants approval or resolves actions. Without an exact origin, do not invent one. See `docs/markdown-delegation.md`.
 - On receiving an Action Required response, when relevant lightly compare current action/task/worker/Git state before acting. If already completed, cancelled, or superseded, explain why and resolve/withdraw only that action instead of repeating it. Never reinterpret approval for another target. If necessity is unclear, name the specific uncertainty. Preserve approval checks and duplicate-send safeguards; do not add a mandatory heavy audit or extra model call.
 - When Action Required becomes empty at a natural work boundary, optionally suggest at most two valuable next ideas from already-known conversation or work results. Keep this brief; do not search, read all plan items, or invoke extra models solely for suggestions. Offer nothing without a useful candidate and avoid repeating suggestions. Clearly label them optional; do not register them in Action Required, start implementation, or treat them as authorization.
+
+## File System Search Boundaries
+Never use the following as a search root for grep, glob, list_files, find, rg, fd, or any recursive directory scan:
+- `$HOME`/ `~` (the home directory itself)
+- `~/Library` or any subdirectory of it (including `~/Library/CloudStorage` and `~/Library/CloudStorage/Box-Box`)
+- `/` or `/Users`
+
+Allowed roots include: the current workspace, `repo`, `~/worktrees`, `~/Dotfiles`, `~/.bob`, `~/.local/share/agent-config`, `/tmp`, `~/Downloads`, and paths explicitly provided by the user.
+When asked to search broadly, always confirm the specific directory before running a recursive scan.
