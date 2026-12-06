@@ -54,7 +54,8 @@ return function(chat, native_notify)
     return count
   end
   if vim.env.CONTINUATION_CASE then
-    return dofile(vim.env.TASK_ROOT .. '/tests/ocp_continuation_recovery.lua')({
+    local script = (vim.env.CONTINUATION_CASE:match('^stall') or vim.env.CONTINUATION_CASE:match('^close')) and 'ocp_stall_analysis.lua' or 'ocp_continuation_recovery.lua'
+    return dofile(vim.env.TASK_ROOT .. '/tests/' .. script)({
       chat = chat, origin = origin, worker = data, save_worker = save,
       json = json, tick = tick, settle = settle, prompts = prompts, wait = wait,
     })

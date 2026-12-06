@@ -10,6 +10,7 @@ import cockpit_actions
 import plan_completion as plans
 import plan_progress
 import worker_notifications as notifications
+import work_recovery as recovery
 
 
 def process_evidence():
@@ -137,6 +138,7 @@ def checked_progress(task):
 
 def snapshot(api, name, selected=None, selected_plans=None, selected_questions=None):
     actions, action_errors = [], []
+    closure_pending = False
     for path in sorted(Path(name + '.actions').glob('*.json')):
         try:
             item = api.read(path)
@@ -244,6 +246,9 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                 raise ValueError('Worker origin association changed')
             assigned.update(plans.worker_plan_ids(worker))
             assigned_owners.update({task_id: identity for task_id in plans.worker_plan_ids(worker)})
+            if any((item['review'] or {}).get('reported_at') != item['report']['reported_at']
+                   for item in notifications.review_reports(worker)):
+                closure_pending = True
             if worker.get('finalized'):
                 observe('none', 'done', 'Finalized: ' + worker['finalized']['commit'], worker=identity)
                 continue
@@ -352,6 +357,8 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
             if selected_plans is not None and task['id'] not in selected_plans:
                 continue
             if task['id'] in assigned:
+                if not task.get('completed') and not task.get('merged'):
+                    closure_pending = True
                 checked_progress(task)
                 continue
             owner = task.get('continuation_origin')
@@ -420,7 +427,7 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
         if 'scope' in item.get('progress', {}):
             item['scope'] = item['progress']['scope']
         item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
-    return dict(items=items, missing=missing, status=status)
+    return dict(items=items, missing=missing, status=status, actions=actions, closure_pending=closure_pending)
 
 
 def command(api, action, request):
@@ -443,6 +450,10 @@ def recipient_command(api, action, request, name, handoff):
     # Queued reservations expire safely: a stale editor must successfully start
     # its exact token before submitting. Sending/uncertain requests never expire.
     with cockpit_actions.locked(name) as folder:
+        if action == 'continue-conversation':
+            if not handoff.scopes(api, name, gate_actions=False):
+                raise ValueError('Conversation is not an active recipient')
+            return recovery.conversation(api, folder, request)
         if action == 'continue-question':
             path = folder / '.questions'
             questions = api.read(path) if path.exists() else {}
@@ -529,12 +540,20 @@ def recipient_command(api, action, request, name, handoff):
         owns = bool(flight and token and flight['token'] == token)
         if action == 'continue-release':
             if owns:
+                recovery.released(api, folder, flight, request.get('completed') is True)
                 cockpit_actions.save(path, dict(state='idle', history=history, uncertain=uncertain) if history or uncertain else None)
             return owns or resolution is not None
         result = dict(items=[], missing=[], status=[])
-        for scope in handoff.scopes(api, name):
+        actions = []
+        closure_pending = False
+        scopes = handoff.scopes(api, name)
+        if not scopes and action == 'continue':
+            return result  # Retired recipients have no scheduling or closure authority.
+        for scope in scopes:
             part = snapshot(api, scope['origin'], scope['workers'], scope.get('coordinator_plans'),
                             None if scope['origin'] == name else scope.get('questions', []))
+            actions.extend(part['actions'])
+            closure_pending = closure_pending or part['closure_pending']
             result['items'].extend(dict(item, origin=scope['origin']) for item in part['items'])
             result['status'].extend(dict(item, origin=scope['origin']) for item in part['status'])
             result['missing'].extend(part['missing'])
@@ -542,6 +561,7 @@ def recipient_command(api, action, request, name, handoff):
         lease = api.read(lease_path) if lease_path.exists() else None
         if stopped_execution(lease):
             lease = lease.get('uncertain')  # acquire will persist the same recovery under the routing lock.
+        recovery.decorate(api, folder, result, actions)
         inspection = bool(uncertain or (lease and not lease.get('processes')))
         if inspection:
             for item in result['items']:
@@ -549,14 +569,20 @@ def recipient_command(api, action, request, name, handoff):
                             uncertain=uncertain, uncertainty_digest=hashlib.sha256(json.dumps(uncertain, sort_keys=True).encode()).hexdigest(), execution=lease)
                 item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
             result['inspection'] = True
+        if flight or lease or uncertain or closure_pending:
+            result['finished'] = False
         expected = request.get('revisions', [])
         valid = bool(owns and expected == flight['revisions'] and
-                     any(i['revision'] in expected for i in result['items']))
+                     any(i['revision'] in expected for i in result['items']) and
+                     flight.get('recovery', {}).get('user') == result['recovery'].get('user') and
+                     (flight.get('recovery', {}).get('mode') != 'analysis' or
+                      flight['recovery']['key'] == result['recovery']['key']))
         if action == 'continue-check':
             return owns and flight['state'] == 'queued' and valid
         if action == 'continue-start':
             if not owns or flight['state'] != 'queued' or not valid:
                 return False
+            recovery.started(api, folder, flight.get('recovery', result['recovery']))
             flight['state'] = 'sending'
             cockpit_actions.save(path, flight)
             return True
@@ -565,7 +591,8 @@ def recipient_command(api, action, request, name, handoff):
             if flight or not token or not expected or current != expected or (inspection and not execution_processes(request)):
                 return False
             cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120,
-                                           processes=execution_processes(request), history=history, uncertain=uncertain, inspection=inspection))
+                                           processes=execution_processes(request), history=history, uncertain=uncertain, inspection=inspection,
+                                           recovery=result['recovery']))
             return True
         if flight:
             result['status'].append(dict(origin=name, actor='coordinator', state='waiting', reason='Continuation ' + flight['state']))

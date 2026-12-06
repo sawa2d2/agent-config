@@ -1055,10 +1055,51 @@ the policy or installing these changes remains a separate operation.
 
 While the plan buffer is loaded, each open OCP conversation checks its exact
 origin every 60 seconds. The timer stops when the plan unloads or that conversation
-closes. The checker makes no model calls. It reads workers registered to that
+closes. Normal polling is state-only. It reads workers registered to that
 origin, their existing report/review state, explicit plan bindings and progress,
 open Action Required records, selected requests awaiting an answer, and explicitly owned coordinator progress records.
 It does not read plan prose or select legacy items. Existing event notifications retain priority and their delivery protocol.
+
+After a normal continuation completes transport but the same work remains, the
+user-authorized stall exception queues a content-analysis turn through the same
+ACP session and reservation lifecycle. It supplies the latest submitted user turn,
+recent submitted conversation, assistant answers, and current task/action evidence.
+The model must compare unanswered corrections/questions against the response,
+identify stale blockers and unrelated approval disclaimers, and give the owning
+coordinator a concrete authorized operation or diagnostic to carry out. Analysis
+is advice, never new authority, approval, substantive progress, or completion.
+
+Analysis is deduplicated by work/report identity and latest submitted user turn;
+wording-only progress changes and automatic turns do not reset it. Subsequent
+continuations carry the analysis answer as a restart foothold, without a retry
+exhaustion state. Unfinished work must proceed to authorized action/diagnostics,
+a tracked dependency with resumption, or an exact genuine human Action Required.
+Unchanged genuine action waits stay quiet; a submitted correction after an open
+action receives one inspection after a state-only observation. The action remains
+open until its owning coordinator handles the response through the existing API.
+Pauses, withdrawals, origin/recipient/handoff fences and send-time checks still apply.
+
+Conversation capture observes actual ACP submissions and terminal answers, never
+unsent Me buffers. It retains six recent turns and pins the latest user turn;
+inputs/answers are bounded to 12,000 characters. Pre-existing conversation before
+capture is enabled is not reconstructed. Capture failures remain diagnostic
+context for the owning coordinator, not silent evidence of completion.
+
+A positively completed owned orchestration may close its native tab only after
+another authoritative check finds no pending tasks, selected requests, worker
+reviews, actions, leases or missing evidence, and local checks find no queue,
+request, draft, pause, modified editor buffer or unfamiliar window. Empty plan
+membership alone is insufficient. A manually submitted conversation remains open. Conversations without a captured
+selected user request also remain open because historical manual input is unknown.
+The supported chat close lifecycle preserves durable session/history/notification
+records; closing is not task deletion, merge or archival. Closing the last
+orchestrator keeps the plan editor in Vim's remaining tab.
+
+Fake ACP regressions check submitted evidence, deterministic analysis-answer
+forwarding, deduplication, continued scheduling, wait/draft fences and native tab
+closure. They do not establish a real model's comprehension, useful diagnostics,
+correct action reconciliation, or successful task execution. No paid/live model,
+live conversation mutation, installation or live tab closure is part of these checks.
 
 A delivered but unreviewed report, or a bound task explicitly naming the
 coordinator as the next actor in `pending`/`running` state after a terminal worker

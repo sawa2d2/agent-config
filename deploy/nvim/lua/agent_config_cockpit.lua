@@ -154,6 +154,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     end
     return handle_rpc(self, line)
   end
+  require('agent_config_recovery').attach(chat, connection)
   require('agent_config_usage').attach(chat, refresh_usage)
   connection._agent_config_workspace = workspace
   -- Upstream session/load silently falls back to session/new on failure.

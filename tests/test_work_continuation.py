@@ -19,6 +19,111 @@ import plan_progress
 
 
 class Continuation(unittest.TestCase):
+    def submitted(self, identity='user-one', at=100, human=True, manual=False):
+        return self.call('continue-conversation', manual=manual, turn=dict(
+            id=identity, input='Clean obsolete Next entries; answer my latest question',
+            answer='Loading the a skill is not merge approval.', human=human, at=at))
+
+    def cycle(self):
+        state = self.call()
+        revisions = [i['revision'] for i in state['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        self.call('continue-release', completed=True)
+        return state
+
+    def test_analysis_once_then_actionable_followup_despite_wording_changes(self):
+        self.submitted()
+        self.assertEqual(self.cycle()['recovery']['mode'], 'continue')
+        analysis = self.cycle()
+        self.assertEqual(analysis['recovery']['mode'], 'analysis')
+        self.assertIn('obsolete Next', analysis['recovery']['latest_user']['input'])
+        for number in range(4):
+            self.worker['coordinator_progress'] = dict(state='blocked', actor='user', next='Wording ' + str(number))
+            self.save(self.ledger, self.worker)
+            self.submitted('automatic-' + str(number), human=False)
+            state = self.cycle()
+            self.assertEqual(state['recovery']['mode'], 'followup')
+            self.assertTrue(state['items'], 'no-progress analysis stranded unfinished work')
+            self.assertFalse(state['finished'])
+        self.submitted('user-correction')
+        self.assertEqual(self.cycle()['recovery']['mode'], 'continue')
+        self.assertEqual(self.cycle()['recovery']['mode'], 'analysis')
+
+    def test_analysis_start_does_not_complete_work_or_rearm_after_failed_delivery(self):
+        self.submitted()
+        self.cycle()
+        state = self.call()
+        revisions = [i['revision'] for i in state['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        self.call('continue-release', completed=False)
+        state = self.call()
+        self.assertEqual(state['recovery']['mode'], 'followup')
+        self.assertTrue(state['items'])
+        self.assertFalse(state['finished'])
+
+    def test_stale_blocked_user_without_actions_is_reconciled(self):
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        # Use the existing review API's concrete format rather than inventing authority.
+        self.worker['coordinator_progress'] = dict(state='blocked', actor='user', next='Need permission')
+        self.save(self.ledger, self.worker)
+        self.assertTrue(self.call()['items'])
+        self.assertFalse(self.call()['finished'])
+
+    def test_genuine_wait_quiet_new_submitted_correction_gets_one_inspection(self):
+        action = api.command(dict(op='set', origin=str(self.origin), worker=self.worker['id'],
+                                  title='Choose', category='decision', request='Choose A or B'))
+        self.submitted(at=action['created_at'] - 1)
+        for _ in range(3):
+            self.assertEqual(self.call()['items'], [])
+        self.submitted('later-correction', at=action['created_at'] + 1)
+        self.assertEqual(self.call()['items'], [], 'normal observation must precede analysis')
+        analysis = self.cycle()
+        self.assertEqual(analysis['recovery']['mode'], 'analysis')
+        self.assertEqual(analysis['items'][0]['scope'], 'reconcile')
+        self.assertEqual(analysis['recovery']['actions'][0]['id'], action['id'])
+        for _ in range(3):
+            self.assertEqual(self.call()['items'], [], 'unchanged genuine wait repeatedly analyzed')
+        self.assertEqual(api.command(dict(op='list', origin=str(self.origin)))[0]['id'], action['id'])
+
+    def test_analysis_reservation_fences_new_input_and_competing_claims(self):
+        self.submitted()
+        self.cycle()
+        revisions = [i['revision'] for i in self.call()['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertFalse(continuation.command(api, 'continue-claim', dict(
+            origin=str(self.origin), token='competing-editor', revisions=revisions)))
+        self.submitted('new-question')
+        self.assertFalse(self.call('continue-start', revisions=revisions))
+        self.call('continue-release')
+        self.assertEqual(self.cycle()['recovery']['mode'], 'continue')
+
+    def test_finished_requires_positive_owned_outcome_no_actions_or_manual_conversation(self):
+        self.assertFalse(self.call()['finished'])
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call()['finished'], 'unreviewed finalized report must keep tab open')
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call()['finished'], 'uncaptured historical conversation must remain open')
+        self.submitted()
+        self.assertTrue(self.call()['finished'])
+        action = api.command(dict(op='set', origin=str(self.origin), title='Pending human work',
+                                  category='decision', request='Choose the next operation'))
+        self.assertFalse(self.call()['finished'])
+        api.command(dict(op='resolve', origin=str(self.origin), id=action['id'], resolution='Handled'))
+        self.submitted('manual-user', manual=True)
+        self.assertFalse(self.call()['finished'])
+
+    def test_finalized_worker_does_not_hide_remaining_bound_task_from_closure(self):
+        self.task(state='pending', actor='coordinator', next='Remaining authorized work', authorized=True)
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        self.save(self.ledger, self.worker)
+        self.submitted()
+        self.assertFalse(self.call()['finished'])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

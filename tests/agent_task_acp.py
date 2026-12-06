@@ -224,7 +224,9 @@ for line in sys.stdin:
                     if time.monotonic() > deadline: raise AssertionError('Busy request not released')
                     time.sleep(0.01)
             answer = 'Next action: inspect worker Git evidence' if 'Review the explicit worker report' in text else 'Selection received'
-            if os.environ.get('NOTIFICATION_CASE') == 'continuation' and '<skill>' in text:
+            if 'Stalled orchestration analysis.' in text:
+                answer = 'Intent mismatch: clean obsolete Next entries; the merge disclaimer did not answer the question. Restart by inspecting exact owning task/action evidence, not implementing the recovery API.'
+            elif os.environ.get('NOTIFICATION_CASE') == 'continuation' and '<skill>' in text:
                 answer = 'Loading the a skill is not merge approval.'  # Inject the observed irrelevant answer.
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',

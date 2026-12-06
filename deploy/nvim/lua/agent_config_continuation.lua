@@ -1,4 +1,4 @@
--- The running plan owns this state-only timer; no polling model requests.
+-- State-only polling; stalled evidence may enqueue one content analysis per episode.
 local M = {}
 local function call(action, request)
   local result = vim.system({ 'codex-delegate', '--ocp', action }, {
@@ -10,6 +10,7 @@ end
 
 -- Track the selected request separately from authorization to implement it.
 function M.selection(target, entry, text)
+  entry.selected_request = true
   local origin = require('agent_config_worker_notifications').origin(target)
   local id = vim.fn.sha256(origin .. tostring(vim.uv.hrtime())):sub(1, 32)
   local request = { origin = origin, id = id }
@@ -118,6 +119,9 @@ function M.watch(target, plan, watch_queue)
           end
           target._cockpit.recovered_workers = vim.tbl_count(live_workers)
           vim.cmd('redrawtabline')
+          if state.finished and available() and not target._cockpit.recovery_error then
+            if call('continue', { origin = origin }).finished and same() and available() and require('agent_config_delegate').close_finished(target) then return end
+          end
           if #state.items == 0 or target._cockpit.continuation_paused then return end
           -- Only failed automatic work with observed pre-transport failure is
           -- recoverable here. Retain its diagnostic; never replay uncertain input.
@@ -154,12 +158,17 @@ function M.watch(target, plan, watch_queue)
             'For question items, answer/investigate only and explicitly mark the question done or blocked with continue-question; implementation requires separate user authorization. ' ..
             'For inherited question/progress updates and report reviews, keep the item origin and pass recipient=' .. origin .. '. ' ..
             'Record reviewed report revisions and the actual next actor/state. This request grants no new authority.'
+          content = content .. require('agent_config_recovery').prompt(state)
+          if target._cockpit.recovery_error then
+            content = content .. '\nSubmitted conversation capture failed; diagnose this exact owner journal before assuming full context: ' ..
+              target._cockpit.recovery_error .. '\nRetained submitted evidence: ' .. vim.json.encode(target._cockpit.recovery_pending)
+          end
           local entry = { prompt = content, content = content, adapter = adapter, session = session, state = 'Queued', continuation = true, continuation_token = request.token }
           queued = entry
           entry.validate = function()
             local valid = call('continue-check', request)
             valid = valid and not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
-              not target.current_request and not target._cockpit.sending and
+              not target.current_request and not target._cockpit.sending and not target._cockpit.continuation_paused and
               queue_idle(entry) and target._cockpit.queue[1] == entry
             if not valid then release() end
             return valid
@@ -167,7 +176,7 @@ function M.watch(target, plan, watch_queue)
           entry.claim = function()
             assert(call('continue-start', request), 'Continuation reservation expired or state changed')
             assert(not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
-              not target.current_request and queue_idle(entry) and
+              not target.current_request and not target._cockpit.continuation_paused and queue_idle(entry) and
               target._cockpit.queue[1] == entry, 'Continuation owner became unavailable')
             sending = true
           end

@@ -406,7 +406,7 @@ class Notifications(unittest.TestCase):
 
     def test_continuation_recovery(self):
         selected = os.environ.get('CONTINUATION_CASE')
-        cases = [selected] if selected else ['busy', 'missing', 'malformed', 'disconnect', 'crash', 'reservation', 'unsent', 'finished', 'queue', 'legacy', 'sending', 'lease', 'notification', 'legacy-resolved', 'lease-resolved', 'repeat']
+        cases = [selected] if selected else ['busy', 'missing', 'malformed', 'disconnect', 'crash', 'reservation', 'unsent', 'finished', 'queue', 'legacy', 'sending', 'lease', 'notification', 'legacy-resolved', 'lease-resolved', 'repeat', 'stall', 'close', 'close-last']
         for case in cases:
             with self.subTest(case=case):
                 # Each case needs its own disposable ledger and ACP process.

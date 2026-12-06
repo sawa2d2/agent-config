@@ -40,6 +40,37 @@ function M.new(section_key)
   return M.open(true, type(section_key) == 'string' and section_key or nil)
 end
 
+-- Called only after the exact-owner authoritative snapshot proves no work remains.
+-- Closing presentation must never finalize records or remove session associations.
+function M.close_finished(target)
+  local cockpit, api = target._cockpit, vim.api
+  local tab, editor = cockpit.tab, cockpit.editor
+  if conversations[tab] ~= target or target.current_request or target.tool_orchestrator or
+      cockpit.sending or cockpit.steering or cockpit.execution or cockpit.continuation_paused or
+      cockpit.handoff_staging or #cockpit.queue > 0 or cockpit.draft or
+      require('agent_config_input').message(target) then return false end
+  if not api.nvim_tabpage_is_valid(tab) or not api.nvim_win_is_valid(editor) then return false end
+  local windows = api.nvim_tabpage_list_wins(tab)
+  for _, win in ipairs(windows) do
+    local buf = api.nvim_win_get_buf(win)
+    if buf ~= target.bufnr and (vim.bo[buf].modified or
+        (win ~= editor and not vim.b[buf].agent_config_actions and not vim.b[buf].agent_config_worker_logs)) then return false end
+  end
+  local last = #api.nvim_list_tabpages() == 1
+  -- Disable the interactive WinClosed exit path; the last tab keeps its plan
+  -- editor rather than quitting Vim. Existing close callbacks stop all watchers.
+  conversations[tab] = nil
+  if default_chat == target then default_chat = nil end
+  target:close()
+  for _, win in ipairs(windows) do
+    if api.nvim_win_is_valid(win) and (not last or win ~= editor) then
+      api.nvim_win_close(win, false)
+    end
+  end
+  vim.cmd('redrawtabline')
+  return true
+end
+
 local function notify(message)
   vim.notify('agent-task: ' .. message, vim.log.levels.INFO)
 end
