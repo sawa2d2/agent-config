@@ -2,7 +2,11 @@ vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
 vim.opt.runtimepath:prepend(vim.env.CODECOMPANION_RUNTIME)
 vim.opt.runtimepath:prepend(vim.env.PLENARY_RUNTIME)
 local messages = {}
-vim.notify = function(s) table.insert(messages, s) end
+local notify = vim.notify
+vim.notify = function(s, ...)
+  table.insert(messages, s)
+  if vim.env.NOTIFICATION_CASE == 'recovery' then notify(s, ...) end
+end
 vim.cmd('runtime plugin/agent-acp.lua')
 local module = require('agent_config_delegate')
 local notices = require('agent_config_worker_notifications')
@@ -18,13 +22,72 @@ local function command(args)
   assert(result.code == 0, result.stderr)
   return result.stdout
 end
-local chat = assert(module.open(vim.env.NOTIFICATION_CASE == 'real'))
+if vim.env.NOTIFICATION_CASE == 'recovery' then
+  -- Seed two real restored ACP conversations with independent worker ledgers.
+  json(vim.env.TASK_BASE .. '/section-sessions', { 'restored-second' })
+  for index, session in ipairs({ 'previous', 'restored-second' }) do
+    local origin = notices.origin({ adapter = { name = 'bob' }, acp_connection = {
+      session_id = session, _agent_config_workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,
+    } })
+    for number = 1, 12 do
+      local worker = string.format('%032x', index * 100 + number)
+      local path = vim.env.TASK_REPO .. '/.codex-tasks/' .. worker .. '.json'
+      json(path, { id = worker, branch = 'feat/worker', worktree = vim.env.TASK_REPO, ocp_origin = origin })
+      json(origin .. '.workers/' .. worker .. '.json', { id = worker, repo = vim.env.TASK_REPO })
+      command({ 'codex-delegate', '--report', worker, number == 1 and 'running' or 'completed',
+        '--summary', 'Recovery worker ' .. worker .. '\nDetailed report', '--checks', 'fixture checks' })
+      local record = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      if number == 2 or number == 3 then
+        record.notifications[1].delivery = number == 2 and 'sending' or 'failed'
+      elseif number > 4 then
+        record.finalized = { kind = 'git-squash', commit = string.rep('d', 40) }
+      end
+      json(path, record)
+    end
+  end
+end
+local recovery_origin = vim.env.NOTIFICATION_CASE == 'recovery' and {
+  workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'bob', session = 'previous',
+} or nil
+local chat = assert(module.open(vim.env.NOTIFICATION_CASE == 'real', nil, recovery_origin))
+if vim.env.NOTIFICATION_CASE == 'recovery' then chat._cockpit.sending = true end
 wait(function() return chat.acp_connection:is_connected() end)
 local origin = notices.origin(chat)
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
-if scenario == 'real' then
+if scenario == 'recovery' then
+  vim.cmd('tabnew')
+  local other = assert(module.open(false, nil, { adapter = 'bob', session = 'restored-second',
+    workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE }))
+  other._cockpit.sending = true -- Leave pending deliveries inspectable without submitting.
+  wait(function() return #chat._cockpit.queue == 3 and #other._cockpit.queue == 3 end)
+  vim.wait(3500, function() return false end, 10) -- A second poll must not duplicate entries or notices.
+  for _, target in ipairs({ chat, other }) do
+    assert(target.acp_connection._agent_config_restored)
+    assert(target._cockpit.recovered_workers == 4, 'Count only non-finalized workers')
+    assert(#target._cockpit.queue == 3)
+    local states = {}
+    for _, entry in ipairs(target._cockpit.queue) do
+      states[entry.state] = (states[entry.state] or 0) + 1
+      if entry.state == 'Failed' then
+        assert(entry.error:find('inspect conversation', 1, true))
+        assert(entry.claim and entry.complete and not entry.fail)
+      end
+    end
+    assert(states.Failed == 2 and states.Queued == 1)
+    vim.api.nvim_set_current_tabpage(target._cockpit.tab)
+    module.queue()
+    local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+    assert(text:find('Recovered workers: 4', 1, true), text)
+    assert(text:find('notification sending', 1, true) and text:find('notification failed', 1, true), text)
+    assert(text:find('Detailed report', 1, true), text)
+    vim.cmd('close')
+  end
+  assert(module.tabline():find('Recovered 4', 1, true))
+  assert(not table.concat(messages, '\n'):find('agent-task:', 1, true), table.concat(messages, '\n'))
+  assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Recovery must not replay uncertain deliveries')
+elseif scenario == 'real' then
   json(vim.env.TASK_REPO .. '/.codex-tasks/' .. id .. '.json', {
     id = id, branch = 'feat/worker', worktree = vim.env.TASK_REPO, ocp_origin = origin,
   })
@@ -52,7 +115,7 @@ elseif scenario == 'active-exit' then
   vim.wait(1000, function() return false end, 10)
   error('Closing plan should exit while ACP is active')
 elseif scenario == 'active-resume' then
-  wait(function() return table.concat(messages, '\n'):find('Independent worker active', 1, true) end)
+  wait(function() return chat._cockpit.recovered_workers == 1 end)
   assert(chat.acp_connection.session_id == 'previous')
   assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Interrupted request replayed')
 elseif scenario == 'first' then

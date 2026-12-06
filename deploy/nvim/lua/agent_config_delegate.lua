@@ -24,6 +24,7 @@ function M.tabline()
       local selected = tab == vim.api.nvim_get_current_tabpage()
       table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'TabLine') .. '# ' ..
         name .. (target.current_request and ' *' or '') ..
+        ((target._cockpit.recovered_workers or 0) > 0 and (' Recovered ' .. target._cockpit.recovered_workers) or '') ..
         (pending(target) > 0 and (' Queued ' .. pending(target)) or '') ..
         (target._cockpit.queue[1] and target._cockpit.queue[1].error and ' Failed' or '') .. ' %T')
     end
@@ -86,6 +87,11 @@ function M.queue()
   local target = active()
   if not target then return end
   local lines = { 'Queued requests: ' .. #target._cockpit.queue }
+  if (target._cockpit.recovered_workers or 0) > 0 then
+    table.insert(lines, 'Recovered workers: ' .. target._cockpit.recovered_workers ..
+      '. Workers run independently; pending notifications use this queue. ' ..
+      'Uncertain deliveries require review; interrupted ACP operations are not replayed.')
+  end
   for index, entry in ipairs(target._cockpit.queue) do
     table.insert(lines, index .. '. ' .. entry.state .. (entry.error and (': ' .. entry.error) or ''))
     vim.list_extend(lines, vim.split(entry.prompt, '\n', { plain = true }))

@@ -140,6 +140,34 @@ class Notifications(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('codex-delegate:', result.stderr)
 
+    def test_recovery_ui(self):
+        if not PLUGIN.is_dir():
+            self.skipTest('CodeCompanion 19.27.0 is unavailable')
+        self.prepare()
+        self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
+        env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
+                   XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   ACP_SCENARIO='restart-resume', NOTIFICATION_CASE='recovery')
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                 str(ROOT/'tests/worker_notifications_ui.lua')],
+                                env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = [json.loads(line) for line in (self.base/'acp.log').read_text().splitlines()]
+        self.assertEqual({e['params']['sessionId'] for e in events if e['method'] == 'session/load'},
+                         {'previous', 'restored-second'})
+        self.assertFalse(any(e['method'] == 'session/prompt' for e in events))
+        for path in (self.repo/'.codex-tasks').glob('*.json'):
+            record = json.loads(path.read_text())
+            number = int(record['id'], 16) % 100
+            if number == 1:
+                self.assertEqual(record['report']['state'], 'running')
+            else:
+                self.assertEqual(record['notifications'][0]['delivery'],
+                                 {2: 'sending', 3: 'failed'}.get(number, 'pending'))
+            self.assertEqual('finalized' in record, number > 4)
+
     def test_active_shutdown_restart(self):
         if not PLUGIN.is_dir() or not shutil.which('tmux'):
             self.skipTest('CodeCompanion and tmux are required')

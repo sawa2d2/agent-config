@@ -739,9 +739,13 @@ reopening the conversation retries polling after the cause is resolved. No
 automatic cleanup or transcript fallback is performed.
 
 On restoring a conversation, `codex-delegate --ocp snapshot` reads only its
-explicit origin index and worker ledger. OCP shows verified `finalized` state
-when recorded, otherwise the latest report (or `unreported`) once; `running`
-is a last report, not proof of current process progress. This inspection neither submits model input nor
+explicit origin index and worker ledger. OCP shows a nonblocking `Recovered N`
+count of non-finalized workers in each conversation's tab and a recovery summary
+in `:CockpitQueue`, without individual historical notifications. Retained failed
+or uncertain deliveries keep their report and error details in that queue;
+`codex-delegate --status ID` still exposes the worker ledger and current report.
+`running` is a last report, not proof of current process progress.
+This inspection neither submits model input nor
 changes notification delivery state. The existing poll/claim/complete/fail
 path then resumes pending completion delivery. Independent tmux workers are
 not stopped, restarted or duplicated when the plan editor exits. No pane

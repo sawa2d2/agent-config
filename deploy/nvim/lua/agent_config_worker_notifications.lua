@@ -73,15 +73,14 @@ function M.watch(target, watch_queue)
           assert(result.code == 0, result.stderr)
           assert(target.acp_connection.session_id == session, 'ACP conversation changed during poll')
           if action == 'snapshot' then
+            local recovered = 0
             for _, worker in ipairs(vim.json.decode(result.stdout)) do
-              local report = worker.report ~= vim.NIL and worker.report or nil
-              vim.notify('agent-task: Recovered worker ' .. worker.worker .. ' [current state: ' ..
-                (report and report.state or 'unreported') .. ']: ' ..
-                vim.fn.strcharpart(report and report.summary or 'No explicit worker report; inspect before acting', 0, 1000) ..
-                '\nRepository: ' .. worker.repo ..
-                '\nWorkers run independently. Pending notifications will use the existing queue; ' ..
-                'uncertain deliveries require review. Interrupted ACP operations are not replayed.')
+              if worker.finalized == vim.NIL or worker.finalized == nil then recovered = recovered + 1 end
             end
+            -- Recovery is persistent UI state, not command-line messages that
+            -- can block startup with hit-enter prompts across restored tabs.
+            target._cockpit.recovered_workers = recovered
+            vim.cmd('redrawtabline')
             reconciled = true
             return
           end
@@ -108,7 +107,6 @@ function M.watch(target, watch_queue)
                 entry.fail = nil
                 entry.state = 'Failed'
                 entry.error = 'Worker notification ' .. item.delivery .. '; inspect conversation and worker evidence before any manual resend'
-                vim.notify('agent-task: ' .. entry.error, vim.log.levels.ERROR)
               end
               table.insert(target._cockpit.queue, entry)
               watch_queue(target)
