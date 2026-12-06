@@ -340,7 +340,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if scenario == 'actions':
                     self.assertEqual(methods.count('session/new'), 1)
                     self.assertEqual(methods.count('session/load'), 2)
-                    self.assertEqual(methods.count('session/prompt'), 2)
+                    self.assertEqual(methods.count('session/prompt'), 3)
                     continue
                 if scenario.startswith('restart-'):
                     self.assertEqual(methods.count('session/new'), 2 if scenario == 'restart-create' else 0)
@@ -352,7 +352,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
                 if scenario == 'approval':
-                    expected_prompts = 8
+                    expected_prompts = 10
                 if scenario == 'next-message':
                     expected_prompts = 8
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)

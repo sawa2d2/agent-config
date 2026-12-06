@@ -36,3 +36,44 @@ for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
   if event.method == 'session/prompt' then table.insert(sent, event.params.prompt) end
 end
 assert(sent[4][1].text == '    ' .. command, 'Code indentation must survive ACP delivery')
+
+-- Registration, polling and Enter do not approve; a uses this same submit hook.
+local origin = require('agent_config_progress').origin(chat)
+local reply = { target = origin, content = '$a "' .. target .. '"', worktree = target }
+local result = vim.system({ 'agent-task', 'action' }, { text = true,
+  stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Exact merge', category = 'merge',
+    request = 'Merge the reviewed development target.', reply = reply }),
+}):wait()
+assert(result.code == 0, result.stdout .. result.stderr)
+local action_buffer, action_window
+for _, win in ipairs(api.nvim_tabpage_list_wins(chat._cockpit.tab)) do
+  local buf = api.nvim_win_get_buf(win)
+  if vim.b[buf].agent_config_actions then action_buffer, action_window = buf, win end
+end
+assert(vim.wait(5000, function()
+  return table.concat(api.nvim_buf_get_lines(action_buffer, 0, -1, false), '\n'):find(reply.content, 1, true)
+end, 20))
+assert(#markers() == 0, 'Background action events must not approve')
+local function key(key)
+  api.nvim_set_current_win(action_window)
+  api.nvim_win_set_cursor(action_window, { 1, 0 })
+  vim.fn.maparg(key, 'n', false, true).callback()
+end
+draft('Unrelated in-flight request')
+chat:submit()
+assert(chat.current_request)
+draft('Preserve merge draft')
+key('<CR>')
+assert(#markers() == 0, 'Navigation must not approve')
+key('a')
+assert(#chat._cockpit.queue == 1, 'Busy conversation must queue the explicit user reply')
+key('a')
+assert(#chat._cockpit.queue == 1, 'Repeated key must not enqueue twice')
+assert(vim.wait(5000, function() return not chat.current_request and #chat._cockpit.queue == 0 end, 10))
+assert(#markers() == 1 and vim.fn.filereadable(marker) == 1, 'Reply key must use the real worktree approval hook')
+assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Preserve merge draft')
+local listed = vim.system({ 'agent-task', 'action' }, { text = true,
+  stdin = vim.json.encode({ op = 'list', origin = origin }),
+}):wait()
+local entries = vim.json.decode(listed.stdout)
+assert(#entries == 1 and entries[1].status == 'open' and entries[1].delivery == 'sent')

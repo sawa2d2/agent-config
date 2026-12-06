@@ -37,6 +37,8 @@ class Actions(unittest.TestCase):
             self.assertEqual(listing(), [])
             item = call(op='set', title='Before implementation', category='permission', request='May I implement export?')
             self.assertEqual(item['origin'], first)
+            registered = item['created_at']
+            self.assertGreater(registered, 0)
             self.assertNotIn('worker', item)
             self.assertNotIn('plan', item)
             other = call(op='set', origin=second, title='Design', category='decision', request='CSV or JSON?')
@@ -44,12 +46,41 @@ class Actions(unittest.TestCase):
             for category in ('merge', 'verification'):
                 item = call(op='set', id=item['id'], title='Export', category=category, request='Exact operation and expected result')
                 self.assertEqual(len(listing()), 2)
+            self.assertEqual(item['created_at'], registered)
+            reply = dict(target=first, content='Checked export: CSV contains headers and all rows.')
+            item = call(op='set', id=item['id'], title='Export', category='verification',
+                        request='Export CSV and check headers and all rows.', reply=reply)
+            call(False, op='claim', id=item['id'], reply=dict(reply, target=second))
+            self.assertEqual(call(op='claim', id=item['id'], reply=reply)['delivery'], 'pending')
+            call(False, op='claim', id=item['id'], reply=reply)
+            self.assertEqual(call(op='sent', id=item['id'], reply=reply)['status'], 'open')
+            call(False, op='claim', id=item['id'], reply=reply)
+            item = call(op='set', id=item['id'], title='Export', category='verification',
+                        request='Export CSV and check headers and all rows.', reply=reply)
+            self.assertEqual(item['delivery'], 'sent', 'Refresh must not allow duplicate replies')
+            for invalid in (dict(target=second, content='yes'), dict(target=first, content='yes')):
+                call(False, op='set', title='Merge', category='merge', request='Review', reply=invalid)
+            call(False, op='set', title='Implement', category='permission', request='Review',
+                 reply=dict(target=first, content='yes'))
+            merge = call(op='set', origin=second, title='Merge', category='merge', request='Review exact branch',
+                         reply=dict(target=second, content='$a "/exact/worktree path"', worktree='/exact/worktree path'))
+            self.assertEqual(merge['reply']['content'], '$a "/exact/worktree path"')
+            call(op='resolve', origin=second, id=merge['id'], resolution='Withdraw fixture')
             call(False, op='resolve', origin=second, id=item['id'], resolution='Wrong conversation')
             call(False, op='set', title='Invalid', category='running', request='Not user action')
             call(False, op='resolve', id=item['id'])
             call(op='resolve', id=item['id'], resolution='Handled verification result')
             self.assertEqual([x['id'] for x in listing()], [other['id']])
             self.assertEqual(listing()[0]['destination']['adapter'], 'claude_code')
+            legacy_path = Path(second + '.actions') / (other['id'] + '.json')
+            legacy = json.loads(legacy_path.read_text())
+            del legacy['created_at']
+            legacy_path.write_text(json.dumps(legacy))
+            os.utime(legacy_path, (1000000000, 1000000000))
+            before = legacy_path.read_bytes()
+            self.assertEqual(listing()[0]['created_at'], 1000000000)
+            self.assertEqual(legacy_path.read_bytes(), before, 'Listing legacy timestamps must not rewrite records')
+            call(False, op='claim', origin=second, id=other['id'])
             # A new process restores persisted state; no status/log inference.
             record = json.loads((Path(first + '.actions') / (item['id'] + '.json')).read_text())
             self.assertEqual(record['status'], 'resolved')

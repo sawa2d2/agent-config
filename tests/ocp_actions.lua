@@ -20,6 +20,8 @@ local function layout()
   assert(pos[2] == notes[2] and pos[1] > notes[1], 'Actions must be below notes')
 end
 layout()
+assert(vim.fn.getwininfo(window)[1].height == 12, 'First action pane needs 12 text rows')
+assert(vim.fn.getwininfo(log_window)[1].height == 12, 'First worker pane needs 12 text rows')
 vim.o.columns = 60
 layout()
 assert(vim.wo[window].wrap and not vim.bo[buffer].modifiable and not vim.bo[buffer].buflisted)
@@ -31,16 +33,20 @@ local function action(request)
 end
 local origin = origins.origin(first)
 local item = action({ op = 'set', origin = origin, title = 'Before delegation',
-  category = 'permission', request = 'May I implement the export?' })
+  category = 'permission', request = 'May I implement the export?',
+  reply = { target = origin, task = 'CSV export', content = 'Implement CSV export.' } })
 assert(item.worker == nil and item.plan == nil)
 wait(function() return text(buffer):find('May I implement', 1, true) end)
 assert(text(buffer):find('Implementation permission', 1, true) and text(buffer):find('Reply: codex / previous', 1, true))
+assert(text(buffer):find(os.date('%m:%d-%H:%M', math.floor(item.created_at)), 1, true))
+assert(text(buffer):find('Target: ' .. origin, 1, true) and text(buffer):find('Implement CSV export.', 1, true))
 assert(vim.fn.isdirectory(origin .. '.workers') == 0, 'Pre-worker item requires no worker')
 vim.env.AGENT_CONFIG_ACP_AGENT = 'claude'
 local second = assert(module.new())
 vim.env.AGENT_CONFIG_ACP_AGENT = 'codex'
 wait(function() return second.acp_connection:is_connected() end)
 local other_buffer, other_window = view(second, 'agent_config_actions')
+assert(vim.fn.getwininfo(other_window)[1].height == 12, 'New action pane needs 12 text rows')
 assert(other_buffer == buffer, 'All tabs share one action buffer')
 local other_origin = origins.origin(second)
 local other = action({ op = 'set', origin = other_origin, title = 'Other decision',
@@ -49,12 +55,12 @@ wait(function() return text(buffer):find('Other decision', 1, true) and text(oth
 api.nvim_buf_set_lines(second.bufnr, second.header_line, -1, false, { 'Unsent second draft' })
 api.nvim_buf_set_lines(first.bufnr, first.header_line, -1, false, { 'Unsent first draft' })
 local first_history, second_history = vim.deepcopy(first.messages), vim.deepcopy(second.messages)
-local function select(win, title)
+local function select(win, title, key)
   api.nvim_set_current_win(win)
   for row, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
     if line:find(title, 1, true) then
       api.nvim_win_set_cursor(win, { row, 0 })
-      local mapping = vim.fn.maparg('<CR>', 'n', false, true)
+      local mapping = vim.fn.maparg(key or '<CR>', 'n', false, true)
       assert(type(mapping.callback) == 'function')
       mapping.callback()
       return
@@ -68,6 +74,23 @@ assert(vim.deep_equal(first.messages, first_history) and vim.deep_equal(second.m
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
 assert(not first.current_request and not second.current_request)
+select(other_window, 'Before delegation', 'a')
+select(window, 'Before delegation', 'a') -- duplicate while pending/sent is a no-op
+wait(function() return not first.current_request end)
+assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
+assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
+assert(action({ op = 'list', origin = origin })[1].delivery == 'sent')
+wait(function() return text(buffer):find('Sent / awaiting handling', 1, true) end)
+local prompts = {}
+for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+  local event = vim.json.decode(line)
+  if event.method == 'session/prompt' then table.insert(prompts, event.params) end
+end
+assert(#prompts == 1 and prompts[1].sessionId == first.acp_connection.session_id)
+assert(prompts[1].prompt[1].text == 'Implement CSV export.')
+select(other_window, 'Other decision', 'a') -- legacy: navigation only
+assert(not second.current_request)
+
 -- An unrelated message is really submitted, but neither explicit action clears.
 local message = { role = 'user', content = 'Unrelated question about documentation' }
 first:add_message(message); first:add_buf_message(message); first:submit({ auto_submit = true })
@@ -91,9 +114,9 @@ assert(#listing() == 1 and listing()[1].id == other.id)
 local saved_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'claude_code', session = 'saved-action-session' }
 local saved_origin = origins.directory() .. '/' .. vim.fn.sha256(vim.json.encode({ saved_identity.workspace, saved_identity.adapter, saved_identity.session })) .. '.json'
 vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
-local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'merge', request = 'Review the exact target before approval.' })
+local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'merge', request = 'Review the exact target before approval: $a "/legacy/worktree".' })
 wait(function() return text(buffer):find('Restored discussion', 1, true) end)
-select(window, 'Restored discussion')
+select(window, 'Restored discussion', 'a') -- prose is never an executable reply
 local restored = module.open()
 wait(function() return restored.acp_connection:is_connected() end)
 assert(restored.acp_connection.session_id == 'saved-action-session')

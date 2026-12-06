@@ -18,6 +18,7 @@ local function log_view(target)
 end
 local function text(buffer) return table.concat(api.nvim_buf_get_lines(buffer, 0, -1, false), '\n') end
 local buffer, window = log_view(first)
+assert(vim.fn.getwininfo(window)[1].height == 12, 'Initial first-tab worker text height must be 12')
 assert(not vim.bo[buffer].modifiable and not vim.bo[buffer].buflisted and vim.bo[buffer].buftype == 'nofile')
 assert(vim.fn.exists(':CodexTasks') == 0)
 assert(vim.fn.exists(':CockpitQueue') == 2)
@@ -61,8 +62,8 @@ assert(api.nvim_get_current_tabpage() == second._cockpit.tab)
 assert(api.nvim_get_current_win() == second._cockpit.editor)
 for _, target in ipairs({ first, second }) do
   local _, win = log_view(target)
-  assert(api.nvim_win_get_height(win) == 8,
-    'Worker log content height must be 8 lines, got ' .. api.nvim_win_get_height(win))
+  assert(vim.fn.getwininfo(win)[1].height == 12,
+    'Worker log content height must be 12 lines, got ' .. vim.fn.getwininfo(win)[1].height)
   assert(api.nvim_win_get_position(target.ui.winnr)[2] == api.nvim_win_get_position(win)[2])
   assert(api.nvim_win_get_position(win)[2] < api.nvim_win_get_position(target._cockpit.editor)[2])
   assert(api.nvim_win_get_position(target.ui.winnr)[1] < api.nvim_win_get_position(win)[1])

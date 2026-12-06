@@ -500,7 +500,8 @@ workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settin
 Each cockpit tab shows the same **Action Required** buffer below the plan/notes,
 while worker logs stay below the conversation. Entries cover all exact
 origins in this workspace across all adapters, so pending decisions in other conversations
-remain visible. The compact read-only pane wraps on narrow layouts and scrolls
+remain visible. Both Worker logs and Action Required open with 12 text rows, excluding
+winbar/status rows. The compact read-only action pane wraps on narrow layouts and scrolls
 normally. Enter on an item's title, request, or reply line opens that exact ACP
 conversation (loading its saved session if necessary). It never inserts text,
 submits, resolves, approves, switches a worker window, or runs a check. Existing
@@ -509,9 +510,36 @@ chat drafts and tab navigation remain independent.
 Only explicitly registered user actions appear: merge approval, implementation
 permission, specification/design decisions, and real user verification. Each
 entry shows its task title, category, exact request, reply adapter/session, and
+local registration time (`MM:DD-HH:mm`), structured reply content/target and delivery state when registered, and
 worker window index when the explicit worker binding and live tmux identity
 can be verified. No worker or branch is needed for a pre-delegation discussion.
 No plan association is created. Worker reports and logs are not action state.
+
+The `a` key submits the displayed explicit reply to that exact orchestrator using
+normal human editor submission, including the existing approval hook. It preserves
+unsaved input. Without an explicit reply, `a` only navigates like Enter. A loading
+conversation must be ready before retrying the key. Pending/sent replies cannot be
+sent again; sending does not resolve the action. “Sent” means submitted or queued,
+not successful model handling. Uncertain failures remain pending for inspection.
+
+Register `reply` as structured data, never infer a command from `request` prose:
+
+```json
+{"op":"set","origin":"/exact/origin.json","title":"Export implementation","category":"permission","request":"Implement CSV export?","reply":{"target":"/exact/origin.json","task":"CSV export","content":"Implement CSV export."}}
+{"op":"set","origin":"/exact/origin.json","title":"Merge export","category":"merge","request":"Merge the reviewed export worktree?","reply":{"target":"/exact/origin.json","worktree":"/worktrees/export task","content":"$a \"/worktrees/export task\""}}
+```
+
+`reply.target` must equal the exact action origin. Merge replies require a literal
+leading `$a` and the exact absolute `reply.worktree` argument. Permission replies
+identify `reply.task` in the content. Decisions expose actual alternatives in the
+request and an explicit choice in the reply; verification exposes actual operations,
+expected results and the specific result being reported. Do not register blanket
+approval, invent a user result, or choose on their behalf. Omit `reply` when freeform
+input is needed. Agents must not use the internal `claim`/`sent` delivery operations
+to simulate user activation. These atomically compare the displayed reply and
+record pending/sent without granting permission or resolving it. Re-registering
+the same reply retains its delivery state; changed/omitted replies replace it.
+Inspect uncertain delivery before explicitly replacing a reply for another attempt.
 
 Agents own this lifecycle through `agent-task action`, JSON on stdin. List the
 origin first on resumption to recover IDs and avoid duplicate requests:
@@ -540,7 +568,14 @@ and agent instructions; status/turn-end events deliberately do not manage them.
 
 Records persist as private atomic JSON files under the existing origin's
 `.actions/` directory, with a per-origin write lock. Resolved records remain for
-ID-specific updates but disappear from the pane. Polling is read-only every
+ID-specific updates but disappear from the pane. There is no TTL or automatic
+record deletion; finalized worker actions are filtered from listings without
+rewriting their records. Storage remains under Neovim's `stdpath('state')` at
+`agent-config/cockpit/origins/<identity>.json.actions/`. New records store epoch
+`created_at` at registration and retain it across updates and resolution. Legacy
+records use file modification time as an approximate fallback, without writes on
+listing; their original registration time was not stored. The UI formats that
+instant in the editor's local timezone. Timestamp support does not change lifetime. Polling is read-only every
 three seconds and makes no model calls. Restart restores pending entries from
 these records and uses the exact saved session route, never the newest session.
 Missing sessions fail visibly without replacement or resend. Existing approval

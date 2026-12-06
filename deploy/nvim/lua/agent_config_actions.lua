@@ -1,4 +1,4 @@
--- Explicit actionable state only. Selecting a row never submits or resolves it.
+-- Explicit actionable state. Enter navigates; only the human reply key submits.
 local M = {}
 local categories = { merge = 'Merge approval', permission = 'Implementation permission',
   decision = 'Specification/design decision', verification = 'Real verification' }
@@ -14,6 +14,7 @@ function M.watch(workspace, editor)
       api.nvim_win_set_buf(window, buffer)
     end)
     vim.wo[window].winbar = 'Action Required'
+    api.nvim_win_set_height(window, 12 + vim.fn.getwininfo(window)[1].winbar)
     vim.wo[window].number, vim.wo[window].relativenumber = false, false
     vim.wo[window].wrap = true
   end
@@ -42,6 +43,48 @@ function M.watch(workspace, editor)
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if item then require('agent_config_delegate').focus_origin(item.destination) end
   end, { buffer = buffer, desc = 'Open reply conversation (no send)' })
+  local refresh
+  vim.keymap.set('n', 'a', function()
+    local item = rows[api.nvim_win_get_cursor(0)[1]]
+    if not item then return end
+    local target = require('agent_config_delegate').focus_origin(item.destination)
+    if not item.reply or item.reply == vim.NIL or item.delivery or not target then return end
+    local connection = target.acp_connection
+    if not connection or not connection:is_connected() or connection.session_id ~= item.destination.session then
+      vim.notify('Conversation is loading; press a again after it is ready'); return
+    end
+    local function record(op)
+      local result = vim.system({ 'agent-task', 'action' }, { text = true,
+        stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply }),
+      }):wait()
+      if result.code ~= 0 then error(result.stderr ~= '' and result.stderr or result.stdout) end
+    end
+    -- Claim before submission, across editors/restarts too. Uncertain failures
+    -- remain pending for coordinator inspection, never automatic retry/approval.
+    local claimed, claim_error = pcall(record, 'claim')
+    if not claimed then vim.notify(tostring(claim_error)); refresh(); return end
+    item.delivery = 'pending'
+    local draft = api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
+    local queued = target.current_request or #target._cockpit.queue > 0
+    local ok, err = pcall(function()
+      target.ui:unlock_buf()
+      api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false,
+        vim.split(item.reply.content, '\n', { plain = true }))
+      if not queued then target._cockpit.draft = draft end
+      -- Genuine key-triggered editor submission: reuse OCP's approval hook.
+      target:submit()
+      if not target.current_request and #target._cockpit.queue == 0 then error('Submission did not start') end
+      record('sent')
+      item.delivery = 'sent'
+    end)
+    if queued or not ok then
+      target.ui:unlock_buf()
+      api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, draft)
+      if not queued then target._cockpit.draft = nil end
+    end
+    if not ok then vim.notify('Reply remains pending: ' .. tostring(err)) end
+    refresh()
+  end, { buffer = buffer, desc = 'Send displayed explicit reply to its orchestrator' })
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
   local function stop()
@@ -51,7 +94,7 @@ function M.watch(workspace, editor)
     shared = nil
   end
   api.nvim_create_autocmd('BufWipeout', { buffer = buffer, once = true, callback = stop })
-  local function refresh()
+  refresh = function()
     if stopped or busy then return end
     busy = true
     local ok, err = pcall(vim.system, { 'agent-task', 'action' }, {
@@ -68,10 +111,19 @@ function M.watch(workspace, editor)
         local lines, mapped = {}, {}
         for _, item in ipairs(items) do
           local first = #lines + 1
-          table.insert(lines, item.title .. ' [' .. (categories[item.category] or item.category) .. ']')
+          table.insert(lines, item.title .. ' [' .. (categories[item.category] or item.category) .. '] ' ..
+            (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown'))
           vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
           table.insert(lines, (item.window ~= vim.NIL and item.window and ('Window ' .. item.window .. ' | ') or '') ..
             'Reply: ' .. item.destination.adapter .. ' / ' .. item.destination.session)
+          if item.reply and item.reply ~= vim.NIL then
+            table.insert(lines, 'Target: ' .. item.reply.target)
+            table.insert(lines, item.delivery == 'sent' and 'Sent / awaiting handling (Enter: conversation)' or
+              item.delivery == 'pending' and 'Pending / inspect conversation (Enter)' or 'a: Send this reply | Enter: conversation')
+            vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
+          else
+            table.insert(lines, 'Enter/a: conversation details (no executable reply registered)')
+          end
           for row = first, #lines do mapped[row] = item end
           table.insert(lines, '')
         end

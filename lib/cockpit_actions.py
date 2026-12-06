@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+import shlex
 import tempfile
 import uuid
 
@@ -99,12 +101,13 @@ def command(request):
                     raise ValueError('Action origin association changed')
                 if (item['status'] == 'open' and not (item.get('worker')
                         and worker(name, item['worker']).get('finalized'))):
+                    item.setdefault('created_at', entry.stat().st_mtime)
                     item['destination'] = identity
                     item['window'] = window(name, item['worker']) if item.get('worker') else None
                     items.append(item)
         return items
-    if op not in ('set', 'resolve'):
-        raise ValueError('Action op must be set, resolve or list')
+    if op not in ('set', 'resolve', 'claim', 'sent'):
+        raise ValueError('Action op must be set, resolve, list, claim or sent')
     name = origin(request)
     item_id = request.get('id') or (uuid.uuid4().hex if op == 'set' else '')
     if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):
@@ -114,7 +117,16 @@ def command(request):
         previous = read(path) if path.exists() else None
         if request.get('id') and not previous:
             raise ValueError('Unknown action ID in this conversation')
-        if op == 'resolve':
+        if op in ('claim', 'sent'):
+            if not previous or previous['status'] != 'open' or not previous.get('reply'):
+                raise ValueError('No explicit open reply')
+            if request.get('reply') != previous['reply']:
+                raise ValueError('Reply changed; refresh before sending')
+            expected = None if op == 'claim' else 'pending'
+            if previous.get('delivery') != expected:
+                raise ValueError('Reply already pending or sent')
+            record = dict(previous, delivery='pending' if op == 'claim' else 'sent')
+        elif op == 'resolve':
             if not isinstance(request.get('resolution'), str) or not request['resolution'].strip():
                 raise ValueError('Describe the handled response or withdrawal in resolution')
             record = dict(previous, status='resolved', resolution=request['resolution'])
@@ -127,8 +139,28 @@ def command(request):
             worker_id = request.get('worker', (previous or {}).get('worker'))
             if worker_id:
                 worker(name, worker_id)
+            reply = request.get('reply')
+            if reply is not None:
+                if not isinstance(reply, dict) or reply.get('target') != name:
+                    raise ValueError('Reply target must be the exact action origin')
+                if not isinstance(reply.get('content'), str) or not reply['content'].strip():
+                    raise ValueError('Explicit reply content is required')
+                if request['category'] == 'merge':
+                    parts = shlex.split(reply['content'])
+                    if (len(parts) < 2 or parts[0] != '$a' or not reply['content'].startswith('$a ')
+                            or not isinstance(reply.get('worktree'), str)
+                            or not Path(reply['worktree']).is_absolute() or parts[1] != reply['worktree']):
+                        raise ValueError('Merge reply requires leading $a and exact absolute worktree target')
+                if request['category'] == 'permission':
+                    if not isinstance(reply.get('task'), str) or not reply['task'].strip() or reply['task'] not in reply['content']:
+                        raise ValueError('Permission reply must identify its explicit task')
             record = dict(id=item_id, origin=name, status='open',
+                          created_at=(previous or {}).get('created_at', path.stat().st_mtime if previous else time.time()),
                           **{key: request[key] for key in ('title', 'category', 'request')})
+            if reply is not None:
+                record['reply'] = reply
+                if previous and previous.get('reply') == reply and previous.get('delivery'):
+                    record['delivery'] = previous['delivery']
             if worker_id:
                 record['worker'] = worker_id
         save(path, record)

@@ -45,7 +45,8 @@ function M.watch(target)
     api.nvim_win_set_buf(window, buffer)
   end)
   vim.wo[window].winbar = 'Worker logs (human only)'
-  api.nvim_win_set_height(window, 8)
+  -- nvim_win_set_height includes the winbar; reserve 12 actual text rows.
+  api.nvim_win_set_height(window, 12 + vim.fn.getwininfo(window)[1].winbar)
   vim.wo[window].number, vim.wo[window].relativenumber = false, false
   local timer = vim.uv.new_timer()
   local busy, stopped = false, false
