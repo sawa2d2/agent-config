@@ -24,6 +24,8 @@ def register(api, name, root, task_id):
 
 
 def record(data, report):
+    if {k: v for k, v in (data.get('report') or {}).items() if k != 'reported_at'} != {k: v for k, v in report.items() if k != 'reported_at'}:
+        data.pop('coordinator_progress', None)  # A new report requires a fresh next-step attestation.
     # Preserve the last legacy report before a follow-up overwrites it.
     if data.get('notifications'):
         data['notifications'][-1].setdefault('report', review_reports(data)[-1]['report'])
@@ -73,7 +75,7 @@ def pending_reviews(data):
 def _command(api, action, request, selected=None):
     if not isinstance(request, dict) or not isinstance(request.get('origin'), str):
         raise ValueError('Notification request requires an origin file')
-    if action not in ('poll', 'snapshot') and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
+    if action not in ('poll', 'snapshot', 'progress') and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
         raise ValueError('Notification request requires worker and notification IDs')
     name = origin(api, request['origin'])
     results = []
@@ -103,6 +105,13 @@ def _command(api, action, request, selected=None):
             data = api.read(path)
             if action == 'claim' and data.get('finalized'):
                 raise ValueError('Worker finalized; notification is historical')
+            if action == 'progress':
+                if data.get('finalized') or data.get('plan_task') or data.get('plan_tasks'):
+                    raise ValueError('Use existing plan progress or finalization for this worker')
+                value = coordinator_progress(request['progress'])
+                data['coordinator_progress'] = value
+                api.replace(path, data)
+                return value
             item = next((n for n in data.get('notifications', []) if n['id'] == request['id']), None)
             if item is None:
                 raise ValueError('Unknown worker notification')
@@ -115,7 +124,12 @@ def _command(api, action, request, selected=None):
                 if request.get('reported_at') != report['reported_at']:
                     raise ValueError('Report changed; inspect it again before recording review')
                 review = dict(reviewer=reviewer, reported_at=report['reported_at'], summary=summary)
-                if item.get('review') != review:
+                progress = coordinator_progress(request['progress']) if 'progress' in request else None
+                if progress is not None:
+                    if data.get('finalized') or data.get('plan_task') or data.get('plan_tasks'):
+                        raise ValueError('Use existing plan progress or finalization for this worker')
+                    data['coordinator_progress'] = progress
+                if item.get('review') != review or progress is not None:
                     item['report'] = report
                     item['review'] = review
                     api.replace(path, data)
@@ -138,11 +152,22 @@ def _command(api, action, request, selected=None):
     return sorted(results, key=lambda n: (n['reported_at'], n['id']))
 
 
+def coordinator_progress(request):
+    value = {key: request[key] for key in ('state', 'actor', 'next')}
+    if value['state'] not in ('pending', 'running', 'blocked', 'done') or value['actor'] not in ('coordinator', 'worker', 'user', 'none'):
+        raise ValueError('Invalid coordinator progress')
+    if value['state'] in ('pending', 'running') and value['actor'] != 'coordinator':
+        raise ValueError('Actionable progress requires coordinator')
+    if (value['state'] == 'done') != (value['actor'] == 'none'):
+        raise ValueError('Done progress requires no next actor')
+    if not isinstance(value['next'], str) or not value['next'].strip() or any(c in value['next'] for c in '\r\n\0'):
+        raise ValueError('Describe the next work or block reason on one line')
+    return value
+
+
 def command(api, action, request):
     import orchestrator_handoff as handoff
     name = origin(api, request['origin'])
-    if action == 'review':
-        return _command(api, action, request)
     recipient = origin(api, request.get('recipient', name))
     with handoff.locked(recipient):
         scopes = handoff.scopes(api, recipient, gate_actions=action not in ('complete', 'fail'))

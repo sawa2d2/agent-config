@@ -61,6 +61,94 @@ class Handoff(unittest.TestCase):
                                 text=True, capture_output=True)
         return result
 
+    def question(self, identity='1'*32, **fields):
+        request = dict(origin=str(self.origin), id=identity, **fields)
+        return continuation.command(api, 'continue-question', request)
+
+    def test_question_and_unbound_progress_keep_inherited_scope(self):
+        self.question(op='start', text='Investigate selected question only')
+        self.question(op='delivered')
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        self.worker['coordinator_progress'] = dict(state='pending', actor='coordinator', next='Recover completion record')
+        self.save(self.ledger, self.worker)
+        self.active()
+        retired = continuation.command(api, 'continue', dict(origin=str(self.origin)))
+        self.assertEqual(retired, dict(items=[], missing=[], status=[]))
+        with self.assertRaisesRegex(ValueError, 'active question recipient'):
+            self.question(op='update', state='pending', actor='coordinator', reason='Retired source')
+        with self.assertRaisesRegex(ValueError, 'active question recipient'):
+            self.question('2'*32, recipient=str(self.successor), op='start', text='Not inherited')
+        # Simulate a late source record without granting it an inherited scope.
+        path = Path(str(self.origin)+'.actions')/'.questions'
+        questions = api.read(path)
+        questions['2'*32] = dict(questions['1'*32], id='2'*32, text='Unassigned late question')
+        self.save(path, questions)
+        foreign = dict(self.worker, id='f'*32)
+        self.save(Path(str(self.origin)+'.workers')/(foreign['id']+'.json'), dict(repo=str(self.root), id=foreign['id']))
+        self.save(self.root/'.codex-tasks'/(foreign['id']+'.json'), foreign)
+        result = continuation.command(api, 'continue', dict(origin=str(self.successor)))
+        self.assertEqual([i['question'] for i in result['items'] if 'question' in i], ['1'*32])
+        self.assertEqual([i['worker'] for i in result['items'] if 'worker' in i], [self.worker['id']])
+        self.assertEqual({s['origin'] for s in result['status']}, {str(self.origin)})
+        self.assertTrue(all(s['actor'] == 'coordinator' and s['reason'] for s in result['status']))
+        question = next(i for i in result['items'] if 'question' in i)
+        self.assertEqual(question['scope'], 'answer/investigate only')
+        self.assertNotIn('plan', question)
+        with self.assertRaisesRegex(ValueError, 'active question recipient'):
+            self.question('2'*32, recipient=str(self.successor), op='update', state='done', actor='none', reason='Outside scope')
+        progress = dict(state='blocked', actor='user', next='Awaiting actual user decision')
+        self.assertNotEqual(self.notices('progress', worker=self.worker['id'], progress=progress).returncode, 0)
+        self.assertNotEqual(self.notices('review', worker=self.worker['id'], id='b'*32,
+            reported_at='one', reviewer=str(self.origin), summary='Cannot revive retired work', progress=progress).returncode, 0)
+        self.assertNotEqual(self.notices('progress', recipient=str(self.successor), worker=foreign['id'], progress=progress).returncode, 0)
+        updated = self.notices('progress', recipient=str(self.successor), worker=self.worker['id'], progress=progress)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.question(recipient=str(self.successor), op='update', state='blocked', actor='user', reason='Need evidence')
+        result = continuation.command(api, 'continue', dict(origin=str(self.successor)))
+        self.assertEqual(result['items'], [])
+        self.assertEqual({s['actor'] for s in result['status']}, {'user'})
+        self.question(recipient=str(self.successor), op='update', state='done', actor='none', reason='Answered')
+        worker = api.read(self.ledger)
+        worker['finalized'] = dict(commit='e'*40)
+        self.save(self.ledger, worker)
+        result = continuation.command(api, 'continue', dict(origin=str(self.successor)))
+        self.assertEqual(result['items'], [])
+        self.assertEqual(result['status'][0]['state'], 'done')
+        self.assertEqual(api.read(self.ledger)['ocp_origin'], str(self.origin))
+
+    def test_review_requires_active_scoped_recipient(self):
+        self.active()
+        review = dict(worker=self.worker['id'], id='b'*32, reported_at='one',
+                      reviewer=str(self.successor), summary='Inspect inherited report')
+        self.assertNotEqual(self.notices('review', **review).returncode, 0)
+        reviewed = self.notices('review', recipient=str(self.successor), **review)
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        self.assertEqual(api.read(self.ledger)['ocp_origin'], str(self.origin))
+
+    def test_question_delivery_and_progress_revisions_fence_handoff(self):
+        self.question(op='start', text='Investigate first')
+        with self.assertRaisesRegex(ValueError, 'Uncertain selected question'):
+            self.call('begin')
+        self.question(op='delivered')
+        self.prepare()
+        self.acknowledge()
+        self.worker['coordinator_progress'] = dict(state='pending', actor='coordinator', next='Changed during staging')
+        self.save(self.ledger, self.worker)
+        with self.assertRaisesRegex(ValueError, 'assignments changed'):
+            self.call('activate')
+
+    def test_question_revision_fences_activation(self):
+        self.question(op='start', text='Investigate first')
+        self.question(op='delivered')
+        self.prepare()
+        self.acknowledge()
+        path = Path(str(self.origin)+'.actions')/'.questions'
+        questions = api.read(path)
+        questions['1'*32]['reason'] = 'Changed during staging'
+        self.save(path, questions)
+        with self.assertRaisesRegex(ValueError, 'assignments changed'):
+            self.call('activate')
+
     def test_two_origins_ignore_workspace_selection_and_retain_exact_note(self):
         other_task = handoff.backlog(str(self.root), 'add', 'Another conversation task')
         other = self.root/'other.json'

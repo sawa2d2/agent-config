@@ -78,7 +78,14 @@ actual next owner/action. Update on meaningful transitions, not pane liveness or
 worker turn-end. Worker completion means coordinator review, never automatic
 approval requests or done. Only existing authorized finalization completes tasks.
 Existing task records are authoritative; HTML comments are only projections.
-No explicit plan ID means no association or progress update. Leave legacy ID-only
+For reviewed delegated work without a plan ID, retain the next actor and work in
+the existing worker record: pass progress={state,actor,next} with --ocp review,
+or use codex-delegate --ocp progress with origin, worker and progress JSON.
+Use pending/running with actor=coordinator for authorized work; blocked with the
+actual actor and block reason; done/none when no coordinator work remains.
+This is not finalization. Never invent a plan binding. Loading an approval skill
+without an approval command must not displace the substantive selected question.
+No explicit plan ID means no plan association or plan progress update. Leave legacy ID-only
 tasks alone until their actual state is established. The owning editor preserves
 unsaved changes; if projection fails, report it and retry after reconciliation.
 Record independently actionable chat work that the user authorized and the

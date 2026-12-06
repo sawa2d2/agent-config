@@ -198,6 +198,8 @@ for line in sys.stdin:
                     if time.monotonic() > deadline: raise AssertionError('Busy request not released')
                     time.sleep(0.01)
             answer = 'Next action: inspect worker Git evidence' if 'Review the explicit worker report' in text else 'Selection received'
+            if os.environ.get('NOTIFICATION_CASE') == 'continuation' and '<skill>' in text:
+                answer = 'Loading the a skill is not merge approval.'  # Inject the observed irrelevant answer.
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
                                                 content=dict(type='text', text=answer))))), flush=True)

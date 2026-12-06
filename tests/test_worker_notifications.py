@@ -140,6 +140,44 @@ class Notifications(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('codex-delegate:', result.stderr)
 
+    def test_unbound_review_retains_next_step_without_plan_binding(self):
+        self.prepare()
+        origin = self.base/'owner.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session='owner')))
+        worker, event = 'c'*32, 'b'*32
+        refs = Path(str(origin) + '.workers')
+        refs.mkdir()
+        (refs/(worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
+        ledger = self.repo/'.codex-tasks'
+        ledger.mkdir()
+        path = ledger/(worker + '.json')
+        path.write_text(json.dumps(dict(id=worker, branch='feat/worker', worktree=str(self.repo),
+            ocp_origin=str(origin), report=dict(state='completed', summary='Checked', reported_at='one'),
+            notifications=[dict(id=event, state='completed', summary='Checked', reported_at='one', delivery='delivered')])))
+        progress = dict(state='pending', actor='coordinator', next='Recover completion record')
+        request = dict(origin=str(origin), worker=worker, id=event, reported_at='one',
+                       reviewer=str(origin), summary='Reviewed evidence; recover record', progress=progress)
+        result = self.cli('--ocp', 'review', request=request)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(path.read_text())
+        self.assertEqual(data['coordinator_progress'], progress)
+        self.assertNotIn('plan_task', data)
+        result = self.cli('--ocp', 'continue', request=dict(origin=str(origin)))
+        self.assertEqual(len(json.loads(result.stdout)['items']), 1)
+        progress.update(state='blocked', actor='user', next='User must supply missing evidence')
+        result = self.cli('--ocp', 'progress', request=dict(origin=str(origin), worker=worker, progress=progress))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.cli('--ocp', 'continue', request=dict(origin=str(origin))).stdout)['items'], [])
+        other = self.base/'other.json'
+        other.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session='other')))
+        self.assertNotEqual(self.cli('--ocp', 'progress', request=dict(origin=str(other), worker=worker, progress=progress)).returncode, 0)
+        self.assertEqual(self.cli('--report', worker, 'running', '--summary', 'Follow-up started').returncode, 0)
+        self.assertNotIn('coordinator_progress', json.loads(path.read_text()))
+        data = json.loads(path.read_text())
+        data['finalized'] = dict(commit='f'*40)
+        path.write_text(json.dumps(data))
+        self.assertNotEqual(self.cli('--ocp', 'progress', request=dict(origin=str(origin), worker=worker, progress=progress)).returncode, 0)
+
     def test_review_independent_of_delivery_and_origin(self):
         self.prepare()
         owner, coordinator = self.base/'old.json', self.base/'active.json'
@@ -292,6 +330,14 @@ class Notifications(unittest.TestCase):
         # Explicit running report is reconciled without replaying the interrupted prompt.
         events = nvim('active-resume', newer=True)
         self.assertFalse(any(e.get('method') == 'session/prompt' for e in events))
+        # Handoff execution leases survive interrupted ACP turns. This isolated
+        # fixture explicitly reconciles the stopped editor before new delivery.
+        origin = (self.base/'origin-path').read_text().strip()
+        lease = Path(origin + '.actions')/'.execution'
+        self.assertTrue(json.loads(lease.read_text()), 'Interrupted execution lost its fence')
+        abandoned = self.cli('--ocp', 'handoff', request=dict(op='abandon', origin=origin,
+            stopped=True, summary='Fixture editor exited; interrupted prompt was not replayed; worker still running'))
+        self.assertEqual(abandoned.returncode, 0, abandoned.stderr)
         (self.base/'worker-release').touch()
         wait_file('worker-completed')
         events = nvim('pending', newer=True)

@@ -65,6 +65,8 @@ def scopes(api, recipient, gate_actions=True):
             return []
         inherited = parent['scopes']
         for scope in inherited:
+            if {q['id'] for q in questions(api, scope)} != set(scope.get('questions', [])):
+                raise ValueError('Inherited question binding missing; reconcile before continuing')
             for identity, repo in scope['coordinator_plans'].items():
                 task = api.read(plans.record(identity, create=False))
                 if task.get('continuation_origin') != scope['origin'] or task.get('repo') != repo:
@@ -112,6 +114,16 @@ def coordinator_tasks(api, scope):
             (scope.get('coordinator_plans') is None or task['id'] in scope['coordinator_plans'])]
 
 
+def questions(api, scope):
+    path = Path(scope['origin'] + '.actions') / '.questions'
+    records = api.read(path) if path.exists() else {}
+    selected = scope.get('questions', [] if scope['workers'] is not None else None)
+    result = [q for q in records.values() if selected is None or q['id'] in selected]
+    if any(q['origin'] != scope['origin'] for q in result):
+        raise ValueError('Question origin association changed')
+    return result
+
+
 def check_continuation(origin):
     path = Path(origin + '.actions') / '.continuations'
     flight = read(path) if path.exists() else None
@@ -123,6 +135,10 @@ def fingerprint(api, scope_list):
     rows = []
     for scope in scope_list:
         check_continuation(scope['origin'])
+        selected_questions = questions(api, scope)
+        if any(q['delivery'] != 'delivered' for q in selected_questions):
+            raise ValueError('Uncertain selected question delivery prevents handoff')
+        rows.extend(dict(origin=scope['origin'], question=q) for q in selected_questions)
         rows.extend(dict(origin=scope['origin'], coordinator_task=task) for task in coordinator_tasks(api, scope))
         if open_actions(api, scope):
             raise ValueError('Open user actions prevent handoff')
@@ -132,6 +148,7 @@ def fingerprint(api, scope_list):
             if any(n['delivery'] != 'delivered' for n in worker.get('notifications', [])):
                 raise ValueError('Pending or uncertain notification prevents handoff')
             rows.append(dict(origin=scope['origin'], binding=binding, report=worker.get('report'),
+                             coordinator_progress=worker.get('coordinator_progress'),
                              notifications=worker.get('notifications'), plans=[
                                  api.read(plans.record(identity, create=False)) for identity in plans.worker_plan_ids(worker)]))
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
@@ -277,6 +294,7 @@ def command(api, request):
             for scope in scope_list:
                 assigned = [(b, w) for b, w in workers(api, scope) if not w.get('finalized')]
                 manifest.append(dict(origin=scope['origin'], workers=[b['id'] for b, _ in assigned],
+                                     questions=[q['id'] for q in questions(api, scope)],
                                      plans={b['id']: plans.worker_plan_ids(w) for b, w in assigned},
                                      repos={b['id']: b['repo'] for b, _ in assigned},
                                      coordinator_plans={t['id']: t.get('repo') for t in coordinator_tasks(api, scope)}))

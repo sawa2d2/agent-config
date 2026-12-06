@@ -95,6 +95,7 @@ function M.watch(target, watch_queue)
                 '\nRepository: ' .. item.repo ..
                 '\nReview the explicit worker report/checks and Git evidence, then give a concrete next action. ' ..
                 'Record the reviewed report revision with codex-delegate --ocp review (see $HOME/.local/share/agent-config/operations/delegation.md); failed reports also require review. ' ..
+                'Keep these review routing fields: ' .. vim.json.encode(request) .. '. ' ..
                 'This notification does not authorize merge, archive, or cleanup; preserve exact user approval requirements.' ..
                 '\nIf user action is actually needed, register it with agent-task action using origin ' ..
                 vim.fn.shellescape(owner) .. '; do not infer an action from this report alone.'

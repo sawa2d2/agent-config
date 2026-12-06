@@ -25,6 +25,7 @@ function M.tabline()
       table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'AgentCockpitTab') .. '# ' ..
         name .. (target._cockpit.spinner and (' [' .. target._cockpit.spinner .. ']') or '') ..
         ((target._cockpit.recovered_workers or 0) > 0 and (' Recovered ' .. target._cockpit.recovered_workers) or '') ..
+        (target._cockpit.continuation and (' Continue ' .. target._cockpit.continuation.state) or '') ..
         (pending(target) > 0 and (' Queued ' .. pending(target)) or '') ..
         (target._cockpit.queue[1] and target._cockpit.queue[1].error and ' Failed' or '') .. ' %T')
     end
@@ -91,6 +92,14 @@ function M.queue()
     table.insert(lines, 'Recovered workers: ' .. target._cockpit.recovered_workers ..
       '. Workers run independently; pending notifications use this queue. ' ..
       'Uncertain deliveries require review; interrupted ACP operations are not replayed.')
+  end
+  local continuation = target._cockpit.continuation
+  if continuation then
+    table.insert(lines, 'Continuation checked: ' .. continuation.checked .. '; ' .. continuation.state ..
+      '; Next actor: ' .. continuation.actor)
+    table.insert(lines, continuation.reason)
+  else
+    table.insert(lines, 'Continuation: not checked yet')
   end
   for index, entry in ipairs(target._cockpit.queue) do
     table.insert(lines, index .. '. ' .. entry.state .. (entry.error and (': ' .. entry.error) or ''))
@@ -598,7 +607,9 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       end
       local ok, context = pcall(require('agent_config_worker_notifications').context, target)
       if not ok then failed(target, entry, context); return end
-      entry.content, entry.session, entry.state = result.content .. context, session, 'Queued'
+      local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)
+      if not tracked then failed(target, entry, question); return end
+      entry.content, entry.session, entry.state = result.content .. context .. question, session, 'Queued'
       notify('Queued (' .. pending(target) .. ' pending): ' .. entry.prompt)
       vim.cmd('redrawtabline')
       watch_queue(target)

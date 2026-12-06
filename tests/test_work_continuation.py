@@ -54,6 +54,59 @@ class Continuation(unittest.TestCase):
         self.save(plans.record(identity), task)
         return task
 
+    def test_question_exact_owner_scope_and_answer_lifecycle(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        identity = '1'*32
+        question = 'Can another tab attach to the existing plan?'
+        value = self.call('continue-question', op='start', id=identity, text=question)
+        self.assertEqual(value['scope'], 'answer/investigate only')
+        self.assertEqual(self.call()['items'], [], 'uncertain initial delivery must not replay')
+        self.call('continue-question', op='update', id=identity, state='pending', actor='coordinator', reason='Investigate next')
+        self.assertEqual(self.call()['items'], [], 'progress cannot clear uncertain delivery')
+        self.call('continue-question', op='delivered', id=identity)
+        items = self.call()['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['text'], question)
+        self.assertNotIn('plan', items[0])
+        other = self.root/'other.json'
+        self.save(other, dict(workspace=str(self.root), adapter='codex', session='other'))
+        self.assertEqual(continuation.command(api, 'continue', dict(origin=str(other)))['items'], [])
+        with self.assertRaisesRegex(ValueError, 'Unknown question'):
+            continuation.command(api, 'continue-question', dict(origin=str(other), id=identity,
+                op='update', state='done', actor='none', reason='Not my answer'))
+        for actor in ('coordinator', 'user'):
+            self.call('continue-question', op='update', id=identity, state='blocked', actor=actor, reason='Need evidence')
+            self.assertEqual(self.call()['items'], [])
+        self.call('continue-question', op='update', id=identity, state='done', actor='none', reason='Answered with evidence')
+        self.call('continue-question', op='delivered', id=identity)
+        self.assertEqual(self.call()['items'], [], 'transport completion cannot reopen an answered question')
+
+    def test_reviewed_unbound_progress_and_presentation(self):
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        self.worker['coordinator_progress'] = dict(state='pending', actor='coordinator', next='Recover completion record')
+        self.save(self.ledger, self.worker)
+        result = self.call()
+        self.assertEqual(len(result['items']), 1)
+        self.assertNotIn('plan', result['items'][0])
+        self.assertEqual(result['status'][0]['reason'], 'Recover completion record')
+        for state, actor in [('blocked', 'user'), ('blocked', 'worker'), ('blocked', 'coordinator'), ('done', 'none')]:
+            self.worker['coordinator_progress'].update(state=state, actor=actor)
+            self.save(self.ledger, self.worker)
+            self.assertEqual(self.call()['items'], [])
+            self.assertEqual(self.call()['status'][0]['actor'], actor)
+        self.worker['coordinator_progress'].update(state='pending', actor='coordinator')
+        for delivery in ('sending', 'failed', 'pending'):
+            self.worker['notifications'][0]['delivery'] = delivery
+            self.save(self.ledger, self.worker)
+            self.assertEqual(self.call()['items'], [], 'review cannot clear uncertain notification delivery')
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        result = self.call()
+        self.assertEqual(result['items'], [])
+        self.assertEqual(result['status'][0]['state'], 'done')
+        self.assertIn('f'*40, result['status'][0]['reason'])
+
     def test_delivered_review_claim_dedup_restart_and_revision(self):
         result = self.call()
         revisions = [i['revision'] for i in result['items']]

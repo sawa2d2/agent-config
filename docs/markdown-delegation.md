@@ -1024,7 +1024,7 @@ While the plan buffer is loaded, each open OCP conversation checks its exact
 origin every 60 seconds. The timer stops when the plan unloads or that conversation
 closes. The checker makes no model calls. It reads workers registered to that
 origin, their existing report/review state, explicit plan bindings and progress,
-open Action Required records, and explicitly owned coordinator progress records.
+open Action Required records, selected requests awaiting an answer, and explicitly owned coordinator progress records.
 It does not read plan prose or select legacy items. Existing event notifications retain priority and their delivery protocol.
 
 A delivered but unreviewed report, or a bound task explicitly naming the
@@ -1045,6 +1045,52 @@ Other origins and legacy prose/records cannot supply ownership. A branch binding
 alone does not imply a worker: its original repository ledger is checked for an
 explicit worker association. Worker-associated work keeps its report gates, and
 another origin’s worker is never adopted.
+
+Selected requests enter the existing FIFO with an exact-origin question ID.
+The origin-local `.actions/.questions` record retains the original selected text
+and answer/investigation-only scope, without creating a plan binding. Initial
+submission is `sending` until its successful transport callback; uncertain sends
+are not replayed. A successful turn leaves the question pending unless the
+coordinator explicitly records the answer outcome. The payload supplies the
+origin and ID for `codex-delegate --ocp continue-question` (JSON stdin):
+`op=update`, `state=done`, `actor=none`, and `reason` describing the supplied
+answer. Use `state=blocked`, the actual actor (`coordinator` or `user`), and a
+concrete reason when an answer is blocked. Only an explicit `pending` update
+with `actor=coordinator` resumes a blocked question. Loading the approval skill
+must not displace the substantive question; question tracking grants no authority
+to implement, delegate or merge. These records track the response obligation
+for any selection; interpretation of an implementation request still requires
+its own user authorization.
+
+Context handoff captures these exact question IDs in the acknowledged scope and
+retains their original origin and answer-only authorization. Late source questions
+are not adopted. Inherited question or unbound-worker progress updates pass the
+original `origin` plus the active successor's `recipient`; retired sources cannot
+update them. Uncertain question delivery prevents handoff, and changes to question
+state or unbound-worker progress during staging invalidate activation. Scoped
+continuation responses retain origin-tagged status as well as actionable items.
+Report reviews also require the active recipient and inherited worker scope;
+`reviewer` records who inspected the report, without changing its original owner.
+
+For a reviewed worker without a plan ID, include `progress` in the existing
+`--ocp review` request, or update it later through the same worker ledger:
+
+```bash
+printf '%s\n' '{"origin":"/exact/origin.json","worker":"WORKER_ID","progress":{"state":"pending","actor":"coordinator","next":"Recover the completion record within existing authorization"}}' | codex-delegate --ocp progress
+```
+
+Allowed states are `pending`/`running` (coordinator), `blocked` (the actual actor
+and block reason in `next`), or `done`/`none` (no coordinator work remains).
+This does not finalize or archive the worker. A changed worker report clears
+that next-step attestation; review the new evidence before recording it again.
+Plan-bound work continues to use plan progress. Existing reviewed legacy workers
+are not retroactively attested or adopted.
+
+Each conversation's tab shows the continuation classification. `:CockpitQueue`
+shows its last check time, next actor, and work/wait/block reasons. Background
+checks update this presentation without changing tabs, cursor, drafts or
+transcript history. Authoritative finalized receipts replace stale worker-wait
+presentation on the next check; they never replay or finalize work.
 
 Finalized/merged/completed work, worker-only
 execution, blocked progress (including unresolved dependencies), user-owned
@@ -1072,9 +1118,9 @@ limit. Polling never performs merge, action resolution, archival, installation,
 or settings changes. Tests use isolated ledgers and fake ACP responses; they do not
 establish live provider behavior or deploy these source changes.
 
-Limits: coordinator work without an explicit existing plan ID and the owner/
-authorization attestation cannot independently trigger this checker.
-Terminal workers lacking explicit plan/progress state are reported as missing
+Limits: apart from selected answer obligations and explicitly assigned unbound
+worker progress, coordinator work requires an explicit existing plan ID and its
+owner/authorization attestation. Terminal workers lacking explicit progress are reported as missing
 state instead of inferring a next action. Dependency release requires the
 coordinator to update the existing blocked progress; there is no dependency graph
 or prose-based authorization inference. Worker-associated actions apply to that

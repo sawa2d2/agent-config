@@ -4,7 +4,9 @@ local continuation = require('agent_config_continuation')
 local original_watch = continuation.watch
 local ticks, stops = {}, {}
 local fail_enqueue, hold_enqueue = false, false
+local queues = {}
 continuation.watch = function(target, plan, watch_queue)
+  queues[target] = watch_queue
   local new_timer = vim.uv.new_timer
   vim.uv.new_timer = function()
     local index = #ticks + 1
@@ -178,6 +180,8 @@ return function(chat)
   data.finalized = { commit = string.rep('f', 40) }; save()
   tick(); settle()
   assert(prompts() == 3, 'completed woke')
+  assert(chat._cockpit.recovered_workers == 1, 'finalized worker retained in live presentation')
+  assert(chat._cockpit.continuation.reason:find('Finalized:', 1, true))
   -- Explicit coordinator work with no worker/binding also enters the real FIFO.
   local task = string.rep('c', 32)
   local record = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. task .. '.json'
@@ -186,17 +190,68 @@ return function(chat)
       summary = 'Checks authorized', next = 'Run checks' } })
   tick()
   wait(function() return prompts() == 4 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  -- Reproduce the transport boundary of skill-load distraction: the exact
+  -- substantive question remains recorded even when the turn returns unrelated
+  -- text. Fake ACP cannot establish a model-semantic fix.
+  json(record, { id = task, completed = true })
+  local question = 'Can another tab attach to the existing plan?'
+  local skill = table.concat(vim.fn.readfile(vim.env.TASK_ROOT .. '/deploy/skills/a/SKILL.md'), '\n')
+  local entry = { prompt = question, adapter = chat.adapter, session = chat.acp_connection.session_id, state = 'Queued' }
+  entry.content = question .. '\n<skill>\n' .. skill .. '\n</skill>\n' .. continuation.selection(chat, entry, question)
+  table.insert(chat._cockpit.queue, entry)
+  queues[chat](chat)
+  wait(function() return prompts() == 5 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  local questions = vim.json.decode(table.concat(vim.fn.readfile(origin .. '.actions/.questions'), '\n'))
+  local id, selected = next(questions)
+  assert(selected.text == question and selected.state == 'pending')
+  assert(table.concat(api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find('Loading the a skill is not merge approval.', 1, true))
+  assert(selected.scope == 'answer/investigate only')
+  local events = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+  assert(table.concat(events, '\n'):find(question, 1, true), 'selected question lost in skill payload')
+  -- Hidden owner continues without stealing the active tab, cursor or draft.
+  vim.cmd('tabnew')
+  api.nvim_win_set_buf(0, plan)
+  local tab, window = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  local cursor = api.nvim_win_get_cursor(window)
+  tick()
+  wait(function() return prompts() == 6 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  assert(api.nvim_get_current_tabpage() == tab and api.nvim_get_current_win() == window)
+  assert(vim.deep_equal(cursor, api.nvim_win_get_cursor(window)), 'hidden checker moved cursor')
+  assert(chat._cockpit.continuation.checked and chat._cockpit.continuation.actor:find('coordinator', 1, true))
+  local function question_update(state, actor, reason)
+    local result = vim.system({ 'codex-delegate', '--ocp', 'continue-question' }, { text = true,
+      stdin = vim.json.encode({ origin = origin, id = id, op = 'update', state = state, actor = actor, reason = reason }) }):wait()
+    assert(result.code == 0, result.stderr)
+  end
+  question_update('blocked', 'user', 'Awaiting requested details')
+  tick(); settle()
+  assert(prompts() == 6 and chat._cockpit.continuation.state == 'blocked')
+  local cockpit = require('agent_config_delegate')
+  assert(cockpit.tabline():find('Continue blocked', 1, true))
+  api.nvim_set_current_tabpage(chat._cockpit.tab)
+  cockpit.queue()
+  local display = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  assert(display:find('Continuation checked:', 1, true) and display:find('Next actor:', 1, true))
+  assert(display:find('Awaiting requested details', 1, true))
+  vim.cmd('close')
+  api.nvim_set_current_tabpage(tab)
+  question_update('done', 'none', 'Substantive answer supplied')
+  tick(); settle()
+  assert(prompts() == 6, 'answered question replayed')
+  json(record, { id = task, continuation_origin = origin,
+    progress = { actor = 'coordinator', state = 'pending', authorized = true,
+      summary = 'Checks authorized', next = 'Run checks' } })
   -- Once submission has started, an error is uncertain and cannot be replayed.
   local submit = chat.submit
   chat.submit = function() error('fixture uncertain submit') end
   tick(); settle()
   chat.submit = submit
-  assert(chat._cockpit.queue[1].state == 'Failed' and prompts() == 4)
+  assert(chat._cockpit.queue[1].state == 'Failed' and prompts() == 6)
   chat._cockpit.queue = {}
   tick(); settle()
-  assert(prompts() == 4 and #chat._cockpit.queue == 0, 'uncertain submission replayed')
+  assert(prompts() == 6 and #chat._cockpit.queue == 0, 'uncertain submission replayed')
   api.nvim_buf_delete(plan, { force = true })
   assert(stops[1], 'timer survived plan unload')
   tick(); settle()
-  assert(prompts() == 4)
+  assert(prompts() == 6)
 end

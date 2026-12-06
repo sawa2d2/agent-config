@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+import re
 from pathlib import Path
 
 import cockpit_actions
@@ -9,7 +10,7 @@ import plan_completion as plans
 import worker_notifications as notifications
 
 
-def snapshot(api, name, selected=None, selected_plans=None):
+def snapshot(api, name, selected=None, selected_plans=None, selected_questions=None):
     actions = []
     for path in sorted(Path(name + '.actions').glob('*.json')):
         item = api.read(path)
@@ -18,7 +19,24 @@ def snapshot(api, name, selected=None, selected_plans=None):
         if item['status'] == 'open':
             actions.append(item)
     waiting = {a.get('worker') for a in actions if a.get('worker')}
-    items, missing = [], []
+    items, missing, status = [], [], []
+    def observe(actor, state, reason, **identity):
+        status.append(dict(actor=actor, state=state, reason=reason, **identity))
+    questions = Path(name + ".actions") / ".questions"
+    for question in (api.read(questions) if questions.exists() else {}).values():
+        if selected_questions is not None and question['id'] not in selected_questions:
+            continue
+        if question["origin"] != name:
+            raise ValueError("Question origin association changed")
+        if question["state"] == "done":
+            continue
+        if question["delivery"] != "delivered":
+            observe("coordinator", "waiting", "Selected request delivery in flight or uncertain", question=question["id"])
+            continue
+        observe(question["actor"], question["state"], question["reason"], question=question["id"])
+        if question["state"] == "pending" and question["actor"] == "coordinator":
+            items.append(dict(question=question["id"], text=question["text"], scope="answer/investigate only",
+                              progress=question))
     assigned = set()
     for ref in sorted(Path(name + '.workers').glob('*.json')):
         binding = api.read(ref)
@@ -29,8 +47,14 @@ def snapshot(api, name, selected=None, selected_plans=None):
         assigned.update(plans.worker_plan_ids(worker))
         if identity != binding['id'] or worker.get('ocp_origin') != name:
             raise ValueError('Worker origin association changed')
-        if (worker.get('finalized') or identity in waiting or
-                (worker.get('report') or {}).get('state') == 'running'):
+        if worker.get('finalized'):
+            observe('none', 'done', 'Finalized: ' + worker['finalized']['commit'], worker=identity)
+            continue
+        if identity in waiting:
+            observe('user', 'waiting', 'Open Action Required', worker=identity)
+            continue
+        if (worker.get('report') or {}).get('state') == 'running':
+            observe('worker', 'waiting', 'Worker running', worker=identity)
             continue
         tasks = []
         for task_id in plans.worker_plan_ids(worker):
@@ -45,24 +69,42 @@ def snapshot(api, name, selected=None, selected_plans=None):
             return (task.get('completed') or task.get('merged') or
                     task.get('continuation_origin', name) != name or
                     progress.get('actor') == 'user' or progress.get('state') == 'blocked')
+        for task in tasks:
+            progress = task.get('progress') or {}
+            if task.get('merged') or task.get('completed'):
+                observe('none', 'done', 'Task completed or merged', plan=task['id'], worker=identity)
+            else:
+                observe(progress.get('actor', 'unknown'), progress.get('state', 'unknown'),
+                        progress.get('next', progress.get('summary', 'No progress recorded')), plan=task['id'], worker=identity)
         if tasks and all(waiting_task(task) for task in tasks):
             continue
         if not tasks and any(not a.get('worker') for a in actions):
+            observe('coordinator', 'blocked', 'Open action has no task/worker association', worker=identity)
             missing.append(identity + ': open action has no task/worker association')
             continue
         reviews = notifications.pending_reviews(worker)
         # Existing event delivery owns pending reports. Uncertain delivery must
         # never be retried by a different automatic message.
-        if any(n['delivery'] != 'delivered' for n in reviews):
+        if any(n['delivery'] != 'delivered' for n in notifications.review_reports(worker)):
+            observe('coordinator', 'waiting', 'Notification pending or delivery uncertain', worker=identity)
             continue
         if reviews:
+            observe('coordinator', 'actionable', 'Review delivered report', worker=identity)
             items.append(dict(worker=identity, repo=binding['repo'], reviews=[
                 dict(id=n['id'], reported_at=n['report']['reported_at']) for n in reviews]))
             continue
         if (worker.get('report') or {}).get('state') not in ('completed', 'failed'):
+            observe('coordinator', 'blocked', 'Worker state requires explicit review', worker=identity)
             continue
         if not tasks:
-            missing.append(identity + ': no explicit plan progress binding')
+            progress = worker.get('coordinator_progress')
+            if not progress:
+                observe('coordinator', 'blocked', 'No explicit coordinator progress', worker=identity)
+                missing.append(identity + ': no explicit coordinator progress')
+            else:
+                observe(progress['actor'], progress['state'], progress['next'], worker=identity)
+                if progress['actor'] == 'coordinator' and progress['state'] in ('pending', 'running'):
+                    items.append(dict(worker=identity, repo=binding['repo'], progress=progress))
         for task in tasks:
             task_id = task['id']
             if waiting_task(task):
@@ -81,11 +123,10 @@ def snapshot(api, name, selected=None, selected_plans=None):
         if selected_plans is not None and task['id'] not in selected_plans:
             continue
         progress = task.get('progress') or {}
-        if (task.get('continuation_origin') != name or task['id'] in assigned or
-                task.get('merged') or task.get('completed') or
-                progress.get('authorized') is not True or
-                progress.get('actor') != 'coordinator' or
-                progress.get('state') not in ('pending', 'running')):
+        if task.get('continuation_origin') != name or task['id'] in assigned:
+            continue
+        if task.get('merged') or task.get('completed'):
+            observe('none', 'done', 'Task completed or merged', plan=task['id'])
             continue
         if task.get('binding'):
             if task['id'] not in plans.binding_ids(api.read(Path(task['binding']))):
@@ -99,17 +140,31 @@ def snapshot(api, name, selected=None, selected_plans=None):
             ledger = Path(first[len('worktree '):]) / '.codex-tasks'
             if any(task['id'] in plans.worker_plan_ids(api.read(ref)) for ref in ledger.glob('*.json')):
                 continue
+        observe(progress.get('actor', 'unknown'), progress.get('state', 'unknown'),
+                progress.get('next', progress.get('summary', 'No progress recorded')), plan=task['id'])
+        if (progress.get('authorized') is not True or progress.get('actor') != 'coordinator' or
+                progress.get('state') not in ('pending', 'running')):
+            continue
         items.append(dict(plan=task['id'], progress=progress,
                           updated=(task.get('progress_history') or [None])[-1]))
     for item in items:
         item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
-    return dict(items=items, missing=missing)
+    return dict(items=items, missing=missing, status=status)
 
 
 def command(api, action, request):
     name = notifications.origin(api, request['origin'])
     import orchestrator_handoff as handoff
-    with handoff.locked(name):
+    recipient = notifications.origin(api, request.get('recipient', name))
+    with handoff.locked(recipient):
+        if action == 'continue-question':
+            scopes = handoff.scopes(api, recipient, gate_actions=request.get('op') != 'delivered')
+            scope = next((s for s in scopes if s['origin'] == name), None)
+            if scope is None or (name != recipient and
+                    (request.get('op') == 'start' or request.get('id') not in scope.get('questions', []))):
+                raise ValueError('Conversation is not the active question recipient')
+        elif recipient != name:
+            raise ValueError('Continuation reservations belong to the recipient origin')
         return recipient_command(api, action, request, name, handoff)
 
 
@@ -117,12 +172,50 @@ def recipient_command(api, action, request, name, handoff):
     # Queued reservations expire safely: a stale editor must successfully start
     # its exact token before submitting. Sending/uncertain requests never expire.
     with cockpit_actions.locked(name) as folder:
+        if action == 'continue-question':
+            path = folder / '.questions'
+            questions = api.read(path) if path.exists() else {}
+            identity = request.get('id', '')
+            if not re.fullmatch('[0-9a-f]{32}', identity):
+                raise ValueError('Question requires an exact ID')
+            previous = questions.get(identity)
+            op = request['op']
+            if op == 'start':
+                if previous:
+                    raise ValueError('Question already submitted; inspect delivery before retrying')
+                text = request.get('text')
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError('Question requires selected text')
+                value = dict(id=identity, origin=name, text=text, state='sending', delivery='sending', actor='coordinator',
+                             reason='Selected request delivery in flight or uncertain', scope='answer/investigate only')
+            else:
+                if not previous or previous['origin'] != name:
+                    raise ValueError('Unknown question for this origin')
+                value = dict(previous)
+                if op == 'delivered':
+                    value['delivery'] = 'delivered'
+                    if value['state'] == 'sending':
+                        value.update(state='pending', reason='Selected question awaiting an answer')
+                elif op == 'update':
+                    state, actor, reason = request.get('state'), request.get('actor'), request.get('reason')
+                    if state not in ('pending', 'blocked', 'done') or actor not in ('coordinator', 'user', 'none'):
+                        raise ValueError('Invalid question state/actor')
+                    if (state == 'pending' and actor != 'coordinator') or ((state == 'done') != (actor == 'none')):
+                        raise ValueError('Invalid question state/actor')
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ValueError('Question update requires answer outcome or block reason')
+                    value.update(state=state, actor=actor, reason=reason)
+                else:
+                    raise ValueError('Invalid question operation')
+            questions[identity] = value
+            cockpit_actions.save(path, questions)
+            return value
         path = folder / '.continuations'
         flight = api.read(path) if path.exists() else None
         # The old revision list cannot prove whether a send happened. Do not
         # silently reinterpret it as a safely abandoned queued reservation.
         if isinstance(flight, list):
-            return dict(items=[], missing=['Legacy continuation attempts require inspection']) if action == 'continue' else False
+            return dict(items=[], status=[], missing=['Legacy continuation attempts require inspection']) if action == 'continue' else False
         now = time.time()
         if flight and flight['state'] == 'queued' and flight['expires'] <= now:
             flight = None
@@ -132,10 +225,12 @@ def recipient_command(api, action, request, name, handoff):
             if owns:
                 cockpit_actions.save(path, None)
             return owns
-        result = dict(items=[], missing=[])
+        result = dict(items=[], missing=[], status=[])
         for scope in handoff.scopes(api, name):
-            part = snapshot(api, scope['origin'], scope['workers'], scope.get('coordinator_plans'))
+            part = snapshot(api, scope['origin'], scope['workers'], scope.get('coordinator_plans'),
+                            None if scope['origin'] == name else scope.get('questions', []))
             result['items'].extend(dict(item, origin=scope['origin']) for item in part['items'])
+            result['status'].extend(dict(item, origin=scope['origin']) for item in part['status'])
             result['missing'].extend(part['missing'])
         expected = request.get('revisions', [])
         valid = bool(owns and expected == flight['revisions'] and
@@ -155,6 +250,7 @@ def recipient_command(api, action, request, name, handoff):
             cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120))
             return True
         if flight:
+            result['status'].append(dict(origin=name, actor='coordinator', state='waiting', reason='Continuation ' + flight['state']))
             result['items'] = []
             if flight['state'] == 'sending':
                 result['missing'].append('Continuation delivery is in flight or uncertain; inspect the owning conversation')

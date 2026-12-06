@@ -13,7 +13,13 @@ Only an actual user message beginning with a standalone `/a` or `$a` authorizes
 finalization. Loading this skill, ordinary mentions, quoted/code-block examples,
 and legacy `approved`/`Approved`/`A` tokens do not authorize a merge.
 
-Resolve exactly one intended repository/development branch from the command.
+When this skill is loaded without a leading approval command, continue answering
+or investigating the user's substantive request. The lack of merge approval only
+blocks finalization; it does not replace the request with a merge-status answer
+or cancel authorized non-merge work. Do not mark a selected question answered
+merely because you explained the approval rule.
+
+For an actual approval command, resolve exactly one intended repository/development branch.
 The optional first argument is an exact checked-out branch in the session's
 repository or a worktree root path (quote spaces); trailing instructions apply
 only to that target. A bare command covers only the current development

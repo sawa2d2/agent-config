@@ -27,6 +27,12 @@ return function(chat, messages)
     vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
     vim.fn.writefile({ vim.json.encode(value) }, path)
   end
+  local function continuation(action, request)
+    local result = vim.system({ 'codex-delegate', '--ocp', action }, { text = true,
+      stdin = vim.json.encode(request) }):wait()
+    assert(result.code == 0, result.stderr)
+    return vim.json.decode(result.stdout)
+  end
   -- Missing, restored/out-of-turn, invalid and stale samples never nominate a handoff.
   submit('No usage request')
   assert(state() == vim.NIL)
@@ -48,6 +54,17 @@ return function(chat, messages)
   require('agent_config_input').clear(chat)
   submit('No usage after pressure')
   assert(not pressure(chat) and state() == vim.NIL, 'old usage triggered')
+  if vim.env.HANDOFF_CASE == 'success' then
+    continuation('continue-question', { origin = origin, id = string.rep('1', 32), op = 'start', text = 'Investigate this selected question' })
+    continuation('continue-question', { origin = origin, id = string.rep('1', 32), op = 'delivered' })
+    local worker = string.rep('a', 32)
+    json(origin .. '.workers/' .. worker .. '.json', { repo = vim.env.TASK_REPO, id = worker })
+    json(vim.env.TASK_REPO .. '/.codex-tasks/' .. worker .. '.json', { id = worker, branch = 'feat/worker',
+      ocp_origin = origin, report = { state = 'completed', reported_at = 'reviewed' }, notifications = {
+        { id = string.rep('b', 32), state = 'completed', summary = 'Reviewed', reported_at = 'reviewed',
+          delivery = 'delivered', review = { reported_at = 'reviewed' } } },
+      coordinator_progress = { state = 'pending', actor = 'coordinator', next = 'Recover completion record' } })
+  end
   -- Fake preparation pauses for deterministic draft/report arrival cases.
   module.enqueue(chat, 'Pressure request', chat.acp_connection.session_id)
   wait(function() return vim.uv.fs_stat(vim.env.TASK_BASE .. '/preparing') ~= nil end)
@@ -75,6 +92,15 @@ return function(chat, messages)
     local ps = prompts()
     assert(ps[5].params.sessionId == 'previous' and ps[6].params.sessionId ~= 'previous')
     assert(ps[6].params.sessionId == ps[7].params.sessionId)
+    local retired = continuation('continue', { origin = origin })
+    assert(#retired.items == 0 and #retired.status == 0, 'retired origin continued work')
+    local inherited = continuation('continue', { origin = s.successor })
+    assert(#inherited.items == 2 and #inherited.status == 2, vim.inspect(inherited))
+    for _, item in ipairs(inherited.status) do
+      assert(item.origin == origin and item.actor == 'coordinator' and item.reason)
+    end
+    assert(inherited.items[1].question == string.rep('1', 32))
+    assert(inherited.items[1].scope == 'answer/investigate only' and not inherited.items[1].plan)
   else
     wait(function() local s = state(); return s ~= vim.NIL and s.phase == 'cancelled' end)
     assert(handoff.allowed(chat), 'source did not recover')
