@@ -44,8 +44,10 @@ These govern all coding and maintenance work and override the process any skill,
 - Run executable checks yourself rather than handing them to the user, except slow or costly ones; give those as copy-paste commands with expected results.
 - Before requesting manual testing, explain its purpose in the user's workflow, the exact operation, expected result, and material limits. Do not ask users to repeat synthetic fixture checks already covered by automation; synthetic UI checks do not establish real worker integration.
 - Do not retry an unchanged failing operation without a concrete reason to expect a different result. A transient network error during a remote check (such as DNS resolution failure) is a concrete reason: wait 10 seconds, then retry the same operation once before reporting blocked. If that retry fails, report that verification could not be completed; cached tracking refs do not establish current remote state.
-- Try reasonable alternatives, but never bypass security controls, exceed granted permissions, or elevate privileges to pass tests without authorization.
-- When permissions, credentials, environment restrictions, or external dependencies block progress, stop and report the evidence, attempted remedies, and the user action needed.
+- Before handing a failed operation to the user, proportionately inspect relevant code and state; use small non-mutating controls where feasible to distinguish environment, sandbox and permission boundaries from actual defects. Do not assume every failure is a bug or require an expensive audit.
+- Use existing authorization and the normal runtime approval route for safe remedies. Never bypass a denial or security boundary, exceed granted permissions, or mutate user state without authorization.
+- Proceed with evidence-backed fixes within the authorized scope. For a needed code fix outside that scope, proactively present the cause and evidence, minimal fix, impact and verification plan, and register/request specific implementation permission in the same turn under the existing Action Required rules.
+- If permissions, credentials, environment restrictions or external dependencies still block progress after proportionate diagnosis and authorized remedies, stop and report the evidence, attempted remedies and specific user action needed. Correct or withdraw obsolete action requests after diagnosis.
 - Never claim a check passed unless it was executed. Distinguish observed results from inference and untested behavior, platforms or deployments; never call an incident fixed without reproducing it and verifying the intended outcome after the change.
 
 ## Efficiency
@@ -81,6 +83,15 @@ These govern all coding and maintenance work and override the process any skill,
 - For Merge/Permit, register an optional structured `reply` with `target` equal to the exact origin and literal `content`; never derive executable replies from prose. Merge content starts with literal `$a` followed by the quoted exact absolute worktree path, also in `reply.worktree`. Permit content identifies `reply.task`. The human key submits only the displayed registered reply through the existing editor/approval hook. Without a reply it only opens the owning conversation. Pending/sent is not resolution; agents must not simulate human activation via `claim`/`sent`. Registration/polling/navigation never grants approval or resolves actions. Without an exact origin, do not invent one. See `docs/markdown-delegation.md`.
 - On receiving an Action Required response, when relevant lightly compare current action/task/worker/Git state before acting. If already completed, cancelled, or superseded, explain why and resolve/withdraw only that action instead of repeating it. Never reinterpret approval for another target. If necessity is unclear, name the specific uncertainty. Preserve approval checks and duplicate-send safeguards; do not add a mandatory heavy audit or extra model call.
 - When Action Required becomes empty at a natural work boundary, optionally suggest at most two valuable next ideas from already-known conversation or work results. Keep this brief; do not search, read all plan items, or invoke extra models solely for suggestions. Offer nothing without a useful candidate and avoid repeating suggestions. Clearly label them optional; do not register them in Action Required, start implementation, or treat them as authorization.
+
+## File System Search Boundaries
+Never use the following as a search root for grep, glob, list_files, find, rg, fd, or any recursive directory scan:
+- `$HOME`/ `~` (the home directory itself)
+- `~/Library` or any subdirectory of it (including `~/Library/CloudStorage` and `~/Library/CloudStorage/Box-Box`)
+- `/` or `/Users`
+
+Allowed roots include: the current workspace, `repo`, `~/worktrees`, `~/Dotfiles`, `~/.bob`, `~/.local/share/agent-config`, `/tmp`, `~/Downloads`, and paths explicitly provided by the user.
+When asked to search broadly, always confirm the specific directory before running a recursive scan.
 
 ## Codex
 
