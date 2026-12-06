@@ -935,6 +935,30 @@ Focused checks: `python3 tests/test_plan_progress.py -q` exercises identity,
 state/action correspondence, action updates/resolution, legacy tasks, edited
 projection conflicts, neighboring content, and live unsaved Neovim buffers.
 
+`agent-task timing PLAN_ID` prints a read-only JSON report of recorded progress
+intervals, referenced Action Required ages, and explicitly linked workers.
+`agent-task timing --worker WORKER_ID` reports a worker in the current repository,
+including workers without a plan binding. Neither command projects, writes,
+archives, or changes actions. Reports do not require a running editor or pane.
+
+Meaningful progress changes (state, actor, summary, next action, or action
+references) append timestamped snapshots to `progress_history` in the existing
+task record. Identical retries retain the original timestamp. Previous legacy
+progress is retained with an unknown start; timestamps are never backdated.
+The report measures wall seconds between recorded transitions, with the final
+interval ending at report time for unfinished tasks. Merged/completed tasks
+have no known final interval end. State intervals can be stale until progress
+is refreshed; they are not measurements of process activity or actual user
+waiting. Open action age reuses its stored `created_at`; it is age since creation,
+not cumulative waiting, and resolved actions have no inferred duration.
+Worker wall time uses `created_at` to the latest explicit `report.reported_at`,
+which may be a running or blocked report rather than completion. Missing or
+invalid timestamps and reversed clocks yield JSON `null` (unknown), never zero.
+Real active work and history before timestamped observations remain unknown.
+There is no watcher, new event store, or change to completion/approval rules.
+
+Focused timing checks: `python3 tests/test_task_timing.py -q`.
+
 
 ### Accepted chat work and notes-only editing
 

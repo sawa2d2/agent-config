@@ -56,16 +56,17 @@ def selection(request, workspace, fenced_lines):
     return selected[0] if len(selected) == 1 else selected or None
 
 
-def state():
+def state(create=True):
     path = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'agent-config/plan-tasks'
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if create:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
 
 
-def record(task_id):
+def record(task_id, create=True):
     if not re.fullmatch('[0-9a-f]{32}', task_id):
         raise ValueError('invalid plan task identity')
-    return state() / (task_id + '.json')
+    return state(create=create) / (task_id + '.json')
 
 
 def write(path, data):

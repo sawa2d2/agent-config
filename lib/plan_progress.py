@@ -62,8 +62,14 @@ def set_progress(request):
             if not isinstance(next_action, str) or not next_action.strip() or any(c in next_action for c in '\r\n\0'):
                 raise ValueError('Describe the next coordinator/worker action on one line')
             value.update(actions=[], next=next_action)
+        previous = data.get('progress')
         data['progress'] = value
         progress(data)  # Validate against authoritative action records before saving.
+        history = data.setdefault('progress_history', [])
+        if not history or previous != value:
+            if not history and previous:
+                history.append(dict(at=None, progress=previous))
+            history.append(dict(at=plans.timestamp(), progress=value))
         plans.write(path, data)
         return data
 
