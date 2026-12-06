@@ -122,6 +122,24 @@ function M.watch(workspace, editor)
   for _, key in ipairs({ '<CR>', 'a' }) do
     vim.keymap.set('n', key, reply, { buffer = buffer, desc = 'Perform displayed category action' })
   end
+  vim.keymap.set('n', 'x', function()
+    local item = rows[api.nvim_win_get_cursor(0)[1]]
+    if not item then return end
+    vim.ui.select({ 'Done', 'No longer needed', 'Cancel' }, { prompt = 'Close request: ' .. item.title }, function(choice)
+      if not choice or choice == 'Cancel' then return end
+      vim.ui.input({ prompt = choice == 'Done' and 'Result (optional): ' or 'Reason (optional): ' }, function(detail)
+        if detail == nil then return end
+        local resolution = choice .. (vim.trim(detail) ~= '' and ': ' .. detail or '')
+        local result = vim.system({ 'agent-task', 'action' }, { text = true,
+          stdin = vim.json.encode({ op = 'resolve', origin = item.origin, id = item.id, resolution = resolution }),
+        }):wait()
+        if result.code ~= 0 then
+          vim.notify('Could not close request: ' .. (result.stderr ~= '' and result.stderr or result.stdout))
+        end
+        refresh()
+      end)
+    end)
+  end, { buffer = buffer, desc = 'Close request' })
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
   local function stop()
@@ -152,6 +170,7 @@ function M.watch(workspace, editor)
             string.format('[%-6s]', categories[item.category] or item.category) .. item.title)
           vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
           table.insert(lines, 'From: ' .. require('agent_config_delegate').origin_title(item.destination))
+          local operation_row = #lines + 1
           if item.category == 'decision' then
             table.insert(lines, 'Enter: answer in owning OCP Me composer' ..
               (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (completion candidates)' or ' (free text)'))
@@ -167,6 +186,7 @@ function M.watch(workspace, editor)
           else
             table.insert(lines, 'Enter: open owning conversation (no registered reply)')
           end
+          lines[operation_row] = lines[operation_row] .. ' | x: Close request'
           for row = first, #lines do mapped[row] = item end
           table.insert(lines, '')
         end

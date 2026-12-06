@@ -73,20 +73,20 @@ local function highlighted(first, last)
     assert(mark[4].line_hl_group == 'Visual', 'Highlight full line width, including wrapped content')
   end
 end
-highlighted(1, 8)
+highlighted(1, 5)
 api.nvim_set_current_win(action_window)
 local function move(row)
   api.nvim_win_set_cursor(action_window, { row, 0 })
   api.nvim_exec_autocmds('CursorMoved', { buffer = actions })
 end
-for row = 1, 8 do move(row); highlighted(1, 8) end
-move(9); highlighted() -- separator belongs to neither entry
-for row = 10, 14 do move(row); highlighted(10, 14) end
-move(3); highlighted(1, 8)
+for row = 1, 5 do move(row); highlighted(1, 5) end
+move(6); highlighted() -- separator belongs to neither entry
+for row = 7, 11 do move(row); highlighted(7, 11) end
+move(3); highlighted(1, 5)
 assert(api.nvim_buf_get_changedtick(actions) == ticks[2], 'Movement must not rewrite actions')
 -- Refresh must follow the current cursor even before a CursorMoved event runs.
-api.nvim_win_set_cursor(action_window, { 13, 0 })
-refresh(); highlighted(10, 14)
+api.nvim_win_set_cursor(action_window, { 10, 0 })
+refresh(); highlighted(7, 11)
 api.nvim_set_current_win(editor)
 api.nvim_win_set_cursor(log_window, { 1, 0 })
 print('before 150 refreshes: ' .. rss())
@@ -103,18 +103,21 @@ if vim.env.OCP_DISPLAY_CHANGING ~= '1' then
 end
 assert(api.nvim_buf_get_changedtick(actions) == ticks[2], 'Unchanged actions must not be rewritten')
 -- Identical rendered actions can carry a new destination object/metadata.
-package.loaded.agent_config_delegate = { focus_origin = function(destination) assert(vim.deep_equal(destination, item.destination)) end }
+package.loaded.agent_config_delegate = {
+  origin_title = require('agent_config_delegate').origin_title,
+  focus_origin = function(destination) assert(vim.deep_equal(destination, item.destination)) end,
+}
 item = vim.deepcopy(item)
 item.destination.metadata = 'Updated without changing the rendered text'
 items = { item, other }
 refresh()
-highlighted(10, 14)
+highlighted(7, 11)
 api.nvim_set_current_win(action_window)
 api.nvim_win_set_cursor(action_window, { 1, 0 })
 vim.fn.maparg('<CR>', 'n', false, true).callback()
 assert(api.nvim_buf_get_changedtick(actions) == ticks[2])
 item.request = 'Choose format'
-refresh(); highlighted(1, 7)
+refresh(); highlighted(1, 4)
 lines = { 'New worker output', 'Next line' }
 items = {}
 refresh()

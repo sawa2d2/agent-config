@@ -63,11 +63,11 @@ wait(function() return text(buffer):find('Other decision', 1, true) and text(oth
 api.nvim_buf_set_lines(second.bufnr, second.header_line, -1, false, { 'Unsent second draft' })
 api.nvim_buf_set_lines(first.bufnr, first.header_line, -1, false, { 'Unsent first draft' })
 local first_history, second_history = vim.deepcopy(first.messages), vim.deepcopy(second.messages)
-local function select(win, title, key)
+local function select(win, title, key, offset)
   api.nvim_set_current_win(win)
   for row, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
     if line:find(title, 1, true) then
-      api.nvim_win_set_cursor(win, { row, 0 })
+      api.nvim_win_set_cursor(win, { row + (offset or 0), 0 })
       local mapping = vim.fn.maparg(key or '<CR>', 'n', false, true)
       assert(type(mapping.callback) == 'function')
       api.nvim_exec_autocmds('CursorMoved', { buffer = buffer })
@@ -169,6 +169,90 @@ local restored_buffer = view(restored, 'agent_config_actions')
 wait(function() return text(restored_buffer):find('Restored discussion', 1, true) end)
 assert(#listing() == 2, 'Navigation/restoration must not resolve actions')
 assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Navigation/Decide/Verify must not grant merge approval')
+-- Close fixture requests via x without executing any category's Enter operation.
+local ui_select, ui_input = vim.ui.select, vim.ui.input
+local before_close = {}
+for _, entry in ipairs(listing()) do
+  local path = entry.origin .. '.actions/' .. entry.id .. '.json'
+  before_close[path] = vim.fn.readfile(path)
+end
+local plan_buffer = api.nvim_win_get_buf(first._cockpit.editor)
+api.nvim_buf_set_lines(plan_buffer, 0, -1, false, { '# Fixture plan', '- [ ] Keep this task open' })
+local plan = api.nvim_buf_get_lines(plan_buffer, 0, -1, false)
+local acp_log = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+local drafts = {}
+for _, target in ipairs({ first, second, restored }) do
+  drafts[target] = api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
+end
+for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification' }) do
+  local fixture_reply = category == 'merge' and
+    { target = origin, worktree = '/fixture/never-merge', content = '$a "/fixture/never-merge"' } or
+    { target = origin, task = 'fixture', content = 'Approve fixture' }
+  local closing = action({ op = 'set', origin = origin, title = 'Close fixture ' .. category,
+    category = category, request = 'First request line\nSecond request line', reply = fixture_reply,
+    candidates = category == 'decision' and { 'One', 'Two' } or nil })
+  wait(function() return text(buffer):find(closing.title, 1, true) end)
+  assert(text(buffer):find(' | x: Close request', 1, true))
+  local path = origin .. '.actions/' .. closing.id .. '.json'
+  local original = vim.fn.readfile(path)
+  local choose
+  vim.ui.select = function(choices, _, callback)
+    assert(vim.deep_equal(choices, { 'Done', 'No longer needed', 'Cancel' }))
+    choose = callback
+  end
+  vim.ui.input = function() error('Cancel must not prompt for a result') end
+  -- Header, request, From, operation, reply/candidate lines all map to this item.
+  local row = 0
+  for n, line in ipairs(api.nvim_buf_get_lines(buffer, 0, -1, false)) do
+    if line:find(closing.title, 1, true) then row = n; break end
+  end
+  local count = 0
+  for n = row, api.nvim_buf_line_count(buffer) do
+    if api.nvim_buf_get_lines(buffer, n - 1, n, false)[1] == '' then break end
+    choose = nil
+    select(window, closing.title, 'x', n - row)
+    assert(choose, 'Every mapped row must open the close menu')
+    choose('Cancel')
+    choose = nil
+    select(window, closing.title, 'x', n - row)
+    assert(choose)
+    choose(nil) -- dismiss the menu
+    count = count + 1
+  end
+  assert(count >= 5)
+  assert(vim.deep_equal(vim.fn.readfile(path), original), 'Menu cancellation must not touch the record')
+  select(window, closing.title, 'x', 2)
+  vim.ui.input = function(_, callback) callback(nil) end
+  choose('Done') -- dismiss optional input too
+  assert(vim.deep_equal(vim.fn.readfile(path), original))
+  select(window, closing.title, 'x', 2) -- second line of a multi-line request
+  -- While the menu is open, another row can become selected and polling can run.
+  api.nvim_win_set_cursor(window, { 1, 0 })
+  if index == 1 then vim.wait(3100, function() return false end, 20) end
+  local choice = index % 2 == 1 and 'Done' or 'No longer needed'
+  local detail = index <= 2 and 'Fixture result/reason' or ''
+  vim.ui.input = function(opts, callback)
+    assert(opts.prompt == (choice == 'Done' and 'Result (optional): ' or 'Reason (optional): '))
+    callback(detail)
+  end
+  choose(choice)
+  wait(function() return not text(buffer):find(closing.title, 1, true) end)
+  local retained = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+  assert(retained.status == 'resolved' and retained.resolution == choice .. (detail ~= '' and ': ' .. detail or ''))
+  closing.status, closing.resolution = retained.status, retained.resolution
+  assert(vim.deep_equal(retained, closing), 'Retain the entire action record, including its registered reply')
+  assert(#listing() == 2, 'Close exactly the selected ID')
+end
+vim.ui.select, vim.ui.input = ui_select, ui_input
+for path, record in pairs(before_close) do
+  assert(vim.deep_equal(vim.fn.readfile(path), record), 'Other actions must stay byte-for-byte unchanged')
+end
+assert(vim.deep_equal(api.nvim_buf_get_lines(plan_buffer, 0, -1, false), plan), 'Closing must preserve plan entries')
+assert(vim.deep_equal(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), acp_log), 'Closing must never submit a reply or navigate')
+for target, draft in pairs(drafts) do
+  assert(vim.deep_equal(api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false), draft), 'Keep composer drafts')
+end
+assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Closing must not grant approval')
 local merge_path = vim.env.TASK_BASE .. '/development target'
 saved = action({ op = 'set', origin = saved_origin, id = saved.id, title = 'Restored discussion', category = 'merge',
   request = 'Merge the exact development target.',

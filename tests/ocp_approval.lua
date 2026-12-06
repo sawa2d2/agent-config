@@ -67,7 +67,7 @@ result = vim.system({ 'agent-task', 'action' }, { text = true,
 }):wait()
 assert(result.code == 0, result.stdout .. result.stderr)
 assert(vim.wait(5000, function()
-  return table.concat(api.nvim_buf_get_lines(action_buffer, 0, -1, false), '\n'):find('Target: ' .. origin, 1, true)
+  return table.concat(api.nvim_buf_get_lines(action_buffer, 0, -1, false), '\n'):find('Enter: send registered reply to owning conversation', 1, true)
 end, 20))
 draft('Unrelated in-flight request')
 chat:submit()

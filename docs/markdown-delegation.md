@@ -533,6 +533,13 @@ retrying submission. Pending/sent replies cannot be sent again; sending and
 navigation never resolve actions. “Sent” means submitted or queued, not successful
 model handling. Uncertain failures remain pending for inspection.
 
+`x` on any line of an entry offers **Done**, **No longer needed**, and **Cancel**.
+Done accepts an optional result; No longer needed accepts an optional reason.
+Submitting that input closes only the selected request through the existing action
+resolution API, retaining its record and resolution. Cancel or dismissing either
+prompt leaves it untouched. Closing a request does not send a reply or approval,
+complete or archive a plan task, or merge a branch.
+
 Register decision `candidates` as an optional list of nonempty single-line literal
 answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`
 `set` request. These are suggestions for user completion, never executable replies.
