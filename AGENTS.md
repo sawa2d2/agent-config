@@ -1,5 +1,11 @@
 # Repository Instructions
 
+## Plan changes after merge
+
+- Explicit merge approval for plan-related changes also authorizes the necessary agent-config reinstall from the persistent original checkout (`./install`) and plan restart to activate those merged changes, without additional conversational permission. This scope does not authorize unrelated settings changes or bypass exact merge approval, approval markers, merge preconditions, or runtime approval checks.
+- Choose a safe boundary before closing the plan editor: finish the current cockpit response/tool operation and handle its editor-local queue. Preserve unsaved input and plan edits without forcing a save or discarding them; retain the exact workspace, conversation/session associations and notification resume information, including any manual conversation that must be reopened explicitly. Drafts and the local queue are not restored automatically. If existing supported operations cannot preserve that state, report the specific blocker instead of forcing a restart. See [Plan cockpit](docs/markdown-delegation.md) for persistence and recovery limits.
+- After successful merge and the necessary reinstall, close and reopen the editor with the existing `plan` / `plan edit` entry point at that boundary. Active external workers alone are not a reason to defer this restart; they continue independently and must not be stopped, restarted or duplicated. Preserve original origins, explicit plan/worker bindings, notification delivery state and existing post-success-only archival rules; restarting does not grant merge approval or authorize archival.
+
 ## Bash compatibility and verification
 
 - Keep Bash scripts intended for macOS/Linux compatible with macOS's system Bash 3.2 unless the script explicitly requires a newer version. Avoid introducing newer Bash features such as associative arrays, `mapfile`, or `readarray` in those scripts.
