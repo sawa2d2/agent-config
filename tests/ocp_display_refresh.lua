@@ -18,9 +18,12 @@ if vim.env.OCP_DISPLAY_MEMORY == '1' then
   lines = {}
   for i = 1, 3500 do lines[i] = string.rep('x', 1000) end
 end
-local item = { title = 'Review', category = 'decision', request = 'Choose format',
-  destination = { adapter = 'codex', session = 'reply' } }
-local items = { item }
+local item = { title = 'Review', category = 'decision', request = 'Choose format\nCSV or JSON',
+  destination = { adapter = 'codex', session = 'reply' },
+  reply = { target = '/origin.json', content = 'Choose CSV\nKeep headers' } }
+local other = { title = 'Verify', category = 'verification', request = 'Check export\nExpect headers',
+  destination = { adapter = 'codex', session = 'other' } }
+local items = { item, other }
 local requests = 0
 vim.system = function(command, _, callback)
   requests = requests + 1
@@ -61,6 +64,30 @@ local function rss()
 end
 refresh()
 local ticks = { api.nvim_buf_get_changedtick(logs), api.nvim_buf_get_changedtick(actions) }
+local selection = api.nvim_get_namespaces().agent_config_actions_selection
+local function highlighted(first, last)
+  local marks = api.nvim_buf_get_extmarks(actions, selection or -1, 0, -1, { details = true })
+  assert(#marks == (first and last - first + 1 or 0), 'Highlight every selected content row only')
+  for i, mark in ipairs(marks) do
+    assert(mark[2] == first + i - 2 and mark[3] == 0, 'Highlight contiguous entry rows')
+    assert(mark[4].line_hl_group == 'Visual', 'Highlight full line width, including wrapped content')
+  end
+end
+highlighted(1, 8)
+api.nvim_set_current_win(action_window)
+local function move(row)
+  api.nvim_win_set_cursor(action_window, { row, 0 })
+  api.nvim_exec_autocmds('CursorMoved', { buffer = actions })
+end
+for row = 1, 8 do move(row); highlighted(1, 8) end
+move(9); highlighted() -- separator belongs to neither entry
+for row = 10, 14 do move(row); highlighted(10, 14) end
+move(3); highlighted(1, 8)
+assert(api.nvim_buf_get_changedtick(actions) == ticks[2], 'Movement must not rewrite actions')
+-- Refresh must follow the current cursor even before a CursorMoved event runs.
+api.nvim_win_set_cursor(action_window, { 13, 0 })
+refresh(); highlighted(10, 14)
+api.nvim_set_current_win(editor)
 api.nvim_win_set_cursor(log_window, { 1, 0 })
 print('before 150 refreshes: ' .. rss())
 for i = 1, 150 do
@@ -68,7 +95,7 @@ for i = 1, 150 do
   refresh()
 end
 print('after 150 refreshes: ' .. rss())
-assert(requests == 302, 'Every refresh must still poll both sources')
+assert(requests == 304, 'Every refresh must still poll both sources')
 assert(vim.bo[logs].undolevels == -1 and vim.bo[actions].undolevels == -1, 'Display buffers must disable undo')
 if vim.env.OCP_DISPLAY_CHANGING ~= '1' then
   assert(api.nvim_buf_get_changedtick(logs) == ticks[1], 'Unchanged logs must not be rewritten')
@@ -79,18 +106,22 @@ assert(api.nvim_buf_get_changedtick(actions) == ticks[2], 'Unchanged actions mus
 package.loaded.agent_config_delegate = { focus_origin = function(destination) assert(vim.deep_equal(destination, item.destination)) end }
 item = vim.deepcopy(item)
 item.destination.metadata = 'Updated without changing the rendered text'
-items = { item }
+items = { item, other }
 refresh()
+highlighted(10, 14)
 api.nvim_set_current_win(action_window)
 api.nvim_win_set_cursor(action_window, { 1, 0 })
 vim.fn.maparg('<CR>', 'n', false, true).callback()
 assert(api.nvim_buf_get_changedtick(actions) == ticks[2])
+item.request = 'Choose format'
+refresh(); highlighted(1, 7)
 lines = { 'New worker output', 'Next line' }
 items = {}
 refresh()
 assert(vim.deep_equal(api.nvim_buf_get_lines(logs, 0, -1, false), lines))
 assert(api.nvim_win_get_cursor(log_window)[1] == #lines)
 assert(api.nvim_buf_get_lines(actions, 0, -1, false)[1] == 'No action required.')
+highlighted()
 for _, buffer in ipairs({ logs, actions }) do
   assert(not vim.bo[buffer].modifiable)
   api.nvim_buf_call(buffer, function() assert(#vim.fn.undotree().entries == 0, 'No display undo history') end)

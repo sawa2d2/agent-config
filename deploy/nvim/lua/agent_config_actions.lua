@@ -27,16 +27,32 @@ function M.watch(workspace, editor)
   vim.b[buffer].agent_config_actions = true
   display(buffer)
   local rows, busy, stopped = {}, false, false
+  local selection = api.nvim_create_namespace('agent_config_actions_selection')
+  local function highlight()
+    api.nvim_buf_clear_namespace(buffer, selection, 0, -1)
+    local window = vim.fn.bufwinid(buffer)
+    if window == -1 then return end
+    local item = rows[api.nvim_win_get_cursor(window)[1]]
+    if not item then return end
+    for row, entry in pairs(rows) do
+      if entry == item then
+        api.nvim_buf_set_extmark(buffer, selection, row - 1, 0, { line_hl_group = 'Visual' })
+      end
+    end
+  end
+  api.nvim_create_autocmd({ 'CursorMoved', 'BufEnter', 'WinEnter' }, { buffer = buffer, callback = highlight })
   local timer = vim.uv.new_timer()
   local displayed_lines
   local function show(lines, mapped)
     if stopped or not api.nvim_buf_is_valid(buffer) then return end
     rows = mapped or {}
-    if vim.deep_equal(lines, displayed_lines) then return end
-    displayed_lines = lines
-    vim.bo[buffer].modifiable = true
-    api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
-    vim.bo[buffer].modifiable = false
+    if not vim.deep_equal(lines, displayed_lines) then
+      displayed_lines = lines
+      vim.bo[buffer].modifiable = true
+      api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+      vim.bo[buffer].modifiable = false
+    end
+    highlight()
   end
   local refresh
   local function reply()
