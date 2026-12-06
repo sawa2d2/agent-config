@@ -245,6 +245,18 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_live_input_queue(self):
         self.headless_nvim([('bob', 'live-input')])
 
+    def test_approval_submission(self):
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Test', '-c',
+                        'user.email=test@example.com', 'commit', '-qm', 'base', '--allow-empty'], check=True)
+        target = self.base / 'development target'
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-qb', 'feat/approval', str(target)], check=True)
+        hook = self.base / '.local/share/agent-config/hooks/agent-approval-marker'
+        hook.parent.mkdir(parents=True)
+        hook.symlink_to(ROOT / 'scripts/agent-approval-marker')
+        self.env.pop('AGENT_APPROVAL_DIR', None)
+        self.env.pop('XDG_RUNTIME_DIR', None)
+        self.headless_nvim([('codex', 'approval')])
+
     def test_next_message_draft(self):
         self.headless_nvim([(agent, 'next-message') for agent in ('bob', 'claude', 'codex')])
 
@@ -336,6 +348,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
+                if scenario == 'approval':
+                    expected_prompts = 8
                 if scenario == 'next-message':
                     expected_prompts = 8
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)

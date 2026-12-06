@@ -67,6 +67,17 @@ hook "\$a \"$tmp/linked wt\" 検証してマージ" "$tmp/other wt"
 rm "$marker"
 hook '/a "../linked wt" merge after checks' "$tmp/real repo"
 [[ -f $marker && ! -e $main_marker ]] || fail 'relative target path missing'
+rm "$marker"
+# A non-Git cockpit resolves only explicit worktree roots, including spaces.
+for prompt in "/a \"$tmp/linked wt\" merge after checks" '$a "../linked wt"'; do
+  hook "$prompt" "$tmp/plain"
+  [[ -f $marker && ! -e $main_marker && ! -e $unrelated_marker ]] || fail 'non-Git cockpit target missing or leaked'
+  rm "$marker"
+done
+for prompt in '/a' '/a feat' "/a \"$tmp/real repo\"" "/a \"$tmp/linked wt/sub\"" "/a \"$tmp/linked wt\" unrelated" "/a \"$tmp/linked wt\" \"$tmp/other wt\""; do
+  hook "$prompt" "$tmp/plain" 2>/dev/null
+  [[ ! -e $marker && ! -e $main_marker && ! -e $unrelated_marker && ! -e $other_marker ]] || fail "invalid cockpit target accepted: $prompt"
+done
 # A cached nonstandard default branch is still a cockpit, never a bare target.
 git -C "$tmp/real repo" branch -m main trunk
 git -C "$tmp/real repo" update-ref refs/remotes/origin/trunk HEAD

@@ -99,6 +99,11 @@ if scenario == 'message-boundaries' then
   local previous = 'Previous workspace question\n## Me\n```markdown\n## Assistant\n```\nStill same message'
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_input_history.lua')(chat, previous, previous)
 end
+if scenario == 'approval' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_approval.lua')
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'next-message' then
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_next_message.lua')
   vim.cmd('qa!')

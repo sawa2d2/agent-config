@@ -31,8 +31,9 @@ function M.attach(chat)
       if not body then return nil end
       local lines = api.nvim_buf_get_lines(buffer, body, -1, false)
       lines = require('codecompanion.interactions.chat.helpers').strip_context(lines)
-      local content = vim.trim(table.concat(lines, '\n'))
-      return content ~= '' and { content = content } or nil
+      -- Leading whitespace distinguishes Markdown code from approval commands.
+      local content = table.concat(lines, '\n'):gsub('%s+$', '')
+      return vim.trim(content) ~= '' and { content = content } or nil
     end
     if not parser_installed then
       local parser = require('codecompanion.interactions.chat.parser')

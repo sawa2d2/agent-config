@@ -195,6 +195,21 @@ function M.open(fresh, section_key, resume_origin)
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1, resume_origin)
       local submit = created.submit
       function created:submit(opts)
+        -- Only an explicit editor submission is authority, never history,
+        -- assistant drafts, queued auto-submit, or worker notifications.
+        if not (opts and opts.auto_submit) then
+          local message = require('agent_config_input').message(self)
+          local command = message and message.content:match('^ ? ? ?([/$]a.*)')
+          if command and (command == '/a' or command == '$a' or command:match('^[/$]a%s')) then
+            local result = vim.system({ vim.env.HOME .. '/.local/share/agent-config/hooks/agent-approval-marker' }, {
+              stdin = vim.json.encode({ prompt = message.content, cwd = workspace }), text = true,
+              env = { AGENT_APPROVAL_DIR = self._cockpit.approval_dir },
+            }):wait()
+            if result.code ~= 0 or result.stderr ~= '' then
+              notify('Approval hook: ' .. (result.stderr or 'failed'))
+            end
+          end
+        end
         if not (opts and opts.auto_submit) and (self.current_request or #self._cockpit.queue > 0) then
           local input = require('agent_config_input')
           local message = input.message(self)

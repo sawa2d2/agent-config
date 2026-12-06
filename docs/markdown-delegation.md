@@ -809,3 +809,13 @@ In notes-only mode, action selection reports its exact reply adapter/session;
 it does not start a model. Reopen without `--no-llm` to reply. The common list
 uses one watcher per editor, not one per conversation, and retains the same
 explicit action IDs and resolve semantics.
+
+OCP records a leading `/a` or `$a` only when the user explicitly submits the
+editor input, through the installed `agent-approval-marker` hook. Draft insertion,
+history loading and programmatic notification submission do not record approval.
+The cockpit passes the same approval directory to the hook and ACP process;
+Codex ACP can launch app-server directly without the CLI wrapper. A non-Git
+cockpit requires an explicit worktree root path (quote spaces), not a branch
+name. The existing target isolation, marker expiry and finalization protocol
+remain unchanged. Source updates require separately authorized installation and
+a fresh cockpit process before this path can be verified in a live session.

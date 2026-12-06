@@ -42,8 +42,8 @@ def development_tree(top):
 
 
 def resolve_target(cwd, arguments):
-    current = os.path.realpath(git(cwd, "rev-parse", "--show-toplevel"))
     if not arguments:
+        current = os.path.realpath(git(cwd, "rev-parse", "--show-toplevel"))
         return current if development_tree(current) else None
     lexer = shlex.shlex(arguments, posix=True)
     lexer.whitespace_split = True
@@ -52,7 +52,11 @@ def resolve_target(cwd, arguments):
     # Instructions are prose, not shell syntax (e.g. "don't skip checks").
     tokens = [token.strip("\"'") for token in
               re.findall(r'''"[^"]*"|'[^']*'|\S+''', lexer.instream.read())]
-    trees = worktrees(current)
+    try:
+        trees = worktrees(cwd)
+    except subprocess.CalledProcessError:
+        # A non-Git cockpit can name an exact worktree path, never a branch.
+        trees = []
     candidates = {os.path.realpath(tree["worktree"]) for tree in trees
                   if tree.get("branch") == "refs/heads/" + selector}
     path = Path(selector).expanduser()

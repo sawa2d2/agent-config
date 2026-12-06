@@ -104,6 +104,11 @@ function M.has_section(adapter, key)
 end
 
 function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
+  -- ACP adapters can bypass CLI wrappers and their UserPromptSubmit hooks.
+  -- Use the same marker directory for this submission hook and agent tools.
+  local approval_dir = vim.env.AGENT_APPROVAL_DIR
+    or ((vim.env.XDG_RUNTIME_DIR or (vim.env.HOME .. '/.cache')) .. '/agent-approval')
+  chat._cockpit.approval_dir = approval_dir
   require('agent_config_input').attach(chat)
   presentation(chat)
   local connection = require('codecompanion.acp').new({ adapter = chat.adapter, chat = chat })
@@ -111,6 +116,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   connection.methods.job = function(command, opts, callback)
     opts.cwd = workspace
     opts.env = vim.tbl_extend('force', opts.env or {}, {
+      AGENT_APPROVAL_DIR = approval_dir,
       AGENT_CONFIG_OCP_ORIGINS = require('agent_config_progress').directory(),
       AGENT_CONFIG_OCP_WORKSPACE = workspace,
       AGENT_CONFIG_OCP_ADAPTER = chat.adapter.name,

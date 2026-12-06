@@ -104,6 +104,8 @@ for line in sys.stdin:
         with open(output, 'w') as stream:
             json.dump(text, stream)
         os.replace(output, os.environ['TASK_LOG'])
+        if scenario == 'approval':
+            assert os.environ['AGENT_APPROVAL_DIR'] == os.environ['HOME'] + '/.cache/agent-approval'
         if scenario == 'next-message':
             # Emulate the agents' UserPromptSubmit hook at the received-prompt
             # boundary, using the real hook and an isolated test repository.
