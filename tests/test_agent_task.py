@@ -280,6 +280,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_multi_plan_queue(self):
         self.headless_nvim([('bob', case) for case in ('multi-plan', 'multi-plan-dirty')])
 
+    def test_selection_timer_close(self):
+        self.headless_nvim([('bob', 'selection-timer-' + case) for case in ('ready', 'cancel', 'timeout')])
+
     def headless_nvim(self, selected_cases=None):
         (self.base / 'agent-task').symlink_to(CLI)
         (self.base / 'codex-delegate').symlink_to(ROOT / 'bin/codex-delegate')
@@ -368,6 +371,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     expected_prompts = 10
                 if scenario == 'next-message':
                     expected_prompts = 8
+                if scenario == 'selection-timer-ready':
+                    expected_prompts = 1
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

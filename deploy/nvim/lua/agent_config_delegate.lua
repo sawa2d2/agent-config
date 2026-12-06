@@ -593,6 +593,8 @@ function M.visual()
   local timer = vim.uv.new_timer()
   local attempts = 0
   timer:start(0, 50, vim.schedule_wrap(function()
+    -- Stopping the timer does not discard callbacks already scheduled in Neovim.
+    if timer:is_closing() then return end
     attempts = attempts + 1
     if ticket ~= target._cockpit.submission then
       timer:stop(); timer:close(); return
