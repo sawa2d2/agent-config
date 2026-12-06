@@ -223,6 +223,7 @@ if scenario:find('restart-', 1, true) == 1 then
     vim.api.nvim_buf_set_lines(plan, 0, -1, false, {
       lines[1]:gsub('Parent', 'Renamed Parent'), lines[2],
       lines[5]:gsub('Beta', 'Renamed Beta'), lines[6], lines[3]:gsub('Alpha', 'Renamed Alpha'), lines[4],
+      '- [ ] Assigned <!-- agent-task:' .. string.rep('a', 32) .. ' -->',
     })
     vim.api.nvim_buf_call(plan, function() vim.cmd('write') end)
   else

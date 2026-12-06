@@ -7,8 +7,61 @@ vim.api.nvim_create_autocmd('VimEnter', {
     if vim.env.TASK_RESTORE == '1' then
       vim.cmd.source(vim.env.TASK_SESSION)
     end
+    if vim.env.TASK_RESTORE == 'plain' then
+      local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+      for i, line in ipairs(lines) do lines[i] = line:gsub('^%- %[%s%] Assigned', '- Assigned') end
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    end
+    if vim.env.TASK_RESTORE == 'zero' then
+      -- Disk still has assigned work: startup must inspect the loaded buffer.
+      local id = string.rep('b', 32)
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+        '# Draft', '- [ ] Select this', '- Plain unassigned',
+        '- [x] Done <!-- agent-task:' .. id .. ' -->',
+        '- [X] Done <!-- agent-task:' .. id .. ' -->',
+        '  - [ ] Nested <!-- agent-task:' .. id .. ' -->',
+        'Prose <!-- agent-task:' .. id .. ' -->',
+        '- [ ] Malformed <!-- agent-task:abc -->',
+        '   ````markdown', '- [ ] Fenced <!-- agent-task:' .. id .. ' -->',
+        '```', '- Still fenced <!-- agent-task:' .. id .. ' -->', '   `````',
+        '~~~', '- Tilde fenced <!-- agent-task:' .. id .. ' -->', '~~~~',
+        '```', '- Unclosed fence <!-- agent-task:' .. id .. ' -->',
+      })
+    end
     vim.defer_fn(function()
       local ok, err = pcall(function()
+        if vim.env.TASK_RESTORE == 'zero' then
+          local api = vim.api
+          local editor, buffer = api.nvim_get_current_win(), api.nvim_get_current_buf()
+          assert(not require('codecompanion').last_chat(), 'Zero assigned IDs must not open a chat')
+          assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2)
+          assert(vim.fn.maparg('iw', 'o', false, true).buffer == 1)
+          local actions
+          for _, win in ipairs(api.nvim_list_wins()) do
+            if vim.b[api.nvim_win_get_buf(win)].agent_config_actions then actions = win end
+          end
+          assert(actions and api.nvim_win_get_position(actions)[1] > api.nvim_win_get_position(editor)[1])
+          local original = api.nvim_buf_get_lines(buffer, 0, -1, false)
+          vim.keymap.set('x', '<Space>ad', require('agent_config_delegate').visual)
+          vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '1'
+          api.nvim_win_set_cursor(editor, { 2, 0 })
+          api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>ad', true, false, true), 'xt', false)
+          assert(vim.wait(5000, function()
+            return (api.nvim_buf_get_lines(0, 0, 1, false)[1] or ''):find('Send to cockpit', 1, true)
+          end, 10), 'First explicit selection must reach review without a preopened chat')
+          local chat = require('codecompanion').last_chat()
+          assert(chat and chat.acp_connection:is_connected())
+          assert(api.nvim_buf_is_valid(api.nvim_win_get_buf(actions)))
+          assert(vim.deep_equal(original, api.nvim_buf_get_lines(buffer, 0, -1, false)))
+          api.nvim_feedkeys('y', 'xt', false)
+          assert(vim.wait(5000, function()
+            return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request
+          end, 10), 'Lazy selection must submit exactly once')
+          local sent = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+          assert(sent:find('Selected text:\n- [ ] Select this', 1, true), 'Preserve selected text')
+          vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
+          return
+        end
         local chat = require('codecompanion').last_chat()
         assert(chat and vim.api.nvim_win_is_valid(chat.ui.winnr), 'OCP must survive session restoration')
         assert(vim.wait(5000, function() return chat.acp_connection:is_connected() end, 10),

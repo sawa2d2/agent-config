@@ -28,6 +28,27 @@ function M.setup(buffer)
   end, { buffer = buffer, expr = true, desc = 'Inner Japanese brackets or word' })
 end
 
+-- Match the selection protocol's top-level items and trailing task identities.
+function M.has_assigned_tasks(buffer)
+  local fence, width
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
+    local indent, marks, tail = line:match('^( *)(`+)(.*)$')
+    if not indent then indent, marks, tail = line:match('^( *)(~+)(.*)$') end
+    local fenced = indent and #indent <= 3 and #marks >= 3
+    if fence then
+      if fenced and marks:sub(1, 1) == fence and #marks >= width and tail:match('^%s*$') then
+        fence = nil
+      end
+    elseif fenced then
+      fence, width = marks:sub(1, 1), #marks
+    elseif line:match('^%- ') and not line:match('^%- %[[xX]%] ') then
+      local id = line:match(' <!%-%- agent%-task:([0-9a-f]+) %-%->$')
+      if id and #id == 32 then return true end
+    end
+  end
+  return false
+end
+
 local function buffer(path)
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(b) and vim.uv.fs_realpath(vim.api.nvim_buf_get_name(b)) == path then

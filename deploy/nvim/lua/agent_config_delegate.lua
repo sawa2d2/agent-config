@@ -276,6 +276,25 @@ function M.activate(source, successor)
   end
 end
 
+local function setup_plan()
+  if not plan_buffer then
+    plan_buffer = vim.api.nvim_get_current_buf()
+    require('agent_config_plan').setup(plan_buffer)
+    vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufWritePost' }, {
+      buffer = plan_buffer,
+      callback = function()
+        local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
+        if not ok then notify(tostring(sections)); return end
+        for _, section in ipairs(sections) do
+          local target = routes[section.key]
+          if target then target._cockpit.label = section.label end
+        end
+        vim.cmd('redrawtabline')
+      end,
+    })
+  end
+end
+
 -- Opening authenticates/resumes ACP, but never submits a user message.
 function M.open(fresh, section_key, resume_origin)
   if vim.env.AGENT_CONFIG_NO_LLM == '1' then notify('Model startup disabled by --no-llm'); return end
@@ -299,22 +318,7 @@ function M.open(fresh, section_key, resume_origin)
   require('codecompanion.config').display.chat.window.pertab = true
   local editor = vim.api.nvim_get_current_win()
   local tab = vim.api.nvim_get_current_tabpage()
-  if not plan_buffer then
-    plan_buffer = vim.api.nvim_get_current_buf()
-    require('agent_config_plan').setup(plan_buffer)
-    vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufWritePost' }, {
-      buffer = plan_buffer,
-      callback = function()
-        local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
-        if not ok then notify(tostring(sections)); return end
-        for _, section in ipairs(sections) do
-          local target = routes[section.key]
-          if target then target._cockpit.label = section.label end
-        end
-        vim.cmd('redrawtabline')
-      end,
-    })
-  end
+  setup_plan()
   serial = serial + 1
   chat = cc.chat({
     params = { adapter = chosen },
@@ -593,12 +597,17 @@ function M.focus_origin(identity)
   return target
 end
 
--- Startup restores saved section sessions without routing a selection or sending.
+-- Only assigned work restores conversations at startup; notes open without a chat.
 function M.start()
-  if vim.env.AGENT_CONFIG_NO_LLM == '1' then
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' or
+      not require('agent_config_plan').has_assigned_tasks(vim.api.nvim_get_current_buf()) then
     workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
-    plan_buffer = vim.api.nvim_get_current_buf()
-    require('agent_config_plan').setup(plan_buffer)
+    if vim.env.AGENT_CONFIG_NO_LLM == '1' then
+      plan_buffer = vim.api.nvim_get_current_buf()
+      require('agent_config_plan').setup(plan_buffer)
+    else
+      setup_plan()
+    end
     local editor = vim.api.nvim_get_current_win()
     require('agent_config_actions').watch(workspace, editor)
     vim.api.nvim_set_current_win(editor)
@@ -767,7 +776,9 @@ function M.visual()
   local end_col = (#positions == 1 and start_col or 0) + #selected[#selected]
   local source_buffer = vim.api.nvim_get_current_buf()
   local target = active()
-  if not target then notify('Open the cockpit with plan first'); return end
+  if not target and (not plan_buffer or vim.env.AGENT_CONFIG_NO_LLM == '1') then
+    notify('Open the cockpit with plan first'); return
+  end
   local request = {
     lines = lines, start = { a[2] - 1, start_col }, ['end'] = { b[2] - 1, end_col },
     kind = mode == 'V' and 'line' or 'character',
