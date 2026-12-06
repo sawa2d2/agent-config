@@ -68,12 +68,17 @@ These govern all coding and maintenance work and override the process any skill,
 - Explain consequential decisions and deviations from existing workflows.
 - Summarize changes, verification results, and remaining limitations.
 
+## Cockpit accepted work
+
+- Record independently actionable chat work accepted by the coordinator after user authorization in the user's `plan.md` using `plan add TEXT`. Keep original wording or label a derived description clearly. Check relevant existing entries for semantic duplicates; the command preserves live unsaved edits and skips exact duplicates. Discussion alone is not authorized work. Recording does not create a plan binding; only an explicit plan task ID permits association. Worker completion must not archive work; retain the existing authorized finalization/history mechanism.
+
 ## Cockpit Action Required
 
 - When an exact OCP origin is supplied, maintain user-action entries with `agent-task action` (JSON on stdin). Before asking for merge approval, implementation permission, a specification/design decision, or real user verification, send `{"op":"set","origin":"/exact/origin.json","title":"Task title","category":"decision","request":"Exact requested decision/action"}`. Categories are `merge`, `permission`, `decision`, `verification`. For verification include the operation and expected result; do not request synthetic checks already automated.
 - On resumption list the origin (`{"op":"list","origin":"/exact/origin.json"}`) to recover open IDs and avoid duplicates. Retain the returned action `id`; repeat `set` with that ID to update the same request. Include `worker` only for an explicitly associated worker. Pre-delegation discussions have no worker or plan requirement. Do not infer plan associations.
 - After handling the user's response to that item, send `{"op":"resolve","origin":"/exact/origin.json","id":"ACTION_ID","resolution":"Handled response and outcome"}`. Resolve withdrawals explicitly too. Unrelated messages, navigation, worker completion, stopping, and log prose must not create or clear entries. Keep unresolved items through pauses/restarts; mention IDs in handoffs.
 - Selecting an entry only opens its reply conversation. Registration/resolution never grants permission, sends a response, or changes the existing merge-approval checks. Without an exact origin, do not invent one. See `docs/markdown-delegation.md` for the protocol.
+- When Action Required becomes empty at a natural work boundary, optionally suggest at most two valuable next ideas from already-known conversation or work results. Keep this brief; do not search, read all plan items, or invoke extra models solely for suggestions. Offer nothing without a useful candidate and avoid repeating suggestions. Clearly label them optional; do not register them in Action Required, start implementation, or treat them as authorization.
 
 ## Codex
 
