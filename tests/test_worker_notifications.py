@@ -301,6 +301,21 @@ class Notifications(unittest.TestCase):
         self.assertIn('Independent worker completed offline', json.dumps(prompts))
         self.assertFalse(any(e.get('method') == 'session/prompt' for e in nvim('delivered', newer=True)))
 
+    def test_continuation_queue(self):
+        if not PLUGIN.is_dir():
+            self.skipTest('CodeCompanion is unavailable')
+        self.prepare()
+        self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
+        env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
+                   XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   ACP_SCENARIO='notifications', NOTIFICATION_CASE='continuation')
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                 str(ROOT/'tests/worker_notifications_nvim.lua')],
+                                env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_report_delivery_restart(self):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion 19.27.0 is unavailable')

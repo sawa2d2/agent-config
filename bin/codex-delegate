@@ -442,7 +442,7 @@ def main():
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
-    mode.add_argument("--ocp", choices=("poll", "snapshot", "claim", "complete", "fail", "review"), help="OCP notification delivery or explicit coordinator review; JSON request on stdin")
+    mode.add_argument("--ocp", choices=("poll", "snapshot", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
     mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
@@ -485,7 +485,12 @@ def main():
         if any((args.branch, args.prompt, args.repo, args.cwd, args.model, args.ocp_origin, args.plan_task,
                 args.session, args.pane, args.summary, args.checks, args.commit)) or args.worktree_subdir != '.':
             parser.error('--ocp accepts only a JSON request on stdin')
-        print(json.dumps(worker_notifications.command(sys.modules[__name__], args.ocp, json.load(sys.stdin))))
+        if args.ocp.startswith("continue"):
+            import work_continuation
+            result = work_continuation.command(sys.modules[__name__], args.ocp, json.load(sys.stdin))
+        else:
+            result = worker_notifications.command(sys.modules[__name__], args.ocp, json.load(sys.stdin))
+        print(json.dumps(result))
         return
     if args.logs:
         if any((args.branch, args.prompt, args.repo, args.cwd, args.model, args.ocp_origin, args.plan_task,

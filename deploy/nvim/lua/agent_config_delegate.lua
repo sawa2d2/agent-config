@@ -113,6 +113,14 @@ local function drain(target)
       not target.acp_connection:is_connected() then
     failed(target, entry, 'Selected ACP conversation closed or changed'); return
   end
+  if entry.validate then
+    local ok, valid = pcall(entry.validate)
+    if not ok then failed(target, entry, valid); return end
+    if not valid then
+      if target._cockpit.queue[1] == entry then table.remove(target._cockpit.queue, 1) end
+      return
+    end
+  end
   entry.state = 'Sending'
   target._cockpit.sending = true
   local ok, err = pcall(function()
@@ -286,6 +294,7 @@ function M.open(fresh, section_key, resume_origin)
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
   require('agent_config_worker_notifications').watch(chat, watch_queue)
+  require('agent_config_continuation').watch(chat, plan_buffer, watch_queue)
   conversations[tab] = chat
   default_chat = default_chat or chat
   chat._cockpit.tab = tab

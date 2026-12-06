@@ -844,10 +844,9 @@ actionable assigned pending work at these existing boundaries without repeated
 permission. Genuine external blockers, required user decisions/approval and
 explicit pauses stop affected work; unrelated backlog ideas remain unapproved.
 Exact merge approval, installation/settings permissions, origin ownership, task
-binding and finalization-only archival remain unchanged. Rules cannot wake an
-inactive model: user inputs and the existing terminal-report notification
-delivery trigger turns. Recovery snapshots and running reports alone do not.
-This adds no daemon, periodic model calls or scheduler.
+binding and finalization-only archival remain unchanged. User inputs, existing
+terminal-report notifications, and the running plan continuation checker below
+can trigger turns. Recovery snapshots and running reports alone do not.
 
 For a read-only incident integration check from this development worktree, run:
 
@@ -1010,3 +1009,51 @@ cockpit requires an explicit worktree root path (quote spaces), not a branch
 name. The existing target isolation, marker expiry and finalization protocol
 remain unchanged. Source updates require separately authorized installation and
 a fresh cockpit process before this path can be verified in a live session.
+
+
+### Continuation polling
+
+While the plan buffer is loaded, each open OCP conversation checks its exact
+origin every 60 seconds. The timer stops when the plan unloads or that conversation
+closes. The checker makes no model calls. It reads only workers registered to that
+origin, their existing report/review state, explicit plan bindings and progress,
+and open Action Required records. It does not read plan prose or select legacy
+items. Existing event notifications retain priority and their delivery protocol.
+
+A delivered but unreviewed report, or a bound task explicitly naming the
+coordinator as the next actor in `pending`/`running` state after a terminal worker
+report, can request continuation. Finalized/merged/completed work, worker-only
+execution, blocked progress (including unresolved dependencies), user-owned
+waiting, and worker-associated open actions do not. An unrelated action does not
+suppress independent work. Pending notifications remain with event delivery;
+`sending`/`failed` delivery is never retried through continuation.
+
+The checker skips responding or queued conversations. It rereads state immediately
+before enqueueing and again before sending through the existing FIFO, preserving
+Me drafts and the exact ACP session. A locked origin-local
+`.actions/.continuations` ledger retains attempted revision hashes across editor
+restarts/competing editors. This is deduplication, not approval, delivery evidence,
+review, or completion. An unchanged attempted revision is not automatically
+retried, even after cancellation or a crash between claim and send: inspect the
+queue and conversation before a manual continuation. A changed report or progress
+revision can become eligible again. No merge marker, action resolution, archival,
+installation, or settings change is performed by polling.
+
+Limits: existing plan records without a worker binding do not identify their
+owning OCP or authorization, so they cannot independently trigger this checker.
+Terminal workers lacking explicit plan/progress state are reported as missing
+state instead of inferring a next action. Dependency release requires the
+coordinator to update the existing blocked progress; there is no dependency graph
+or prose-based authorization inference. Worker-associated actions apply to that
+worker; unassociated actions cannot be mapped to a task by their text. When an
+unbound worker and an unassociated action coexist, classification is reported as
+missing rather than waking it; explicitly bound independent progress remains
+eligible. This does
+not infer ownership for arbitrary accepted chat tasks or revive historical work.
+
+Isolated checks (no provider/model calls):
+
+```bash
+python3 tests/test_work_continuation.py -q
+python3 tests/test_worker_notifications.py Notifications.test_continuation_queue -q
+```

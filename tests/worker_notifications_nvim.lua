@@ -8,6 +8,10 @@ vim.notify = function(s, ...)
   if vim.env.NOTIFICATION_CASE == 'recovery' then notify(s, ...) end
 end
 vim.cmd('runtime plugin/agent-acp.lua')
+local run_continuation
+if vim.env.NOTIFICATION_CASE == 'continuation' then
+  run_continuation = dofile(vim.env.TASK_ROOT .. '/tests/ocp_continuation.lua')
+end
 local module = require('agent_config_delegate')
 local notices = require('agent_config_worker_notifications')
 local function wait(test)
@@ -56,6 +60,7 @@ local origin = notices.origin(chat)
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
+if run_continuation then run_continuation(chat); vim.cmd('qa!'); return end
 if scenario == 'recovery' then
   vim.cmd('tabnew')
   local other = assert(module.open(false, nil, { adapter = 'bob', session = 'restored-second',

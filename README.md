@@ -361,8 +361,10 @@ an error, and leaves any created worktree/window and moved handoff in place for
 inspection. A crash can leave `starting`; report/storage permission failure may
 prevent the final launch update. Inspect the recorded paths and tmux before any
 manual recovery; do not blindly relaunch the same branch. Worker reports must be
-made before deleting the worker checkout. No daemon, polling, autonomous follow-up injection,
-automatic resume, cross-agent management, or automatic merge is provided.
+made before deleting the worker checkout. No standalone daemon, cross-agent management, or automatic merge is provided.
+The running OCP plan checks assigned actionable state every 60 seconds without
+a model call and may continue its exact idle owner through the existing queue
+(see [continuation polling](docs/markdown-delegation.md#continuation-polling)).
 
 ## Send to an existing tmux window
 
