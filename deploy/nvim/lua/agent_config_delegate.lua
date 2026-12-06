@@ -121,6 +121,8 @@ local function drain(target)
       return
     end
   end
+  local permitted, allowed = pcall(require('agent_config_handoff').allowed, target, entry.handoff)
+  if not permitted or not allowed then failed(target, entry, permitted and 'Conversation fenced by handoff; inspect original session' or allowed); return end
   entry.state = 'Sending'
   target._cockpit.sending = true
   local ok, err = pcall(function()
@@ -141,7 +143,7 @@ local function drain(target)
     target:add_message(message)
     target:add_buf_message(message)
     notify('Sending to ' .. (target._cockpit.label or target.title or 'Chat') .. ' [ACP ' .. entry.session .. ']')
-    target:submit({ auto_submit = true })
+    target:submit({ auto_submit = true, handoff = entry.handoff })
     if window then
       vim.api.nvim_win_set_cursor(window, { target.header_line + cursor[1], cursor[2] })
     end
@@ -173,6 +175,34 @@ function M.enqueue(target, content, session)
   table.insert(target._cockpit.queue, { prompt = content, content = content,
     adapter = target.adapter, session = session, state = 'Queued' })
   watch_queue(target)
+end
+
+function M.stage(source)
+  local tab, window = vim.api.nvim_get_current_tabpage(), vim.api.nvim_get_current_win()
+  local successor = M.new()
+  if successor then
+    successor._cockpit.handoff_staging = true
+    -- Constructor-generated context labels are not a human draft. This new
+    -- buffer has not yielded to the user; subsequent input is never cleared.
+    require('agent_config_input').clear(successor)
+  end
+  vim.api.nvim_set_current_tabpage(tab)
+  if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
+  return successor
+end
+
+function M.activate(source, successor)
+  local save = source.acp_connection._agent_config_save_session
+  if save then save(successor.acp_connection.session_id) end
+  successor.acp_connection._agent_config_save_session = save
+  if default_chat == source then default_chat = successor end
+  for key, target in pairs(routes) do if target == source then routes[key] = successor end end
+  successor._cockpit.label = source._cockpit.label
+  source._cockpit.label = (source._cockpit.label or 'Source') .. ' (retained)'
+  if vim.api.nvim_get_current_tabpage() == source._cockpit.tab then
+    vim.api.nvim_set_current_tabpage(successor._cockpit.tab)
+    vim.api.nvim_set_current_win(successor._cockpit.editor)
+  end
 end
 
 -- Opening authenticates/resumes ACP, but never submits a user message.
@@ -228,6 +258,10 @@ function M.open(fresh, section_key, resume_origin)
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1, resume_origin)
       local submit = created.submit
       function created:submit(opts)
+        local ok, allowed = pcall(require('agent_config_handoff').allowed, self, opts and opts.handoff)
+        if not ok or not allowed then
+          notify(ok and 'Conversation fenced by handoff; inspect original session' or tostring(allowed)); return
+        end
         -- Only an explicit editor submission is authority, never history,
         -- assistant drafts, queued auto-submit, or worker notifications.
         if not (opts and opts.auto_submit) then
@@ -255,7 +289,18 @@ function M.open(fresh, section_key, resume_origin)
           vim.cmd('redrawtabline')
           return
         end
-        return submit(self, opts)
+        local handoff = require('agent_config_handoff')
+        local owner = require('agent_config_worker_notifications').origin(self)
+        local acquired, lease = pcall(handoff.call, { op = 'acquire', origin = owner, transition = opts and opts.handoff })
+        if not acquired then notify(tostring(lease)); return end
+        self._cockpit.execution = { origin = owner, token = lease.token }
+        local sent, result = pcall(submit, self, opts)
+        if not sent or not self.current_request then
+          handoff.call(vim.tbl_extend('force', self._cockpit.execution, { op = 'release' }))
+          self._cockpit.execution = nil
+        end
+        if not sent then error(result) end
+        return result
       end
       local ready = created.ready_for_input
       function created:ready_for_input(opts)
@@ -280,7 +325,7 @@ function M.open(fresh, section_key, resume_origin)
     end }, on_completed = { function(target, result)
       local entry = target._cockpit.queue[1]
       if not entry or entry.state ~= 'Sending' then return end
-      if result.error or result.status == 'error' then
+      if result.error or result.status == 'error' or (entry.handoff and result.status ~= 'success') then
         failed(target, entry, result.error or 'ACP request failed')
       else
         if entry.complete then
@@ -293,6 +338,19 @@ function M.open(fresh, section_key, resume_origin)
     end } },
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
+  local function release()
+    local lease = chat._cockpit.execution
+    if not lease then return end
+    local ok, err = pcall(require('agent_config_handoff').call, vim.tbl_extend('force', lease, { op = 'release' }))
+    if ok then chat._cockpit.execution = nil else notify(tostring(err)) end
+  end
+  chat:add_callback('on_completed', release)
+  -- Cancellation alone is not proof the remote request stopped: completion releases.
+  local function enqueue(target, entry)
+    table.insert(target._cockpit.queue, entry)
+    watch_queue(target)
+  end
+  require('agent_config_handoff').attach(chat, plan_buffer, enqueue, M.stage, M.activate)
   require('agent_config_worker_notifications').watch(chat, watch_queue)
   require('agent_config_continuation').watch(chat, plan_buffer, watch_queue)
   conversations[tab] = chat

@@ -49,3 +49,12 @@ are editable; manual edits preserve the earlier Git snapshot and do not verify
 current state. On failure or a concurrent update, the command retains a printed
 recovery file instead of overwriting the note. Do not treat manual editing as
 automatic handoff freshness verification or authorization to start work.
+
+For an OCP staged preparation request, use only its explicit shared-note ID for
+`show`/`save`/`check`; do not resolve or change the worktree selector. The controller
+requires an explicit origin/note binding before beginning; never create that binding
+from selection or infer a plan mapping. Save the supplied transition marker and
+explicit assignment manifest in this same note, including immutable worker/action
+origins and pending reviews. End after saving; do not reset, clear or start the
+next step. The controller independently reads the note and checks its Git snapshot
+before creating a successor. Saving alone does not transfer execution ownership.

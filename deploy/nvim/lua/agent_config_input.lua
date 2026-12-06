@@ -167,6 +167,9 @@ function M.attach(chat)
       if lines[row] ~= snapshot[row] then valid = false; break end
     end
     if valid then
+      if not vim.deep_equal(snapshot, lines) then
+        chat._cockpit.input_revision = (chat._cockpit.input_revision or 0) + 1
+      end
       snapshot = lines
       pending = false
       if #lines == body then

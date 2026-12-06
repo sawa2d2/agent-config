@@ -1013,6 +1013,11 @@ remain unchanged. Source updates require separately authorized installation and
 a fresh cockpit process before this path can be verified in a live session.
 
 
+For opt-in context-pressure handoff, retained source recovery and scoped successor
+notification ownership, see [Orchestrator context handoff](orchestrator-context-handoff.md).
+The completion boundary and existing continuation timer check eligibility; enabling
+the policy or installing these changes remains a separate operation.
+
 ### Continuation polling
 
 While the plan buffer is loaded, each open OCP conversation checks its exact

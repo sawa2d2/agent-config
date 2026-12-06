@@ -36,7 +36,7 @@ function M.context(target)
     '\nFor Codex branch workers launched for this request, pass --ocp-origin ' ..
     origin .. ' to codex-delegate. Keep this exact origin; do not infer it from panes.' ..
     '\nAt coordinator resume and work boundaries, inspect pending_reviews in codex-delegate --repo REPO --list output for assigned repositories, even if no notification arrived. Review only explicitly assigned workers; other origins are not transferred. Use --ocp review after evidence review as documented in $HOME/.local/share/agent-config/operations/delegation.md; delivery is not review.' ..
-    '\nUse this same origin for agent-task action JSON set/update/resolve. Track only explicit user actions; resolve only the ID whose response you handled.'
+    '\nUse this origin for new work actions; inherited worker actions must retain the original origin in the handoff manifest. Never retarget existing action replies. Use agent-task action JSON set/update/resolve. Track only explicit user actions; resolve only the ID whose response you handled.'
 end
 
 function M.watch(target, watch_queue)
@@ -88,7 +88,8 @@ function M.watch(target, watch_queue)
           for _, item in ipairs(vim.json.decode(result.stdout)) do
             if not seen[item.id] then
               seen[item.id] = true
-              local request = { origin = origin, worker = item.worker, id = item.id }
+              local owner = item.origin or origin
+              local request = { origin = owner, recipient = origin, worker = item.worker, id = item.id }
               local content = 'Worker ' .. item.worker .. ' [' .. item.state .. ']: ' ..
                 vim.fn.strcharpart(item.summary:gsub('%s+', ' '), 0, 1000) ..
                 '\nRepository: ' .. item.repo ..
@@ -96,7 +97,7 @@ function M.watch(target, watch_queue)
                 'Record the reviewed report revision with codex-delegate --ocp review (see $HOME/.local/share/agent-config/operations/delegation.md); failed reports also require review. ' ..
                 'This notification does not authorize merge, archive, or cleanup; preserve exact user approval requirements.' ..
                 '\nIf user action is actually needed, register it with agent-task action using origin ' ..
-                vim.fn.shellescape(origin) .. '; do not infer an action from this report alone.'
+                vim.fn.shellescape(owner) .. '; do not infer an action from this report alone.'
               local entry = { prompt = content, content = content, adapter = target.adapter, session = session,
                 state = 'Queued' }
               local attempted, claimed, finished = false, false, false

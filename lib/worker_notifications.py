@@ -70,7 +70,7 @@ def pending_reviews(data):
             if (item['review'] or {}).get('reported_at') != item['report']['reported_at']]
 
 
-def command(api, action, request):
+def _command(api, action, request, selected=None):
     if not isinstance(request, dict) or not isinstance(request.get('origin'), str):
         raise ValueError('Notification request requires an origin file')
     if action not in ('poll', 'snapshot') and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
@@ -79,6 +79,8 @@ def command(api, action, request):
     results = []
     for ref in sorted(Path(name + '.workers').glob('*.json')):
         binding = api.read(ref)
+        if selected is not None and binding['id'] not in selected:
+            continue
         path = Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json')
         data = api.read(path)
         if data.get('ocp_origin') != name or data['id'] != binding['id']:
@@ -121,6 +123,11 @@ def command(api, action, request):
             expected = ('pending',) if action == 'claim' else ('pending', 'sending') if action == 'fail' else ('sending',)
             if item['delivery'] not in expected:
                 raise ValueError('Notification is already claimed or processed: ' + item['delivery'])
+            recipient = request.get('recipient', name)
+            if action == 'claim':
+                item['recipient'] = recipient
+            elif item.get('recipient', recipient) != recipient:
+                raise ValueError('Notification delivery recipient changed')
             item['delivery'] = {'claim': 'sending', 'complete': 'delivered', 'fail': 'failed'}[action]
             api.replace(path, data)
         return {}
@@ -129,3 +136,24 @@ def command(api, action, request):
     if action == 'snapshot':
         return results
     return sorted(results, key=lambda n: (n['reported_at'], n['id']))
+
+
+def command(api, action, request):
+    import orchestrator_handoff as handoff
+    name = origin(api, request['origin'])
+    if action == 'review':
+        return _command(api, action, request)
+    recipient = origin(api, request.get('recipient', name))
+    with handoff.locked(recipient):
+        scopes = handoff.scopes(api, recipient, gate_actions=action not in ('complete', 'fail'))
+        if action in ('poll', 'snapshot'):
+            results = []
+            for scope in scopes:
+                for item in _command(api, action, dict(request, origin=scope['origin']), scope['workers']):
+                    results.append(dict(item, origin=scope['origin']))
+            return results
+        scope = next((s for s in scopes if s['origin'] == name and
+                      (s['workers'] is None or request.get('worker') in s['workers'])), None)
+        if scope is None:
+            raise ValueError('Conversation is not the active notification recipient')
+        return _command(api, action, request, scope['workers'])

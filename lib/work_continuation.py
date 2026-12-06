@@ -9,7 +9,7 @@ import plan_completion as plans
 import worker_notifications as notifications
 
 
-def snapshot(api, name):
+def snapshot(api, name, selected=None, selected_plans=None):
     actions = []
     for path in sorted(Path(name + '.actions').glob('*.json')):
         item = api.read(path)
@@ -22,6 +22,8 @@ def snapshot(api, name):
     assigned = set()
     for ref in sorted(Path(name + '.workers').glob('*.json')):
         binding = api.read(ref)
+        if selected is not None and binding['id'] not in selected:
+            continue
         worker = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
         identity = worker['id']
         assigned.update(plans.worker_plan_ids(worker))
@@ -76,6 +78,8 @@ def snapshot(api, name):
     # progress attestation establishes its owner and authorized next step.
     for path in sorted(plans.state(create=False).glob('*.json')):
         task = api.read(path)
+        if selected_plans is not None and task['id'] not in selected_plans:
+            continue
         progress = task.get('progress') or {}
         if (task.get('continuation_origin') != name or task['id'] in assigned or
                 task.get('merged') or task.get('completed') or
@@ -104,6 +108,12 @@ def snapshot(api, name):
 
 def command(api, action, request):
     name = notifications.origin(api, request['origin'])
+    import orchestrator_handoff as handoff
+    with handoff.locked(name):
+        return recipient_command(api, action, request, name, handoff)
+
+
+def recipient_command(api, action, request, name, handoff):
     # Queued reservations expire safely: a stale editor must successfully start
     # its exact token before submitting. Sending/uncertain requests never expire.
     with cockpit_actions.locked(name) as folder:
@@ -122,7 +132,11 @@ def command(api, action, request):
             if owns:
                 cockpit_actions.save(path, None)
             return owns
-        result = snapshot(api, name)
+        result = dict(items=[], missing=[])
+        for scope in handoff.scopes(api, name):
+            part = snapshot(api, scope['origin'], scope['workers'], scope.get('coordinator_plans'))
+            result['items'].extend(dict(item, origin=scope['origin']) for item in part['items'])
+            result['missing'].extend(part['missing'])
         expected = request.get('revisions', [])
         valid = bool(owns and expected == flight['revisions'] and
                      any(i['revision'] in expected for i in result['items']))

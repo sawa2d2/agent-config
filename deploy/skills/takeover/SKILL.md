@@ -26,3 +26,16 @@ description: Resolve a selected shared task note, verify Git state, and continue
 5. Update the same note using handoff while work remains. A completed segment
    does not complete a broader task. When the full goal is achieved, mark it with
    `agent-backlog complete ID`; retain the note and decisions rather than delete.
+
+## Staged OCP takeover
+
+When the controller explicitly requests **inspection only**, stop after inspection;
+do not run the remaining work yet. Use the supplied explicit shared-note ID; skip
+selector resolution/`select` in step 1. Do not bind another conversation or infer
+a plan mapping. Read the exact note, run `agent-backlog check ID`,
+and inspect assigned Git/report/review/action evidence. Report the full goal,
+discrepancies and concrete next actor/action. Only if consistent, submit the supplied
+`codex-delegate --ocp handoff` acknowledgement JSON with your actual summary and the
+unchanged transition/origin/digest/assignment fields. End the turn and wait for the
+durable activation message. This acknowledgement is not merge approval. Original
+worker origins, plan bindings and action reply targets remain unchanged.

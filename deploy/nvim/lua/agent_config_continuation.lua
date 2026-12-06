@@ -39,6 +39,7 @@ function M.watch(target, plan, watch_queue)
     end
   end
   local function poll()
+    if target._cockpit.handoff_poll then target._cockpit.handoff_poll() end
     if polling then return end
     if reserved and not sending then
       local present = false

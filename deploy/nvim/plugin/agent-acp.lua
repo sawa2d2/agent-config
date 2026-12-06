@@ -30,6 +30,10 @@ local function acp_action(chat, action)
     notify("ACP is not ready; wait for startup before resetting or logging in")
     return
   end
+  if action == 'clear' and chat._cockpit then
+    local allowed, value = pcall(require('agent_config_handoff').allowed, chat)
+    if not allowed or not value then notify('Handoff owns this conversation; retain it for recovery'); return end
+  end
   local auth_method
   local terminal_methods = {}
   if action == "login" then
@@ -55,6 +59,13 @@ local function acp_action(chat, action)
   local config = require("codecompanion.config")
   if params.mcpServers == "inherit_from_config" and config.mcp.opts.acp_enabled then
     params.mcpServers = require("codecompanion.mcp").transform_to_acp()
+  end
+  local reset_lease
+  if action == 'clear' and chat._cockpit then
+    local owner = require('agent_config_worker_notifications').origin(chat)
+    local acquired, lease = pcall(require('agent_config_handoff').call, { op = 'acquire', origin = owner, reset = true })
+    if not acquired then notify(tostring(lease)); return end
+    reset_lease = { op = 'release', origin = owner, token = lease.token }
   end
   local request = {}
   request.cancel = function() request.cancelled = true end
@@ -120,6 +131,10 @@ local function acp_action(chat, action)
       end
     end)
     if chat.current_request == request then chat.current_request = nil end
+    if reset_lease then
+      local released, failure = pcall(require('agent_config_handoff').call, reset_lease)
+      if not released then notify('Reset lease retained: ' .. tostring(failure)) end
+    end
     if not success then notify("ACP " .. action .. " failed: " .. tostring(err)) end
   end)()
 end

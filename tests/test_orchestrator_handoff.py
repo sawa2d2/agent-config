@@ -1,0 +1,294 @@
+"""Durable handoff/recipient races in disposable Git repositories; no agents."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from test_work_continuation import Continuation, ROOT, api, continuation
+import orchestrator_handoff as handoff
+
+
+class Handoff(unittest.TestCase):
+    save = Continuation.save
+
+    def setUp(self):
+        Continuation.setUp(self)
+        for args in (['init', '-q'], ['config', 'user.name', 'Fixture'],
+                     ['config', 'user.email', 'fixture@example.invalid']):
+            subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True)
+        (self.root/'.gitignore').write_text('*\n')
+        subprocess.run(['git', 'add', '-f', '.gitignore'], cwd=self.root, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'fixture'], cwd=self.root, check=True)
+        self.task = handoff.backlog(str(self.root), 'add', 'Explicit test task')
+        handoff.backlog(str(self.root), 'select', self.task)
+        self.successor = self.root/'next.json'
+        self.save(self.successor, dict(workspace=str(self.root), adapter='codex', session='next'))
+        self.state = None
+        self.call('bind-task', task=self.task)
+
+    def call(self, op, **fields):
+        request = dict(op=op, origin=str(self.origin))
+        if self.state:
+            request['id'] = self.state['id']
+        request.update(fields)
+        return handoff.command(api, request)
+
+    def save_note(self):
+        result = subprocess.run([str(ROOT/'bin/agent-backlog'), 'save', self.task], cwd=self.root,
+                                text=True, input='Goal: fixture\nOCP handoff: '+self.state['id']+'\n', capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def prepare(self):
+        self.state = self.call('begin')
+        self.save_note()
+        self.state = self.call('saved')
+        self.state = self.call('stage', successor=str(self.successor))
+
+    def acknowledge(self):
+        return self.call('acknowledge', successor=str(self.successor), digest=self.state['digest'],
+                         scopes=self.state['scopes'], summary='Checked fixture goal, Git and workers; next: review assigned report')
+
+    def active(self):
+        self.prepare()
+        self.acknowledge()
+        return self.call('activate')
+
+    def notices(self, action, origin=None, **fields):
+        result = subprocess.run([str(ROOT/'bin/codex-delegate'), '--ocp', action], cwd=self.root,
+                                input=json.dumps(dict(origin=str(origin or self.origin), **fields)),
+                                text=True, capture_output=True)
+        return result
+
+    def test_two_origins_ignore_workspace_selection_and_retain_exact_note(self):
+        other_task = handoff.backlog(str(self.root), 'add', 'Another conversation task')
+        other = self.root/'other.json'
+        self.save(other, dict(workspace=str(self.root), adapter='codex', session='other'))
+        handoff.backlog(str(self.root), 'select', other_task)
+        with self.assertRaisesRegex(ValueError, 'Bind an explicitly authorized'):
+            self.call('begin', origin=str(other))
+        self.call('bind-task', origin=str(other), task=other_task)
+        with self.assertRaisesRegex(ValueError, 'Cannot replace'):
+            self.call('bind-task', task=other_task)
+        self.state = self.call('begin')
+        self.assertEqual(self.state['task'], self.task)
+        self.assertEqual(self.call('begin', origin=str(other))['task'], other_task)
+        untouched = Path(handoff.backlog(str(self.root), 'path', other_task)).read_bytes()
+        handoff.backlog(str(self.root), 'select', self.task)
+        self.save_note()
+        handoff.backlog(str(self.root), 'select', other_task)
+        self.state = self.call('saved')
+        self.state = self.call('stage', successor=str(self.successor))
+        self.assertEqual(self.call('status', origin=str(self.successor))['task_binding'],
+                         self.call('status')['task_binding'])
+        self.acknowledge()
+        self.call('activate')
+        self.call('rearm', origin=str(self.successor))
+        next_state = self.call('begin', origin=str(self.successor))
+        self.assertEqual((next_state['task'], next_state['path']), (self.task, self.state['path']))
+        self.assertEqual(Path(handoff.backlog(str(self.root), 'path', other_task)).read_bytes(), untouched)
+
+    def test_note_binding_change_fails_instead_of_redirecting(self):
+        self.state = self.call('begin')
+        self.save_note()
+        other = handoff.backlog(str(self.root), 'add', 'Unrelated note')
+        path = handoff.backlog(str(self.root), 'path', other)
+        before = Path(path).read_bytes()
+        self.save(Path(str(self.origin)+'.actions')/'.handoff-task',
+                  dict(workspace=str(self.root), task=other, path=path))
+        with self.assertRaisesRegex(ValueError, 'Source shared-note binding changed'):
+            self.call('saved')
+        self.assertEqual(Path(path).read_bytes(), before)
+
+    def test_saved_digest_successor_and_ack_are_required(self):
+        self.state = self.call('begin')
+        with self.assertRaisesRegex(ValueError, 'fresh'):
+            self.call('saved')
+        self.save_note()
+        self.state = self.call('saved')
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            self.call('stage', successor=str(self.origin))
+        self.state = self.call('stage', successor=str(self.successor))
+        with self.assertRaisesRegex(ValueError, 'acknowledgement'):
+            self.call('activate')
+        with self.assertRaisesRegex(ValueError, 'mismatch'):
+            self.call('acknowledge', successor=str(self.successor), digest='wrong')
+        self.acknowledge()
+        Path(self.state['path']).write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            self.call('activate')
+        self.call('cancel', error='changed note')
+        self.assertTrue(self.call('status')['allowed'])
+        self.assertFalse(self.call('status', origin=str(self.successor))['allowed'])
+
+    def test_report_arrival_during_transition_recovers_original(self):
+        self.prepare()
+        self.worker['notifications'][0]['delivery'] = 'pending'
+        self.save(self.ledger, self.worker)
+        self.assertEqual(json.loads(self.notices('poll').stdout), [])
+        self.assertEqual(json.loads(self.notices('poll', self.successor).stdout), [])
+        self.acknowledge()
+        with self.assertRaisesRegex(ValueError, 'notification'):
+            self.call('activate')
+        self.call('cancel', error='report arrived')
+        self.assertEqual(len(json.loads(self.notices('poll').stdout)), 1)
+        self.assertEqual(json.loads(self.notices('poll', self.successor).stdout), [])
+        self.assertEqual(api.read(self.ledger)['ocp_origin'], str(self.origin))
+
+    def test_active_recipient_claim_fencing_and_original_provenance(self):
+        before = api.read(self.ledger)
+        self.active()
+        self.assertEqual(api.read(self.ledger), before)
+        with self.assertRaisesRegex(ValueError, 'original owner before resetting'):
+            self.call('acquire', origin=str(self.successor), reset=True)
+        self.worker['notifications'][0]['delivery'] = 'pending'
+        self.save(self.ledger, self.worker)
+        self.assertEqual(json.loads(self.notices('poll').stdout), [])
+        self.assertEqual(len(json.loads(self.notices('poll', self.successor).stdout)), 1)
+        request = dict(worker=self.worker['id'], id='b'*32)
+        self.assertNotEqual(self.notices('claim', **request).returncode, 0)
+        result = self.notices('claim', recipient=str(self.successor), **request)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.notices('claim', recipient=str(self.successor), **request).returncode, 0)
+        # Action arrival blocks new inherited work but not completion of this delivery.
+        self.save(Path(str(self.origin)+'.actions')/('e'*32+'.json'),
+                  dict(origin=str(self.origin), status='open', worker=self.worker['id']))
+        self.assertFalse(self.call('status', origin=str(self.successor))['allowed'])
+        self.assertEqual(self.notices('complete', recipient=str(self.successor), **request).returncode, 0)
+        self.assertEqual(api.read(self.ledger)['ocp_origin'], str(self.origin))
+
+    def test_continuation_reservation_fences_recovery_until_completion(self):
+        self.active()
+        request = dict(origin=str(self.successor), token='fixture-token')
+        items = continuation.command(api, 'continue', request)['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['origin'], str(self.origin))
+        request['revisions'] = [items[0]['revision']]
+        self.assertTrue(continuation.command(api, 'continue-claim', request))
+        self.assertTrue(continuation.command(api, 'continue-start', request))
+        self.assertEqual(continuation.command(api, 'continue', dict(origin=str(self.origin)))['items'], [])
+        with self.assertRaisesRegex(ValueError, 'stopped'):
+            self.call('recover', summary='checked')
+        with self.assertRaisesRegex(ValueError, 'Continuation reservation'):
+            self.call('recover', successor_stopped=True, summary='checked')
+        self.assertFalse(continuation.command(api, 'continue-release', dict(request, token='other')))
+        self.assertTrue(continuation.command(api, 'continue-release', request))
+        self.call('recover', successor_stopped=True, summary='Stopped successor, checked Git and completed delivery')
+        self.assertEqual(self.call('route', origin=str(self.successor))['origin'], str(self.origin))
+        self.assertFalse(self.call('status', origin=str(self.successor))['allowed'])
+        self.assertEqual(continuation.command(api, 'continue', dict(origin=str(self.successor)))['items'], [])
+        self.assertEqual(len(continuation.command(api, 'continue', dict(origin=str(self.origin)))['items']), 1)
+
+    def test_coordinator_only_scope_and_reservations(self):
+        import plan_completion as plans
+        identity = 'd'*32
+        self.save(plans.record(identity), dict(id=identity, continuation_origin=str(self.origin),
+                  progress=dict(state='pending', actor='coordinator', authorized=True, next='Inspect fixture')))
+        request = dict(origin=str(self.origin), token='fixture')
+        items = continuation.command(api, 'continue', request)['items']
+        self.assertTrue(continuation.command(api, 'continue-claim', dict(request, revisions=[i['revision'] for i in items])))
+        with self.assertRaisesRegex(ValueError, 'Continuation reservation'):
+            self.call('begin')
+        continuation.command(api, 'continue-release', request)
+        self.active()
+        late = 'e'*32
+        self.save(plans.record(late), dict(id=late, continuation_origin=str(self.origin),
+                  progress=dict(state='pending', actor='coordinator', authorized=True, next='Unrelated late task')))
+        items = continuation.command(api, 'continue', dict(origin=str(self.successor)))['items']
+        self.assertEqual([i['plan'] for i in items if 'plan' in i], [identity])
+        task = api.read(plans.record(identity))
+        task['continuation_origin'] = str(self.successor)
+        self.save(plans.record(identity), task)
+        with self.assertRaisesRegex(ValueError, 'ownership changed'):
+            continuation.command(api, 'continue', dict(origin=str(self.successor)))
+
+    def test_foreign_worker_and_actions_are_not_adopted(self):
+        self.active()
+        foreign = dict(self.worker, id='f'*32)
+        self.save(Path(str(self.origin)+'.workers')/(foreign['id']+'.json'), dict(repo=str(self.root), id=foreign['id']))
+        self.save(self.root/'.codex-tasks'/(foreign['id']+'.json'), foreign)
+        items = continuation.command(api, 'continue', dict(origin=str(self.successor)))['items']
+        self.assertEqual([i['worker'] for i in items], [self.worker['id']])
+        self.assertFalse(self.call('status')['allowed'])
+
+    def test_execution_claims_and_partial_persistence_fail_closed(self):
+        def acquire():
+            try:
+                return self.call('acquire')
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: acquire(), range(2)))
+        leases = [r for r in results if r]
+        self.assertEqual(len(leases), 1)
+        with self.assertRaisesRegex(ValueError, 'execution lease'):
+            self.call('begin')
+        self.call('release', token=leases[0]['token'])
+        self.state = self.call('begin')
+        self.save_note()
+        self.state = self.call('saved')
+        original = handoff.save
+        def fail_source(origin, name, value):
+            if origin == str(self.origin):
+                raise OSError('injected source write failure')
+            return original(origin, name, value)
+        with patch.object(handoff, 'save', fail_source), self.assertRaises(OSError):
+            self.call('stage', successor=str(self.successor))
+        with self.assertRaisesRegex(ValueError, 'predecessor'):
+            self.call('status', origin=str(self.successor))
+        self.assertFalse(self.call('status')['allowed'])
+        self.call('cancel', error='failed staging')
+        self.assertTrue(self.call('status')['allowed'])
+
+    def test_action_or_plan_revision_change_prevents_activation(self):
+        Continuation.task(self)
+        self.prepare()
+        self.acknowledge()
+        import plan_completion as plans
+        path = plans.record('c'*32)
+        data = api.read(path)
+        data['progress']['next'] = 'Changed task meaning'
+        self.save(path, data)
+        with self.assertRaisesRegex(ValueError, 'assignments changed'):
+            self.call('activate')
+
+    def test_successor_rearm_and_nested_recovery(self):
+        first = self.active()
+        with self.assertRaisesRegex(ValueError, 'below-threshold'):
+            self.call('begin', origin=str(self.successor))
+        self.call('rearm', origin=str(self.successor))
+        self.assertTrue(self.call('status', origin=str(self.successor))['predecessor']['rearmed'])
+        source, successor = self.origin, self.successor
+        self.origin = successor
+        self.successor = self.root/'third.json'
+        self.save(self.successor, dict(workspace=str(self.root), adapter='codex', session='third'))
+        self.state = None
+        self.active()
+        with self.assertRaisesRegex(ValueError, 'downstream'):
+            self.call('recover', origin=str(source), id=first['id'], successor_stopped=True, summary='checked')
+        self.call('recover', successor_stopped=True, summary='Stopped third and checked effects')
+        self.call('recover', origin=str(source), id=first['id'], successor_stopped=True, summary='Stopped second and checked effects')
+        self.assertEqual(self.call('route', origin=str(self.successor))['origin'], str(source))
+
+    def test_removed_inherited_binding_fails_closed(self):
+        self.active()
+        (Path(str(self.origin)+'.workers')/(self.worker['id']+'.json')).unlink()
+        with self.assertRaisesRegex(ValueError, 'binding missing'):
+            self.call('status', origin=str(self.successor))
+
+    def test_stale_note_and_pending_action_gate(self):
+        action = Path(str(self.origin)+'.actions')/('e'*32+'.json')
+        self.save(action, dict(origin=str(self.origin), status='open'))
+        with self.assertRaisesRegex(ValueError, 'Open user actions'):
+            self.call('begin')
+        self.save(action, dict(origin=str(self.origin), status='resolved'))
+        self.prepare()
+        self.acknowledge()
+        self.save(action, dict(origin=str(self.origin), status='open'))
+        with self.assertRaisesRegex(ValueError, 'Open user actions'):
+            self.call('activate')
+
+
+if __name__ == '__main__':
+    unittest.main()

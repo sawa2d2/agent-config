@@ -57,10 +57,17 @@ local chat = assert(module.open(vim.env.NOTIFICATION_CASE == 'real', nil, recove
 if vim.env.NOTIFICATION_CASE == 'recovery' then chat._cockpit.sending = true end
 wait(function() return chat.acp_connection:is_connected() end)
 local origin = notices.origin(chat)
+if vim.env.HANDOFF_RESTART then
+  local source = vim.fn.readfile(vim.env.TASK_BASE .. '/origin-path')[1]
+  local route = require('agent_config_handoff').call({ op = 'route', origin = source })
+  assert(origin == route.origin and chat.acp_connection.session_id ~= 'previous', 'restart ignored durable successor')
+  vim.cmd('qa!'); return
+end
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
 if run_continuation then run_continuation(chat); vim.cmd('qa!'); return end
+if vim.env.HANDOFF_CASE then dofile(vim.env.TASK_ROOT .. '/tests/ocp_handoff.lua')(chat, messages); vim.cmd('qa!'); return end
 if scenario == 'recovery' then
   vim.cmd('tabnew')
   local other = assert(module.open(false, nil, { adapter = 'bob', session = 'restored-second',

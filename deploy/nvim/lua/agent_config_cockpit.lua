@@ -140,6 +140,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   -- and pin cwd even if the user switches editor windows during async startup.
   function connection:_establish_session()
     local function fail(message)
+      self._agent_config_session_error = message
       vim.notify('agent-task: ' .. message, vim.log.levels.ERROR)
       return false
     end
@@ -177,6 +178,15 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     end
     if not fresh and not saved and (not self:can_list_sessions() or not self:can_load_session()) then
       return fail('ACP agent must support session/list and session/load for workspace resume')
+    end
+    if saved and not resume_origin then
+      local identity = vim.json.encode({ workspace, chat.adapter.name, saved.sessionId })
+      local path = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins/' .. vim.fn.sha256(identity) .. '.json'
+      if vim.uv.fs_stat(path) then
+        local ok, route = pcall(require('agent_config_handoff').call, { op = 'route', origin = path })
+        if not ok then return fail('Cannot recover handoff route: ' .. tostring(route)) end
+        saved = vim.tbl_extend('force', saved, { sessionId = route.identity.session })
+      end
     end
     local latest, cursor = saved, nil
     -- Default workspace resume must not attach a second chat to a section session.

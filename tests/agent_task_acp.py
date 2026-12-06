@@ -70,7 +70,7 @@ for line in sys.stdin:
     elif method == 'session/new':
         scenario = os.environ.get('ACP_SCENARIO')
         assert scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions')
-        if scenario == 'reset-failure':
+        if scenario == 'reset-failure' or os.environ.get('HANDOFF_CASE') == 'newfailure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
@@ -85,6 +85,8 @@ for line in sys.stdin:
             continue
         if scenario.startswith('restart-') and params['sessionId'] != 'previous':
             assert params['sessionId'] in section_sessions()
+            session_id = params['sessionId']
+        if os.environ.get('HANDOFF_RESTART'):
             session_id = params['sessionId']
         if scenario == 'actions' and params['sessionId'] == 'saved-action-session':
             session_id = params['sessionId']
@@ -108,6 +110,33 @@ for line in sys.stdin:
         with open(output, 'w') as stream:
             json.dump(text, stream)
         os.replace(output, os.environ['TASK_LOG'])
+        if os.environ.get('HANDOFF_CASE'):
+            import re
+            import subprocess
+            from pathlib import Path
+            base = Path(os.environ['TASK_BASE'])
+            case = os.environ['HANDOFF_CASE']
+            if 'Pressure request' in text:
+                print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                    sessionId=session_id, update=dict(sessionUpdate='usage_update', used=85, size=100)))), flush=True)
+            if 'OCP handoff preparation:' in text:
+                (base/'preparing').touch()
+                if case in ('draft', 'arrival'):
+                    deadline = time.monotonic() + 8
+                    while not (base/'release-handoff').exists():
+                        if time.monotonic() > deadline: raise AssertionError('Handoff not released')
+                        time.sleep(0.01)
+                marker = re.search(r'OCP handoff: ([0-9a-f]{32})', text)[1]
+                task = re.search(r'explicit shared task ([0-9a-f]{32})', text)[1]
+                subprocess.run([os.environ['TASK_ROOT']+'/bin/agent-backlog', 'save', task],
+                    input='Goal: fixture\nNext actor: coordinator\nOCP handoff: '+marker+'\n', text=True, check=True,
+                    stdout=subprocess.DEVNULL)
+            if 'OCP staged takeover:' in text and case != 'noack':
+                ack = json.loads(next(line for line in text.splitlines() if line.startswith('{"op":"acknowledge"') or
+                    (line.startswith('{') and '"acknowledge"' in line)))
+                ack['summary'] = 'Checked fixture goal, Git and assigned workers; next: inspect report'
+                subprocess.run([os.environ['TASK_ROOT']+'/bin/codex-delegate', '--ocp', 'handoff'],
+                    input=json.dumps(ack), text=True, check=True, stdout=subprocess.DEVNULL)
         if scenario == 'approval':
             assert os.environ['AGENT_APPROVAL_DIR'] == os.environ['HOME'] + '/.cache/agent-approval'
         if scenario == 'next-message':
