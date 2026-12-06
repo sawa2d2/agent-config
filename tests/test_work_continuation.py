@@ -583,6 +583,44 @@ class Continuation(unittest.TestCase):
         self.assertTrue(continuation.command(api, 'continue-release', replacement))  # successful turn
         self.assertEqual(len(self.call()['items']), 1, 'no-progress turn must allow state reevaluation')
 
+    def test_live_editor_does_not_fence_dead_acp(self):
+        from orchestrator_handoff import command as handoff
+        pid = os.getpid()
+        processes = {str(pid): 'editor-start', '99999999': 'dead-acp-start'}
+        folder = Path(str(self.origin) + '.actions')
+        for metadata in ({}, dict(editor_pid=pid, acp_pid=99999999)):
+            with self.subTest(metadata=metadata):
+                self.save(folder / '.continuations', dict(state='sending', token='old', revisions=[], processes=processes, **metadata))
+                self.save(folder / '.execution', dict(token='old', processes=processes, **metadata))
+                with patch.object(continuation, 'process_evidence', return_value={pid: (1, 'editor-start')}):
+                    state = self.call(editor_pid=pid)
+                    self.assertTrue(state['recovered_transport'])
+                    self.assertGreater(state['pending_count'], 0)
+                    self.assertTrue(state['items'])
+                    self.assertFalse(state['execution_active'])
+                    lease = handoff(api, dict(op='acquire', origin=str(self.origin), editor_pid=pid, acp_pid=pid))
+                    self.assertNotEqual(lease['token'], 'old')
+                    handoff(api, dict(op='release', origin=str(self.origin), token=lease['token']))
+
+    def test_reservation_does_not_hide_pending_work(self):
+        revisions = [i['revision'] for i in self.call()['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        state = self.call()
+        self.assertEqual(state['items'], [])
+        self.assertGreater(state['pending_count'], 0)
+        self.assertEqual(state['reservation'], 'sending')
+        self.assertTrue(self.call('continue-release'))
+
+    def test_corrupt_optional_analysis_journal_does_not_stop_execution(self):
+        path = Path(str(self.origin) + '.actions') / '.recovery'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{invalid')
+        for _ in range(2):
+            state = self.cycle()
+            self.assertTrue(state['items'])
+            self.assertIn('recovery_error', state)
+
     def test_stopped_inspection_preserves_original_lease_on_next_poll(self):
         path = Path(str(self.origin) + '.actions') / '.execution'
         old = dict(token='original-uncertain-lease')

@@ -1085,19 +1085,11 @@ inputs/answers are bounded to 12,000 characters. Pre-existing conversation befor
 capture is enabled is not reconstructed. Capture failures remain diagnostic
 context for the owning coordinator, not silent evidence of completion.
 
-A positively completed owned orchestration may close its native tab only after
-another authoritative check finds no pending tasks, selected requests, worker
-reviews, actions, leases or missing evidence, and local checks find no queue,
-request, draft, pause, modified editor buffer or unfamiliar window. Empty plan
-membership alone is insufficient. A manually submitted conversation remains open. Conversations without a captured
-selected user request also remain open because historical manual input is unknown.
-The supported chat close lifecycle preserves durable session/history/notification
-records; closing is not task deletion, merge or archival. Closing the last
-orchestrator keeps the plan editor in Vim's remaining tab.
+An exhausted orchestration remains open and idle. Its watcher continues polling for newly assigned authorized work. Ctrl+C cancels the current turn; `:CockpitPause` explicitly pauses automatic continuation and `:CockpitResume` resumes it immediately.
 
 Fake ACP regressions check submitted evidence, deterministic analysis-answer
-forwarding, deduplication, continued scheduling, wait/draft fences and native tab
-closure. They do not establish a real model's comprehension, useful diagnostics,
+forwarding, deduplication, continued scheduling, wait/draft fences and persistent
+watcher operation. They do not establish a real model's comprehension, useful diagnostics,
 correct action reconciliation, or successful task execution. No paid/live model,
 live conversation mutation, installation or live tab closure is part of these checks.
 
@@ -1268,7 +1260,7 @@ execute stale instructions. Drafts and the existing queue remain authoritative.
 Once submission starts, time alone cannot expire the reservation. Known pre-transport
 failures release it; observed ACP terminal responses release stale local queue entries.
 New reservations record exact editor/ACP process start identities and observed children;
-when all recorded identities have stopped, the watcher retains the old reservation as
+when the recorded ACP execution and its children have stopped (even if the editor survives), the watcher retains the old reservation as
 recovery evidence and rechecks current TODOs. This starts a fresh reconciliation turn,
 not a replay of the previous operation. Exact-session ACP reconnect preserves ownership.
 Legacy revision lists and sending reservations without process evidence are retained

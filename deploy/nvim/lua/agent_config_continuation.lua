@@ -61,7 +61,11 @@ function M.watch(target, plan, watch_queue)
     vim.cmd('redrawtabline')
   end
   local function poll()
-    if target._cockpit.handoff_poll then target._cockpit.handoff_poll() end
+    -- Optional context maintenance cannot prevent the mandatory watchdog tick.
+    if target._cockpit.handoff_poll then
+      local ok, err = pcall(target._cockpit.handoff_poll)
+      if not ok then target._cockpit.handoff_error = tostring(err) end
+    end
     if polling then return end
     -- The ACP terminal response is evidence even if the normal release callback
     -- was lost. Reconcile before snapshot, which otherwise hides in-flight work.
@@ -90,7 +94,9 @@ function M.watch(target, plan, watch_queue)
     end
     polling = true
     local started, err = pcall(vim.system, { 'codex-delegate', '--ocp', 'continue' }, {
-      text = true, stdin = vim.json.encode({ origin = origin }),
+      text = true, timeout = 15000,
+      stdin = vim.json.encode({ origin = origin, editor_pid = vim.fn.getpid(),
+        acp_pid = connection and connection._state and connection._state.handle and connection._state.handle.pid }),
     }, function(result)
       vim.schedule(function()
         polling = false
@@ -119,10 +125,40 @@ function M.watch(target, plan, watch_queue)
           end
           target._cockpit.recovered_workers = vim.tbl_count(live_workers)
           vim.cmd('redrawtabline')
-          if state.finished and available() and not target._cockpit.recovery_error then
-            if call('continue', { origin = origin }).finished and same() and available() and require('agent_config_delegate').close_finished(target) then return end
+          local function wait_for(reason)
+            target._cockpit.continuation.reason = reason .. '; ' .. target._cockpit.continuation.reason
+            vim.cmd('redrawtabline')
           end
-          if #state.items == 0 or target._cockpit.continuation_paused then return end
+          if target._cockpit.continuation_paused then wait_for('Explicitly paused; :CockpitResume'); return end
+          -- The exact local ACP execution and its recorded children are gone.
+          -- Clear stale UI flags, retain the interrupted message, never replay it.
+          if state.recovered_transport and connection and not connection:is_connected() and not target.tool_orchestrator then
+            target.current_request = nil
+            connection._active_prompt = nil
+            target._cockpit.sending = false
+            target._cockpit.steering = false
+            target._cockpit.execution = nil
+            local old = target._cockpit.queue[1]
+            if old and old.state == 'Sending' then
+              old.state, old.error = 'Failed', 'ACP process ended; inspect original effects, never replay'
+            end
+            reserved, queued, sending = nil, nil, false
+          end
+          -- Exhaustion means WAIT, never close the conversation or its watcher.
+          if (state.pending_count or #state.items) == 0 then return end
+          -- A lease on this exact idle ACP transport is stale. Stop that transport
+          -- before attempting recovery; the next tick proves process death.
+          if connection and connection:is_connected() and
+              not target.current_request and not connection._active_prompt and
+              not target.tool_orchestrator and not target._cockpit.sending and not target._cockpit.steering and
+              ((state.reservation == 'sending' and state.reservation_local) or state.execution_local) then
+            wait_for('Restarting exact idle ACP with stale execution reservation')
+            connection:disconnect()
+            return
+          end
+          if state.reservation and state.reservation ~= vim.NIL then
+            wait_for('Reservation ' .. state.reservation); return
+          end
           -- Only failed automatic work with observed pre-transport failure is
           -- recoverable here. Retain its diagnostic; never replay uncertain input.
           local head = target._cockpit.queue[1]
@@ -130,11 +166,18 @@ function M.watch(target, plan, watch_queue)
             target._cockpit.cancelled = target._cockpit.cancelled or {}
             table.insert(target._cockpit.cancelled, table.remove(target._cockpit.queue, 1))
           end
-          if not target.current_request and connection and not connection:is_connected() then
+          if connection and not connection:is_connected() and not state.execution_active then
             require('agent_config_cockpit').recover(target)
             session = connection.session_id
           end
-          if not available() then return end
+          if #state.items == 0 then wait_for('No dispatchable item'); return end
+          if not available() then
+            wait_for('Agent unavailable: request=' .. tostring(not not target.current_request) ..
+              ', sending=' .. tostring(not not target._cockpit.sending) ..
+              ', queue=' .. tostring(#target._cockpit.queue) ..
+              ', connected=' .. tostring(connection and connection:is_connected() or false))
+            return
+          end
           local revisions = {}
           for _, item in ipairs(state.items) do table.insert(revisions, item.revision) end
           local request = { origin = origin, revisions = revisions, editor_pid = vim.fn.getpid(),
@@ -142,7 +185,7 @@ function M.watch(target, plan, watch_queue)
             token = vim.fn.sha256(origin .. vim.fn.getpid() .. tostring(vim.uv.hrtime())) }
           -- Reserve across editors; release known unsent work, never an
           -- uncertain submission. Expiry cannot authorize a stale queue entry.
-          if not call('continue-claim', request) then return end
+          if not call('continue-claim', request) then wait_for('Claim changed or already held'); return end
           reserved, sending = request, false
           if not available() or not same() then release(); return end
           local content = 'Continue authorized assigned actionable work for exact OCP origin ' .. origin ..
@@ -158,7 +201,8 @@ function M.watch(target, plan, watch_queue)
             'For question items, answer/investigate only and explicitly mark the question done or blocked with continue-question; implementation requires separate user authorization. ' ..
             'For inherited question/progress updates and report reviews, keep the item origin and pass recipient=' .. origin .. '. ' ..
             'Record reviewed report revisions and the actual next actor/state. This request grants no new authority.'
-          content = content .. require('agent_config_recovery').prompt(state)
+          local analysis_ok, analysis = pcall(require('agent_config_recovery').prompt, state)
+          if analysis_ok then content = content .. analysis end
           if target._cockpit.recovery_error then
             content = content .. '\nSubmitted conversation capture failed; diagnose this exact owner journal before assuming full context: ' ..
               target._cockpit.recovery_error .. '\nRetained submitted evidence: ' .. vim.json.encode(target._cockpit.recovery_pending)
@@ -202,6 +246,11 @@ function M.watch(target, plan, watch_queue)
     end)
     if not started then polling = false; failed(tostring(err)) end
   end
-  timer:start(60000, 60000, vim.schedule_wrap(poll))
+  local function tick()
+    local ok, err = pcall(poll)
+    if not ok then failed(tostring(err)) end
+  end
+  target._cockpit.continuation_poll = tick
+  timer:start(60000, 60000, vim.schedule_wrap(tick))
 end
 return M

@@ -40,37 +40,6 @@ function M.new(section_key)
   return M.open(true, type(section_key) == 'string' and section_key or nil)
 end
 
--- Called only after the exact-owner authoritative snapshot proves no work remains.
--- Closing presentation must never finalize records or remove session associations.
-function M.close_finished(target)
-  local cockpit, api = target._cockpit, vim.api
-  local tab, editor = cockpit.tab, cockpit.editor
-  if conversations[tab] ~= target or target.current_request or target.tool_orchestrator or
-      cockpit.sending or cockpit.steering or cockpit.execution or cockpit.continuation_paused or
-      cockpit.handoff_staging or #cockpit.queue > 0 or cockpit.draft or
-      require('agent_config_input').message(target) then return false end
-  if not api.nvim_tabpage_is_valid(tab) or not api.nvim_win_is_valid(editor) then return false end
-  local windows = api.nvim_tabpage_list_wins(tab)
-  for _, win in ipairs(windows) do
-    local buf = api.nvim_win_get_buf(win)
-    if buf ~= target.bufnr and (vim.bo[buf].modified or
-        (win ~= editor and not vim.b[buf].agent_config_actions and not vim.b[buf].agent_config_worker_logs)) then return false end
-  end
-  local last = #api.nvim_list_tabpages() == 1
-  -- Disable the interactive WinClosed exit path; the last tab keeps its plan
-  -- editor rather than quitting Vim. Existing close callbacks stop all watchers.
-  conversations[tab] = nil
-  if default_chat == target then default_chat = nil end
-  target:close()
-  for _, win in ipairs(windows) do
-    if api.nvim_win_is_valid(win) and (not last or win ~= editor) then
-      api.nvim_win_close(win, false)
-    end
-  end
-  vim.cmd('redrawtabline')
-  return true
-end
-
 local function notify(message)
   vim.notify('agent-task: ' .. message, vim.log.levels.INFO)
 end
@@ -118,7 +87,8 @@ end
 function M.queue()
   local target = active()
   if not target then return end
-  local lines = { 'Queued requests: ' .. #target._cockpit.queue }
+  local lines = { 'Queued requests: ' .. #target._cockpit.queue,
+    'Watcher: ' .. (target._cockpit.continuation_paused and 'paused (:CockpitResume)' or 'enabled') }
   if (target._cockpit.recovered_workers or 0) > 0 then
     table.insert(lines, 'Recovered workers: ' .. target._cockpit.recovered_workers ..
       '. Workers run independently; pending notifications use this queue. ' ..
@@ -367,7 +337,6 @@ function M.open(fresh, section_key, resume_origin)
         -- Only an explicit editor submission is authority, never history,
         -- assistant drafts, queued auto-submit, or worker notifications.
         if not (opts and opts.auto_submit) then
-          self._cockpit.continuation_paused = false
           local message = require('agent_config_input').message(self)
           local command = message and message.content:match('^ ? ? ?([/$]a.*)')
           if command and (command == '/a' or command == '$a' or command:match('^[/$]a%s')) then
@@ -490,6 +459,17 @@ function M.open(fresh, section_key, resume_origin)
     vim.api.nvim_create_user_command('CockpitNew', M.new, {})
     vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
     vim.api.nvim_create_user_command('CockpitQueueSendNow', M.queue_send_now, {})
+    vim.api.nvim_create_user_command('CockpitPause', function()
+      local selected = active()
+      if selected then selected._cockpit.continuation_paused = true; vim.cmd('redrawtabline') end
+    end, {})
+    vim.api.nvim_create_user_command('CockpitResume', function()
+      local selected = active()
+      if not selected then return end
+      selected._cockpit.continuation_paused = false
+      if selected._cockpit.continuation_poll then vim.schedule(selected._cockpit.continuation_poll) end
+      vim.cmd('redrawtabline')
+    end, {})
   end
   local target = chat
   -- Avoid remapping gt into CodeCompanion's gtx/gty buffer-local mappings.
@@ -497,7 +477,6 @@ function M.open(fresh, section_key, resume_origin)
   vim.keymap.set('n', 'L', 'gt', { buffer = target.bufnr, desc = 'Next tab' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
-    target._cockpit.continuation_paused = true
     target._cockpit.sending = false
     if target._cockpit.queue_timer then
       target._cockpit.queue_timer:stop()

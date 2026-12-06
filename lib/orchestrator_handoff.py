@@ -208,7 +208,7 @@ def command(api, request):
         lease_path = Path(origin + '.actions') / '.execution'
         lease = read(lease_path) if lease_path.exists() else None
         import work_continuation
-        if work_continuation.stopped_execution(lease):
+        if work_continuation.stopped_execution(lease, request.get('editor_pid')):
             lease = lease.get('uncertain')
             save(origin, '.execution', lease)
         if op == 'bind-task':
@@ -252,7 +252,8 @@ def command(api, request):
             if (lease and not inspection) or not allowed:
                 raise ValueError('Conversation is executing or fenced')
             lease = dict(token=uuid.uuid4().hex, transition=transition,
-                         processes=processes, uncertain=lease if inspection else None)
+                         processes=processes, editor_pid=request.get('editor_pid'), acp_pid=request.get('acp_pid'),
+                         uncertain=lease if inspection else None)
             save(origin, '.execution', lease)
             return lease
         if op == 'release':

@@ -4,6 +4,7 @@ import json
 import time
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import cockpit_actions
@@ -14,7 +15,7 @@ import work_recovery as recovery
 
 
 def process_evidence():
-    result = subprocess.run(['ps', '-axo', 'pid=,ppid=,lstart='], capture_output=True, text=True, check=True)
+    result = subprocess.run(['ps', '-axo', 'pid=,ppid=,lstart='], capture_output=True, text=True, check=True, timeout=5)
     return {int(pid): (int(parent), started) for line in result.stdout.splitlines()
             for pid, parent, started in [line.strip().split(None, 2)]}
 
@@ -35,11 +36,43 @@ def execution_processes(request):
     return {str(pid): processes[pid][1] for pid in selected | descendants}
 
 
-def stopped_execution(record):
+def stopped_execution(record, editor_pid=None):
+    """A surviving editor does not prove its ACP execution is alive."""
     if not record or not record.get('processes'):
         return False
     current = process_evidence()
-    return all(current.get(int(pid), (None, None))[1] != started for pid, started in record['processes'].items())
+    identities = dict(record['processes'])
+    editor = str(record.get('editor_pid') or editor_pid or '')
+    # For legacy records, a current editor must match its exact start identity.
+    # Keep all ACP and child process identities in the death test.
+    if (len(identities) > 1 and editor in identities
+            and editor != str(record.get('acp_pid', ''))
+            and (record.get('editor_pid') or current.get(int(editor), (None, None))[1] == identities[editor])):
+        identities.pop(editor)
+    return all(current.get(int(pid), (None, None))[1] != started for pid, started in identities.items())
+
+
+def local_execution(record, editor_pid, acp_pid=None):
+    if not record or not editor_pid:
+        return False
+    processes = record.get('processes', {})
+    current = process_evidence()
+    if acp_pid is not None and record.get('acp_pid') not in (None, acp_pid):
+        return False
+    pids = [editor_pid] if acp_pid is None else [editor_pid, acp_pid]
+    return all(str(pid) in processes and current.get(int(pid), (None, None))[1] == processes[str(pid)]
+               for pid in pids)
+
+
+def optional_recovery(operation, *args):
+    """An optional analysis journal must never own the execution lifecycle."""
+    try:
+        operation(*args)
+        return None
+    except Exception as error:
+        message = f'Optional recovery journal: {type(error).__name__}: {error}'
+        print(message, file=sys.stderr)
+        return message
 
 
 def working_evidence(worker):
@@ -513,9 +546,11 @@ def recipient_command(api, action, request, name, handoff):
                                 released_at=plans.timestamp(), evidence='Explicit release of exact original reservation token'))
         elif isinstance(flight, list) or legacy_send:
             uncertain, flight = flight, None
-        if flight and flight['state'] == 'sending' and stopped_execution(flight):
+        recovered_transport = False
+        if flight and flight['state'] == 'sending' and stopped_execution(flight, request.get('editor_pid')):
+            recovered_transport = local_execution(flight, request.get('editor_pid'))
             history.append(dict(flight={k: v for k, v in flight.items() if k != 'history'}, recovered_at=plans.timestamp(),
-                                evidence='All recorded editor/ACP process identities ended; recheck TODO state, never replay old commands'))
+                                evidence='Recorded ACP execution identities ended; recheck TODO state, never replay old commands'))
             cockpit_actions.save(path, dict(state='idle', history=history, uncertain=uncertain))
             flight = None
         if flight and flight['state'] == 'idle':
@@ -540,7 +575,7 @@ def recipient_command(api, action, request, name, handoff):
         owns = bool(flight and token and flight['token'] == token)
         if action == 'continue-release':
             if owns:
-                recovery.released(api, folder, flight, request.get('completed') is True)
+                optional_recovery(recovery.released, api, folder, flight, request.get('completed') is True)
                 cockpit_actions.save(path, dict(state='idle', history=history, uncertain=uncertain) if history or uncertain else None)
             return owns or resolution is not None
         result = dict(items=[], missing=[], status=[])
@@ -559,9 +594,21 @@ def recipient_command(api, action, request, name, handoff):
             result['missing'].extend(part['missing'])
         lease_path = folder / '.execution'
         lease = api.read(lease_path) if lease_path.exists() else None
-        if stopped_execution(lease):
-            lease = lease.get('uncertain')  # acquire will persist the same recovery under the routing lock.
-        recovery.decorate(api, folder, result, actions)
+        if stopped_execution(lease, request.get('editor_pid')):
+            recovered_transport = recovered_transport or local_execution(lease, request.get('editor_pid'))
+            lease = lease.get('uncertain')  # acquire persists recovery under the routing lock.
+        base_items = result['items']
+        error = optional_recovery(recovery.decorate, api, folder, result, actions)
+        if error:
+            result.update(items=base_items, recovery=dict(key='', mode='continue', user=None),
+                          finished=False, recovery_error=error)
+        # Detect work independently from the reservation that serializes sends.
+        editor_pid, acp_pid = request.get('editor_pid'), request.get('acp_pid')
+        result.update(pending_count=len(result['items']), recovered_transport=recovered_transport,
+                      reservation=flight['state'] if flight else None,
+                      execution_active=bool(lease and lease.get('processes')),
+                      reservation_local=bool(acp_pid and local_execution(flight, editor_pid, acp_pid)),
+                      execution_local=bool(acp_pid and local_execution(lease, editor_pid, acp_pid)))
         inspection = bool(uncertain or (lease and not lease.get('processes')))
         if inspection:
             for item in result['items']:
@@ -582,7 +629,7 @@ def recipient_command(api, action, request, name, handoff):
         if action == 'continue-start':
             if not owns or flight['state'] != 'queued' or not valid:
                 return False
-            recovery.started(api, folder, flight.get('recovery', result['recovery']))
+            optional_recovery(recovery.started, api, folder, flight.get('recovery', result['recovery']))
             flight['state'] = 'sending'
             cockpit_actions.save(path, flight)
             return True
@@ -591,7 +638,8 @@ def recipient_command(api, action, request, name, handoff):
             if flight or not token or not expected or current != expected or (inspection and not execution_processes(request)):
                 return False
             cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120,
-                                           processes=execution_processes(request), history=history, uncertain=uncertain, inspection=inspection,
+                                           processes=execution_processes(request), editor_pid=request.get('editor_pid'),
+                                           acp_pid=request.get('acp_pid'), history=history, uncertain=uncertain, inspection=inspection,
                                            recovery=result['recovery']))
             return True
         if flight:

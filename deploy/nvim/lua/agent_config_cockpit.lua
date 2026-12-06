@@ -141,16 +141,19 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     if ok and message.method == 'session/prompt' and entry and entry.state == 'Sending' then
       entry.transport_attempted = true
       entry.rpc_id = message.id
+      self._agent_config_transport_entry = entry
     end
     return write_message(self, data)
   end
   local handle_rpc = connection.handle_rpc_message
   function connection:handle_rpc_message(line)
     local ok, message = pcall(vim.json.decode, line)
-    local entry = chat._cockpit.queue[1]
+    -- Ctrl+C may have detached the submitted entry from the FIFO.
+    local entry = self._agent_config_transport_entry
     if ok and entry and entry.rpc_id == message.id and
         (message.error or (message.result and message.result.stopReason)) then
       entry.transport_finished = true
+      self._agent_config_transport_entry = nil
     end
     return handle_rpc(self, line)
   end

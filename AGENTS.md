@@ -19,3 +19,18 @@
   ```
 
   These selectors change only the selected scripts' interpreter, not every script invoked by the tests. Use the tests relevant to the change; do not claim full-suite Bash 3.2 coverage. If Bash 3.2 is unavailable, report the unrun compatibility check explicitly.
+
+## Normative TODO Continuation Specification
+
+```mermaid
+flowchart TD
+    A[Watcher: 60秒周期] --> B{実行対象の未完了TODOあり?}
+    B -->|No| E[待機]
+    B -->|Yes| C{Agent稼働中?}
+    C -->|Yes| E
+    C -->|No| D[Agentを強制トリガ]
+    D --> E
+    E --> A
+```
+
+This diagram is normative, not illustrative. Keep the running watcher alive when work is exhausted. Authorized unfinished executable work must cause an idle agent to resume on the next poll. Internal bookkeeping and optional analysis must not prevent progress. Keep explicit execution authority, approval and duplicate-send boundaries. Ctrl+C cancels the current turn, not the watcher; use `:CockpitPause` and `:CockpitResume` for an explicit watcher pause/resume. Do not modify or remove this specification without explicit user approval.

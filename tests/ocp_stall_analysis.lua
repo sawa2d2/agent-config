@@ -33,15 +33,22 @@ return function(f)
     assert(api.nvim_buf_is_valid(chat.bufnr), 'active closed')
     chat.current_request = nil
     chat._cockpit.queue = { { state = 'Failed', prompt = 'Unreviewed queued work' } }
-    assert(not delegate.close_finished(chat), 'queued work closed')
+    f.tick(); f.settle()
+    assert(api.nvim_buf_is_valid(chat.bufnr), 'queued work closed')
     chat._cockpit.queue = {}
     chat._cockpit.continuation_paused = true
     f.tick(); f.settle()
     assert(api.nvim_buf_is_valid(chat.bufnr), 'paused conversation closed')
     chat._cockpit.continuation_paused = nil
     f.tick(); f.settle()
-    assert(not api.nvim_buf_is_valid(chat.bufnr), 'finished orchestration remained open: ' .. vim.inspect(chat._cockpit.continuation) .. ' draft=' .. vim.inspect(chat._cockpit.draft))
-    assert((case == 'close-last') == api.nvim_tabpage_is_valid(tab), 'last tab must retain plan editor')
+    assert(api.nvim_buf_is_valid(chat.bufnr), 'exhausted work must leave watcher alive')
+    assert(api.nvim_tabpage_is_valid(tab), 'watcher tab must remain open')
+    local count = f.prompts()
+    f.worker.finalized = nil
+    f.worker.notifications[1].review = nil
+    f.save_worker()
+    f.tick()
+    f.wait(function() return f.prompts() == count + 1 and not chat.current_request end)
     assert(#api.nvim_list_tabpages() >= 1)
     return
   end

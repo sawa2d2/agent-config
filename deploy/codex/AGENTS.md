@@ -73,6 +73,19 @@ These govern all coding and maintenance work and override the process any skill,
 
 ## Mandatory deterministic TODO continuation
 
+```mermaid
+flowchart TD
+    A[Watcher: 60秒周期] --> B{実行対象の未完了TODOあり?}
+    B -->|No| E[待機]
+    B -->|Yes| C{Agent稼働中?}
+    C -->|Yes| E
+    C -->|No| D[Agentを強制トリガ]
+    D --> E
+    E --> A
+```
+
+This is the normative control flow; preserve it across handoff and recovery. Ctrl+C cancels the turn, not the watcher. Explicitly pause/resume with `:CockpitPause` / `:CockpitResume`. Keep the watcher alive after all assigned work is complete.
+
 - The running plan watcher polls exactly every 60 seconds: inspect unfinished authorized executable TODOs; if none exist, wait; otherwise check actual agent execution; if busy, wait; if idle, start, resume or recover on that poll, then wait. Internal gates must not weaken this flow. Missing metadata, ACP disconnects, failed queues, residual sending reservations and diagnostic-only reconciliation must not become permanent stops. Continue independent work while active dependencies remain tracked. A successful turn or a claim of completion does not finish a remaining TODO; continue across turns until an explicit valid outcome is recorded.
 - Preserve explicit human stops, actual approval waits, real external dependencies and unapproved-work boundaries. Compare actual execution and delivery evidence to recover uncertain states; never blindly duplicate uncertain sends, transfer ownership or invent authorization, approval, task content, bindings or completion. Reconcile inconsistent records from authoritative evidence, expose concrete human requirements through the existing owning-coordinator Action Required route, and preserve finalization-only archival.
 - Reuse existing polling, snapshot, claim, start, release and ACP mechanisms; do not add an orchestration framework. Token, context or runtime optimizations must not weaken this objective.

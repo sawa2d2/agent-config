@@ -32,12 +32,14 @@ function M.attach(chat, connection)
         turn.answer = (turn.answer .. update.content.text):sub(-12000)
       end
       if message.id == turn.rpc and (message.error or (message.result and message.result.stopReason)) then
-        local result = vim.system({ 'codex-delegate', '--ocp', 'continue-conversation' }, {
-          text = true, stdin = vim.json.encode({ origin = turn.origin, manual = turn.manual, turn = turn }),
-        }):wait(10000)
-        if result.code ~= 0 then
+        local captured, result = pcall(function()
+          return vim.system({ 'codex-delegate', '--ocp', 'continue-conversation' }, {
+            text = true, stdin = vim.json.encode({ origin = turn.origin, manual = turn.manual, turn = turn }),
+          }):wait(10000)
+        end)
+        if not captured or result.code ~= 0 then
           -- Do not disrupt terminal response processing or discard its diagnostic.
-          chat._cockpit.recovery_error = result.stderr
+          chat._cockpit.recovery_error = captured and result.stderr or tostring(result)
           chat._cockpit.recovery_pending = { origin = turn.origin, manual = turn.manual, turn = turn }
         else chat._cockpit.recovery_error, chat._cockpit.recovery_pending = nil, nil end
         turn = nil
