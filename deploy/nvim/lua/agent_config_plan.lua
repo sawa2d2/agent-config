@@ -1,6 +1,33 @@
 -- Keep plan completion in the owning editor while preserving unsaved work.
 local M = {}
 
+function M.select_brackets(first_row, first_col, last_row, last_col)
+  if vim.fn.mode():match('[vV\022]') then
+    vim.cmd('normal! ' .. vim.api.nvim_replace_termcodes('<Esc>', true, false, true))
+  end
+  -- Visual mode allows the newline immediately after an opening bracket.
+  vim.cmd('normal! v')
+  vim.api.nvim_win_set_cursor(0, { first_row, first_col + #'「' - 1 })
+  vim.cmd('normal! o')
+  vim.api.nvim_win_set_cursor(0, { last_row, last_col - 1 })
+  if vim.o.selection ~= 'exclusive' then
+    vim.cmd(last_col == 1 and 'normal! k$' or 'normal! h')
+  end
+end
+
+function M.setup(buffer)
+  vim.keymap.set({ 'o', 'x' }, 'iw', function()
+    local first = vim.fn.searchpairpos('「', '', '」', 'bnW')
+    local last = vim.fn.searchpairpos('「', '', '」', 'nW')
+    if first[1] == 0 or last[1] == 0 then return 'iw' end
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    if (cursor[1] == first[1] and cursor[2] <= first[2] - 1)
+        or (cursor[1] == last[1] and cursor[2] >= last[2] - 1) then return 'iw' end
+    return string.format('<Cmd>lua require("agent_config_plan").select_brackets(%d,%d,%d,%d)<CR>',
+      first[1], first[2], last[1], last[2])
+  end, { buffer = buffer, expr = true, desc = 'Inner Japanese brackets or word' })
+end
+
 local function buffer(path)
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(b) and vim.uv.fs_realpath(vim.api.nvim_buf_get_name(b)) == path then

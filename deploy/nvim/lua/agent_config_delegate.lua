@@ -166,6 +166,7 @@ function M.open(fresh, section_key, resume_origin)
   local tab = vim.api.nvim_get_current_tabpage()
   if not plan_buffer then
     plan_buffer = vim.api.nvim_get_current_buf()
+    require('agent_config_plan').setup(plan_buffer)
     vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufWritePost' }, {
       buffer = plan_buffer,
       callback = function()
