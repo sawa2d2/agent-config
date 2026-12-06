@@ -106,7 +106,7 @@ function M.watch(workspace, editor)
         vim.split(item.reply.content, '\n', { plain = true }))
       if not queued then target._cockpit.draft = draft end
       -- Genuine key-triggered editor submission: reuse OCP's approval hook.
-      target:submit()
+      target:submit({ cockpit_control = true })
       if not target.current_request and #target._cockpit.queue == 0 then error('Submission did not start') end
       record('sent')
       item.delivery = 'sent'

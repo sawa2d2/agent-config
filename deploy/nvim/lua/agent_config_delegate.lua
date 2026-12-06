@@ -116,7 +116,7 @@ end
 -- head can run; uncertain failures stay here to prevent automatic duplicate sends.
 local function drain(target)
   local entry = target._cockpit.queue[1]
-  if not entry or entry.state ~= 'Queued' or target._cockpit.sending or target.current_request then return end
+  if not entry or entry.state ~= 'Queued' or target._cockpit.sending or target._cockpit.steering or target.current_request then return end
   if not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= entry.adapter or
       not target.acp_connection or target.acp_connection.session_id ~= entry.session or
       not target.acp_connection:is_connected() then
@@ -161,6 +161,67 @@ local function drain(target)
   target._cockpit.sending = false
   if not ok then failed(target, entry, err) end
   vim.cmd('redrawtabline')
+end
+
+-- One explicit command sends only the oldest pending user entry. Never skip a
+-- notification, control, failed, preparing or handoff entry to reach later input.
+function M.queue_send_now()
+  local target = active()
+  if not target then return end
+  local state, connection = target._cockpit, target.acp_connection
+  if state.steering or state.sending then notify('Queue send-now already in progress'); return end
+  local index = state.queue[1] and state.queue[1].state == 'Sending' and 2 or 1
+  local entry = state.queue[index]
+  if not entry or entry.state ~= 'Queued' or not entry.user_message or entry.handoff or
+      entry.claim or entry.validate or entry.complete or entry.fail then
+    notify('Queue send-now: oldest pending entry is not an unsent user message'); return
+  end
+  local text = vim.trim(entry.prompt)
+  if text:match('^[/$\\]') or text == 'approved' or text == 'Approved' or text == 'A' then
+    notify('Queue send-now: approval/control messages must wait for normal delivery'); return
+  end
+  if not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= entry.adapter or
+      not connection or connection.session_id ~= entry.session or not connection:is_connected() then
+    notify('Queue send-now: selected ACP conversation closed or changed'); return
+  end
+  local ok, allowed = pcall(require('agent_config_handoff').allowed, target)
+  if not ok or not allowed then notify('Queue send-now: handoff barrier: ' .. tostring(allowed)); return end
+  local steering = require('agent_config_steering')
+  local reason = steering.unsupported(connection)
+  if reason then notify('Queue send-now: ' .. reason .. '; message retained'); return end
+  if not target.current_request then drain(target); return end
+  if target.current_request.cancelled or not connection._active_prompt or state.approval_pending then
+    notify('Queue send-now: active prompt unavailable or waiting for approval'); return
+  end
+  local owner, ticket = target.current_request, state.submission
+  entry.state, state.steering = 'Steering', entry
+  steering.send(connection, entry.session, entry.content, function(result, err)
+    state.steering = nil
+    -- Closing/cancelling detaches the queue; a late reply must never replay it.
+    if ticket ~= state.submission or entry.state ~= 'Steering' then return end
+    if target.acp_connection ~= connection or connection.session_id ~= entry.session then
+      failed(target, entry, 'ACP identity changed during steering; delivery uncertain'); return
+    end
+    if result and result.outcome == 'injected' then
+      for i, queued in ipairs(state.queue) do
+        if queued == entry then table.remove(state.queue, i); break end
+      end
+      entry.state = 'Injected'
+      local message = { role = 'user', content = entry.content }
+      target:add_message(message, { _meta = { sent = true } })
+      -- The live-input wrapper preserves draft/cursor while a turn streams.
+      -- A completion race has already opened a new draft: do not render over it.
+      if target.current_request == owner then target:add_buf_message(message) end
+      notify('Queued user message injected into the active turn')
+    elseif result and result.outcome == 'promptRequired' and result.reason == 'noRunningTurn' then
+      entry.state = 'Queued'
+      notify('Queue send-now: no running turn; retained for normal FIFO delivery')
+    else
+      failed(target, entry, err or ('Steering outcome ' .. tostring(result and result.outcome) ..
+        '; delivery uncertain, not retried'))
+    end
+    vim.cmd('redrawtabline')
+  end)
 end
 
 local function watch_queue(target)
@@ -264,6 +325,7 @@ function M.open(fresh, section_key, resume_origin)
     callbacks = { on_created = { function(created)
       created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
         label = serial == 1 and 'Default' or nil }
+      require('agent_config_steering').watch_approval(created)
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1, resume_origin)
       local submit = created.submit
       function created:submit(opts)
@@ -292,7 +354,7 @@ function M.open(fresh, section_key, resume_origin)
           if not message then return end
           local session = self.acp_connection.session_id
           table.insert(self._cockpit.queue, { prompt = message.content, content = message.content,
-            adapter = self.adapter, session = session, state = 'Queued' })
+            adapter = self.adapter, session = session, state = 'Queued', user_message = not (opts and opts.cockpit_control) })
           input.clear(self)
           watch_queue(self)
           vim.cmd('redrawtabline')
@@ -393,6 +455,7 @@ function M.open(fresh, section_key, resume_origin)
   if vim.fn.exists(':CockpitNew') == 0 then
     vim.api.nvim_create_user_command('CockpitNew', M.new, {})
     vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
+    vim.api.nvim_create_user_command('CockpitQueueSendNow', M.queue_send_now, {})
   end
   local target = chat
   -- Avoid remapping gt into CodeCompanion's gtx/gty buffer-local mappings.

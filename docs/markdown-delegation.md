@@ -433,6 +433,36 @@ pending text and failures. Delivery resumes in the selected conversation after t
 current turn finishes, even if another tab is active. No worker is launched by
 queueing: the existing conversation still decides delegation under the usual rules.
 
+`:CockpitQueueSendNow` sends **one oldest pending user message in the current
+tab** into the active turn, without cancelling it. Repeat after acceptance to
+send the next message. It uses the existing FIFO; notifications, approval/control
+replies, preparing/failed/uncertain entries and handoff barriers cannot be skipped.
+Only ordinary Me editor submissions are eligible; tracked plan selections keep
+their normal claim/completion lifecycle and remain queued. The command keeps
+Me's draft/cursor and the original prompt's completion/usage ownership. Accepted
+input enters sent history; if completion raced the reply, confirmation is shown
+without rendering over the newly opened draft.
+
+The connection must advertise `_meta.steering.supported` and identify a verified
+host-owned idle contract: codex-acp >= 2.8.0 or claude-agent-acp >= 0.84.0 (stable
+versions). Unknown/older agents retain the queue with an explanation. The command
+uses `_session/steering` with `idleBehavior: "promptRequired"`; if the turn ended,
+input stays queued until normal `session/prompt` delivery can own its completion.
+No detached turn, automatic cancellation, installation or settings change is used.
+RPC errors, a 30-second response timeout, or unexpected outcomes retain a failed
+entry for inspection rather than retrying potentially consumed input. A second
+command while steering is pending does nothing. Normal queued delivery remains
+unchanged on unsupported connections when the current turn completes.
+
+Compatibility was checked against installed CodeCompanion 19.27.0, codex-acp
+2.8.0 and claude-agent-acp 0.84.0 using initialize-only capability inspection,
+tagged Codex documentation and installed Claude source. CodeCompanion has no
+native steering command; the integration routes only its own RPC response IDs
+separately because that version otherwise forwards unrelated RPC errors to the
+active prompt. Behavioral checks use a fake ACP server with the real plugin;
+real model steering is not verified. See the
+[Codex 2.8.0 steering contract](https://github.com/agentclientprotocol/codex-acp/blob/v2.8.0/docs/steering.md).
+
 CLI, submission, ACP and changed-session failures remain visible and stop that
 conversation's queue. Requests are not retried automatically: inspect the chat and
 `:CockpitQueue` before resubmitting to avoid duplicate work. Ctrl+C cancels the

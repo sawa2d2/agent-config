@@ -283,6 +283,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             'close-plan-tabs-first', 'close-plan-tabs-last',
             'close-plan-tabs-unsaved', 'close-plan-tabs-unsaved-other')])
 
+    def test_queue_send_now(self):
+        self.headless_nvim([('codex', 'steering-' + case) for case in (
+            'injected', 'unsupported', 'old-version', 'idle', 'completion', 'error', 'barriers',
+            'unexpected', 'timeout')] + [('claude', 'steering-injected')])
+
     def test_multi_plan_queue(self):
         self.headless_nvim([('bob', case) for case in ('multi-plan', 'multi-plan-dirty')])
 
@@ -359,6 +364,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
+                if scenario.startswith('steering-'):
+                    self.assertNotIn('session/cancel', methods)
+                    continue
                 if scenario == 'actions':
                     self.assertEqual(methods.count('session/new'), 1)
                     self.assertEqual(methods.count('session/load'), 2, events)

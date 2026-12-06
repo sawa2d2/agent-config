@@ -1,0 +1,121 @@
+return function(module, chat, wait, messages)
+  local api, case = vim.api, vim.env.ACP_SCENARIO
+  local function events(method)
+    local result = {}
+    for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+      local event = vim.json.decode(line)
+      if event.method == method then result[#result + 1] = event end
+    end
+    return result
+  end
+  local function input(text, send)
+    api.nvim_set_current_win(chat.ui.winnr)
+    api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(chat.bufnr), 0 })
+    api.nvim_feedkeys(api.nvim_replace_termcodes('i' .. text .. '<Esc>', true, false, true), 'xt', false)
+    if send then chat:submit(type(send) == 'table' and send or nil) end
+  end
+  assert(vim.fn.exists(':CockpitQueueSendNow') == 2)
+  -- A normally queued prompt must retain ownership even with steering behind it.
+  module.enqueue(chat, 'Initial request', chat.acp_connection.session_id)
+  wait(function() return chat.current_request and #events('session/prompt') == 1 end)
+  local owner, prompt = chat.current_request, chat.acp_connection._active_prompt
+  local first = chat._cockpit.queue[1]
+  assert(first.state == 'Sending')
+  input('First queued user 日本語', true)
+  input('Second queued user', true)
+  local entry, second = chat._cockpit.queue[2], chat._cockpit.queue[3]
+  assert(entry.user_message and second.user_message)
+  input('Keep this draft')
+  local draft = api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)
+  api.nvim_win_set_cursor(0, { chat.header_line + #draft, 3 })
+  local function unchanged()
+    assert(api.nvim_get_current_win() == chat.ui.winnr)
+    assert(vim.deep_equal(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false), draft))
+    assert(vim.deep_equal(api.nvim_win_get_cursor(0), { chat.header_line + #draft, 3 }))
+  end
+  if case == 'steering-barriers' then
+    for _, field in ipairs({ 'user_message', 'state', 'session', 'prompt' }) do
+      local old = entry[field]
+      entry[field] = ({ user_message = false, state = 'Failed', session = 'changed', prompt = '$a /repo' })[field]
+      vim.cmd('CockpitQueueSendNow')
+      assert(#events('_session/steering') == 0)
+      entry[field] = old
+    end
+    api.nvim_exec_autocmds('User', { pattern = 'CodeCompanionToolApprovalRequested', data = { bufnr = chat.bufnr } })
+    vim.cmd('CockpitQueueSendNow')
+    assert(#events('_session/steering') == 0)
+    api.nvim_exec_autocmds('User', { pattern = 'CodeCompanionToolApprovalFinished', data = { bufnr = chat.bufnr } })
+    local handoff = require('agent_config_handoff')
+    local allowed = handoff.allowed
+    handoff.allowed = function() return false end
+    vim.cmd('CockpitQueueSendNow')
+    handoff.allowed = allowed
+    assert(#events('_session/steering') == 0)
+    local claim_calls = 0
+    entry.claim = function() claim_calls = claim_calls + 1 end
+    vim.cmd('CockpitQueueSendNow')
+    assert(claim_calls == 0 and #events('_session/steering') == 0)
+    entry.claim = nil
+    -- The command acts on the current tab, never the last active chat.
+    vim.cmd('tabnew')
+    vim.cmd('CockpitQueueSendNow')
+    vim.cmd('tabclose')
+    assert(#events('_session/steering') == 0)
+    unchanged()
+    input('Control reply', { cockpit_control = true })
+    assert(chat._cockpit.queue[4].user_message == false, 'Structured action replies are not ordinary Me input')
+    return
+  end
+  if case == 'steering-timeout' then
+    local defer = vim.defer_fn
+    vim.defer_fn = function(fn, ms) return defer(fn, ms == 30000 and 50 or ms) end
+  end
+  vim.cmd('CockpitQueueSendNow')
+  vim.cmd('CockpitQueueSendNow') -- Repeated command before the RPC reply cannot duplicate.
+  if case == 'steering-unsupported' or case == 'steering-old-version' then
+    assert(entry.state == 'Queued' and #chat._cockpit.queue == 3)
+    assert(#events('_session/steering') == 0)
+    assert(messages[#messages]:find('message retained', 1, true))
+    unchanged()
+    return
+  end
+  wait(function() return entry.state ~= 'Steering' end)
+  local steers = events('_session/steering')
+  assert(#steers == 1)
+  assert(steers[1].params.prompt[1].text == entry.content)
+  if case == 'steering-idle' then
+    wait(function() return #chat._cockpit.queue == 0 end)
+    local prompts = events('session/prompt')
+    assert(#prompts == 3)
+    assert(prompts[2].params.prompt[1].text:find('First queued user 日本語', 1, true))
+    assert(prompts[3].params.prompt[1].text:find('Second queued user', 1, true))
+  elseif case == 'steering-completion' then
+    wait(function() return #chat._cockpit.queue == 0 end)
+    local prompts = events('session/prompt')
+    assert(#prompts == 2, 'Injected entry must not be sent again after completion raced')
+    for _, part in ipairs(prompts[2].params.prompt) do
+      assert(not (part.text or ''):find('First queued user', 1, true), 'Sent history must not replay injected input')
+    end
+    assert(prompts[2].params.prompt[1].text:find('Second queued user', 1, true))
+  elseif case == 'steering-error' or case == 'steering-unexpected' or case == 'steering-timeout' then
+    if case == 'steering-timeout' then vim.wait(300, function() return false end, 10) end
+    assert(entry.state == 'Failed' and first.state == 'Sending')
+    assert(chat.current_request == owner and chat.acp_connection._active_prompt == prompt,
+      'Steering RPC errors must not complete the active request')
+    vim.cmd('CockpitQueueSendNow')
+    assert(#events('_session/steering') == 1)
+  else
+    assert(entry.state == 'Injected' and #chat._cockpit.queue == 2)
+    assert(chat._cockpit.queue[1] == first and chat._cockpit.queue[2] == second)
+    assert(first.state == 'Sending' and chat.current_request == owner)
+    assert(chat.acp_connection._active_prompt == prompt)
+    unchanged()
+    vim.cmd('CockpitQueueSendNow')
+    wait(function() return second.state == 'Injected' end)
+    assert(#events('_session/steering') == 2)
+    assert(events('_session/steering')[2].params.prompt[1].text == second.content)
+    vim.cmd('CockpitQueueSendNow')
+    assert(#events('_session/steering') == 2)
+  end
+  unchanged()
+end

@@ -109,6 +109,11 @@ if scenario == 'approval' then
   vim.cmd('qa!')
   return
 end
+if scenario:find('steering-', 1, true) == 1 then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_queue_steering.lua')(module, chat, wait_for, messages)
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'next-message' then
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_next_message.lua')
   vim.cmd('qa!')

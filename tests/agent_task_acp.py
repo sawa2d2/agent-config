@@ -41,6 +41,26 @@ for line in sys.stdin:
                     dict(id='console-login', name='Anthropic Console', type='terminal', args=['--cli', 'auth', 'login', '--console'])]
         result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True, sessionCapabilities=dict(list={})),
                       authMethods=methods)
+        if scenario.startswith('steering-'):
+            result['agentInfo'] = dict(name='@agentclientprotocol/claude-agent-acp' if agent == 'claude' else '@agentclientprotocol/codex-acp',
+                                       version='0.84.0' if agent == 'claude' else '2.7.0' if scenario == 'steering-old-version' else '2.8.0')
+            if scenario != 'steering-unsupported':
+                result['_meta'] = dict(steering=dict(supported=True))
+    elif method == '_session/steering':
+        assert params['sessionId'] == session_id
+        assert params['_meta'] == dict(steering=dict(idleBehavior='promptRequired'))
+        assert pending_prompt is not None
+        if scenario in ('steering-idle', 'steering-completion'):
+            print(json.dumps(dict(jsonrpc='2.0', id=pending_prompt, result=dict(stopReason='end_turn'))), flush=True)
+            pending_prompt = None
+            time.sleep(0.15)  # Let the original completion callback run first.
+        if scenario == 'steering-error':
+            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='steer failed'))), flush=True)
+            continue
+        if scenario == 'steering-timeout':
+            time.sleep(0.2)  # Late success after the test's shortened response timeout.
+        result = (dict(outcome='startedNewTurn') if scenario == 'steering-unexpected' else dict(outcome='promptRequired', reason='noRunningTurn') if scenario == 'steering-idle'
+                  else dict(outcome='injected'))
     elif method == 'authenticate':
         assert params == dict(methodId='sso' if agent == 'bob' else 'chat-gpt')
         assert agent in ('bob', 'codex'), 'Claude terminal methods must not use authenticate RPC'
@@ -220,6 +240,12 @@ for line in sys.stdin:
                         time.sleep(0.01)
                 print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                     sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))))), flush=True)
+        if scenario.startswith('steering-') and pending_prompt is None:
+            number = sum(json.loads(line)['method'] == 'session/prompt'
+                         for line in open(os.environ['TASK_BASE'] + '/acp.log'))
+            if number == 1:
+                pending_prompt = request['id']
+                continue
         if scenario.startswith('cancel-') and not (scenario == 'cancel-recovery' and cancellations):
             pending_prompt = request['id']
             continue
