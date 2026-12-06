@@ -219,6 +219,14 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_action_required(self):
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Test', '-c',
+                        'user.email=test@example.com', 'commit', '-qm', 'base', '--allow-empty'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-qb', 'feat/approval',
+                        str(self.base / 'development target')], check=True, capture_output=True)
+        hook = self.base / '.local/share/agent-config/hooks/agent-approval-marker'
+        hook.parent.mkdir(parents=True)
+        hook.symlink_to(ROOT / 'scripts/agent-approval-marker')
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'action-approvals')
         self.headless_nvim([('codex', 'actions')])
 
     def test_automatic_worker_logs(self):
@@ -312,10 +320,15 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
                 if choice is not None:
                     selected_env['AGENT_CONFIG_ACP_AGENT'] = choice
-                result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                         str(ROOT / 'tests' / ('agent_task_close_ui.lua' if 'unsaved' in scenario else 'agent_task_nvim.lua'))],
+                script = ROOT / 'tests' / ('agent_task_close_ui.lua' if 'unsaved' in scenario else 'agent_task_nvim.lua')
+                # -l exits on EOF when a real insert/completion input loop starts.
+                entry = ['-l', str(script)]
+                if scenario == 'actions':
+                    entry = ['-c', 'lua local ok, err = xpcall(function() dofile(' + json.dumps(str(script)) +
+                             ') end, debug.traceback); if not ok then vim.api.nvim_err_writeln(err); vim.cmd("cquit") end']
+                result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', *entry],
                                         env=selected_env,
-                                        capture_output=True, text=True, timeout=30)
+                                        capture_output=True, text=True, timeout=60 if scenario == 'actions' else 30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 if scenario == 'editor-prefix':
                     self.assertTrue((self.base/'prefix-completed').exists(), 'Editor exited at the partial <Space>a sequence')
@@ -339,8 +352,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 methods = [event['method'] for event in events]
                 if scenario == 'actions':
                     self.assertEqual(methods.count('session/new'), 1)
-                    self.assertEqual(methods.count('session/load'), 2)
-                    self.assertEqual(methods.count('session/prompt'), 3)
+                    self.assertEqual(methods.count('session/load'), 2, events)
+                    self.assertEqual(methods.count('session/prompt'), 4, events)
                     continue
                 if scenario.startswith('restart-'):
                     self.assertEqual(methods.count('session/new'), 3 if scenario == 'restart-create' else 0)

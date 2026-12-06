@@ -55,15 +55,38 @@ function M.watch(workspace, editor)
     highlight()
   end
   local refresh
+  local function compose(target, candidates)
+    -- Append at the end of Me, keeping every existing draft byte intact.
+    local last = api.nvim_buf_line_count(target.bufnr)
+    api.nvim_win_set_cursor(target.ui.winnr, { last, #api.nvim_buf_get_lines(target.bufnr, last - 1, last, false)[1] })
+    if candidates and candidates ~= vim.NIL and #candidates > 0 then
+      vim.opt_local.completeopt = { 'menuone', 'noselect', 'noinsert' }
+      api.nvim_create_autocmd('InsertEnter', { buffer = target.bufnr, once = true, callback = function()
+        vim.schedule(function()
+          if api.nvim_get_current_buf() == target.bufnr and vim.fn.mode() == 'i' then
+            vim.fn.complete(vim.fn.col('.'), candidates)
+          end
+        end)
+      end })
+    end
+    vim.cmd('startinsert!')
+  end
   local function reply()
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
     local target = require('agent_config_delegate').focus_origin(item.destination)
-    if not item.reply or item.reply == vim.NIL or item.delivery or not target then return end
+    if not target then return end
     local connection = target.acp_connection
-    if not connection or not connection:is_connected() or connection.session_id ~= item.destination.session then
+    if (item.category == 'decision' or item.category == 'verification' or
+        (item.reply and item.reply ~= vim.NIL and not item.delivery)) and
+        (not connection or not connection:is_connected() or connection.session_id ~= item.destination.session) then
       vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
     end
+    if item.category == 'decision' or item.category == 'verification' then
+      compose(target, item.category == 'decision' and item.candidates or nil)
+      return
+    end
+    if not item.reply or item.reply == vim.NIL or item.delivery then return end
     local function record(op)
       local result = vim.system({ 'agent-task', 'action' }, { text = true,
         stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply }),
@@ -97,7 +120,7 @@ function M.watch(workspace, editor)
     refresh()
   end
   for _, key in ipairs({ '<CR>', 'a' }) do
-    vim.keymap.set('n', key, reply, { buffer = buffer, desc = 'Send registered reply or open conversation' })
+    vim.keymap.set('n', key, reply, { buffer = buffer, desc = 'Perform displayed category action' })
   end
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
@@ -128,15 +151,21 @@ function M.watch(workspace, editor)
           table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
             string.format('[%-6s]', categories[item.category] or item.category) .. item.title)
           vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
-          table.insert(lines, (item.window ~= vim.NIL and item.window and ('Window ' .. item.window .. ' | ') or '') ..
-            'Reply: ' .. item.destination.adapter .. ' / ' .. item.destination.session)
-          if item.reply and item.reply ~= vim.NIL then
-            table.insert(lines, 'Target: ' .. item.reply.target)
-            table.insert(lines, item.delivery == 'sent' and 'Sent / awaiting handling (Enter: conversation)' or
-              item.delivery == 'pending' and 'Pending / inspect conversation (Enter)' or 'Enter/a: Send this reply')
+          table.insert(lines, 'From: ' .. require('agent_config_delegate').origin_title(item.destination))
+          if item.category == 'decision' then
+            table.insert(lines, 'Enter: answer in owning OCP Me composer' ..
+              (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (completion candidates)' or ' (free text)'))
+            if item.candidates and item.candidates ~= vim.NIL then
+              for _, candidate in ipairs(item.candidates) do table.insert(lines, 'Choice: ' .. candidate) end
+            end
+          elseif item.category == 'verification' then
+            table.insert(lines, 'Enter: report actual check results in owning OCP Me composer')
+          elseif item.reply and item.reply ~= vim.NIL then
+            table.insert(lines, item.delivery == 'sent' and 'Sent / awaiting handling (Enter: owning conversation)' or
+              item.delivery == 'pending' and 'Pending / inspect owning conversation (Enter)' or 'Enter: send registered reply to owning conversation')
             vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
           else
-            table.insert(lines, 'Enter/a: conversation details (no executable reply registered)')
+            table.insert(lines, 'Enter: open owning conversation (no registered reply)')
           end
           for row = first, #lines do mapped[row] = item end
           table.insert(lines, '')

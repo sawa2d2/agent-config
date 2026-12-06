@@ -42,6 +42,16 @@ class Actions(unittest.TestCase):
             self.assertNotIn('worker', item)
             self.assertNotIn('plan', item)
             other = call(op='set', origin=second, title='Design', category='decision', request='CSV or JSON?')
+            other = call(op='set', origin=second, id=other['id'], title='Design', category='decision',
+                         request='CSV or JSON?', candidates=['CSV', 'JSON'])
+            self.assertEqual(call(op='list', origin=second)[0]['candidates'], ['CSV', 'JSON'])
+            self.assertNotIn('reply', other)
+            for invalid in ('CSV', [''], ['CSV\nJSON'], [1]):
+                call(False, op='set', origin=second, title='Design', category='decision',
+                     request='Choose', candidates=invalid)
+            call(False, op='set', title='Verify', category='verification', request='Check real export', candidates=['Passed'])
+            other = call(op='set', origin=second, id=other['id'], title='Design', category='decision', request='Free text')
+            self.assertNotIn('candidates', other, 'Omitted candidates restore ordinary free text')
             self.assertEqual([x['id'] for x in call(op='list', origin=first)], [item['id']])
             for category in ('merge', 'verification'):
                 item = call(op='set', id=item['id'], title='Export', category=category, request='Exact operation and expected result')

@@ -364,20 +364,33 @@ function M.open(fresh, section_key, resume_origin)
   return chat
 end
 
--- Match all three durable identity fields. Never route by a title, task or pane.
-function M.focus_origin(identity)
-  if vim.env.AGENT_CONFIG_NO_LLM == '1' then
-    notify('Reply: ' .. identity.adapter .. ' / ' .. identity.session .. '; reopen plan without --no-llm to reply'); return
-  end
+local function origin_chat(identity)
   for tab, target in pairs(conversations) do
     local connection = target.acp_connection
     if vim.api.nvim_tabpage_is_valid(tab) and connection and
         connection._agent_config_workspace == identity.workspace and
         target.adapter.name == identity.adapter and connection.session_id == identity.session then
-      vim.api.nvim_set_current_tabpage(tab)
-      vim.api.nvim_set_current_win(target.ui.winnr)
-      return target
+      return target, tab
     end
+  end
+end
+
+function M.origin_title(identity)
+  local target = origin_chat(identity)
+  if target then return target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number) end
+  return 'Owning conversation unavailable (open to restore)'
+end
+
+-- Match all three durable identity fields. Never route by a title, task or pane.
+function M.focus_origin(identity)
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' then
+    notify('Reply: ' .. identity.adapter .. ' / ' .. identity.session .. '; reopen plan without --no-llm to reply'); return
+  end
+  local existing, tab = origin_chat(identity)
+  if existing then
+    vim.api.nvim_set_current_tabpage(tab)
+    vim.api.nvim_set_current_win(existing.ui.winnr)
+    return existing
   end
   if identity.workspace ~= workspace then
     notify('Action belongs to another workspace; nothing sent'); return

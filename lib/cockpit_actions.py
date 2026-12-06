@@ -139,6 +139,12 @@ def command(request):
             worker_id = request.get('worker', (previous or {}).get('worker'))
             if worker_id:
                 worker(name, worker_id)
+            candidates = request.get('candidates')
+            if candidates is not None and (request['category'] != 'decision'
+                    or not isinstance(candidates, list) or any(
+                        not isinstance(value, str) or not value.strip() or '\n' in value or '\r' in value
+                        for value in candidates)):
+                raise ValueError('Decision candidates must be a list of nonempty single-line answers')
             reply = request.get('reply')
             if reply is not None:
                 if not isinstance(reply, dict) or reply.get('target') != name:
@@ -157,6 +163,8 @@ def command(request):
             record = dict(id=item_id, origin=name, status='open',
                           created_at=(previous or {}).get('created_at', path.stat().st_mtime if previous else time.time()),
                           **{key: request[key] for key in ('title', 'category', 'request')})
+            if candidates:
+                record['candidates'] = candidates
             if reply is not None:
                 record['reply'] = reply
                 if previous and previous.get('reply') == reply and previous.get('delivery'):

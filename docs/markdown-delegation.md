@@ -502,29 +502,44 @@ while worker logs stay below the conversation. Entries cover all exact
 origins in this workspace across all adapters, so pending decisions in other conversations
 remain visible. Both Worker logs and Action Required open with 12 text rows, excluding
 winbar/status rows. The compact read-only action pane wraps on narrow layouts and scrolls
-normally. Enter on an item's title, request, or reply line opens that exact ACP
-conversation (loading its saved session if necessary) and submits its registered
-explicit reply when available. Without a structured reply it only navigates.
-Existing chat drafts and tab navigation remain independent.
+normally. The selected entry keeps its whole-entry highlight. `From:` shows the
+owning orchestrator's actual tab title; an absent tab is labeled unavailable
+until its exact saved conversation is restored. No adapter/session IDs are used
+as a display title. `Enter:` describes the category's actual operation.
 
 Only explicitly registered user actions appear: merge approval, implementation
 permission, specification/design decisions, and real user verification. Each
 entry starts with `MM:DD-HH:mm[category]description`: local registration time,
 short display category (`Merge`, `Permit`, `Decide`, `Verify`, right-padded to width 6),
-and task title. Internal category values are unchanged. It also shows the exact
-request, reply adapter/session, structured reply content/target and delivery state when registered, and
-worker window index when the explicit worker binding and live tmux identity
-can be verified. No worker or branch is needed for a pre-delegation discussion.
-No plan association is created. Worker reports and logs are not action state.
+and task title. Internal category values are unchanged. No worker or branch is
+needed for a pre-delegation discussion. No plan association is created. Worker
+reports and logs are not action state.
 
-Enter and the `a` key submit the displayed explicit reply to that exact orchestrator using
-normal human editor submission, including the existing approval hook. It preserves
-unsaved input. Without an explicit reply, Enter and `a` only navigate. A loading
-conversation must be ready before retrying the key. Pending/sent replies cannot be
-sent again; sending does not resolve the action. “Sent” means submitted or queued,
-not successful model handling. Uncertain failures remain pending for inspection.
+Enter (or `a`) on any line of an entry acts on its exact owning conversation,
+loading its saved ACP session if necessary:
 
-Register `reply` as structured data, never infer a command from `request` prose:
+- **Decide:** focus the OCP Me composer and offer explicitly registered `candidates`
+  as completion, without selecting, sending, or replacing existing draft text.
+  With no candidates, use ordinary free text. Choose/edit an answer and submit
+  using the normal composer controls.
+- **Verify:** focus the OCP Me composer so the user can report actual results of
+  the displayed operation and expected result. Stay in the orchestrator; do not
+  switch tmux windows or prefill/submit an invented verification result.
+- **Merge / Permit:** submit only the displayed registered `reply`, through the
+  existing human submission/approval hook. Without a reply, only open the conversation.
+
+Existing drafts are preserved. A loading conversation must be ready before
+retrying submission. Pending/sent replies cannot be sent again; sending and
+navigation never resolve actions. “Sent” means submitted or queued, not successful
+model handling. Uncertain failures remain pending for inspection.
+
+Register decision `candidates` as an optional list of nonempty single-line literal
+answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`
+`set` request. These are suggestions for user completion, never executable replies.
+Omit them when free text is appropriate; omitting them on update removes old choices.
+Decide and Verify never auto-submit legacy structured replies.
+
+For Merge/Permit, register `reply` as structured data; never infer a command from `request` prose:
 
 ```json
 {"op":"set","origin":"/exact/origin.json","title":"Export implementation","category":"permission","request":"Implement CSV export?","reply":{"target":"/exact/origin.json","task":"CSV export","content":"Implement CSV export."}}
@@ -534,8 +549,8 @@ Register `reply` as structured data, never infer a command from `request` prose:
 `reply.target` must equal the exact action origin. Merge replies require a literal
 leading `$a` and the exact absolute `reply.worktree` argument. Permission replies
 identify `reply.task` in the content. Decisions expose actual alternatives in the
-request and an explicit choice in the reply; verification exposes actual operations,
-expected results and the specific result being reported. Do not register blanket
+request and may register `candidates`; verification exposes actual operations
+and expected results for the user to check. Do not register blanket
 approval, invent a user result, or choose on their behalf. Omit `reply` when freeform
 input is needed. Agents must not use the internal `claim`/`sent` delivery operations
 to simulate user activation. These atomically compare the displayed reply and
@@ -548,10 +563,17 @@ origin first on resumption to recover IDs and avoid duplicate requests:
 
 ```sh
 printf '%s\n' '{"op":"list","origin":"/exact/origin.json"}' | agent-task action
-printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Export behavior","category":"decision","request":"Choose CSV or JSON as the default export."}' | agent-task action
+printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Export behavior","category":"decision","request":"Choose CSV or JSON as the default export.","candidates":["CSV","JSON"]}' | agent-task action
 printf '%s\n' '{"op":"set","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","title":"Export behavior","category":"decision","request":"Choose JSON only, or both formats."}' | agent-task action
 printf '%s\n' '{"op":"resolve","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","resolution":"Handled the user decision: support both formats."}' | agent-task action
 ```
+
+On receiving an Action Required response, lightly check current action/task/worker/Git
+state when relevant before acting. If the request is already completed, cancelled,
+or superseded, explain why and resolve/withdraw only that action; do not execute it
+again or reinterpret approval for a different target. If necessity is unclear,
+name the specific uncertainty. Preserve approval checks and duplicate-send guards.
+This is a targeted necessity check, not a mandatory heavy audit or extra model call.
 
 Use category `merge`, `permission`, `decision`, or `verification`. `set` without
 an ID creates one; retain the returned ID for updates/resolution. `worker` is

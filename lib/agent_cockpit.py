@@ -35,6 +35,18 @@ After handling the response for that item, resolve with op=resolve, origin, id,
 and resolution. Unrelated input, worker completion, or navigation never resolves
 an item. Withdraw obsolete requests explicitly. Do not register ordinary work,
 status reports, synthetic checks already covered, or hypothetical approvals.
+Register optional decision candidates as a list of literal single-line answers
+in candidates; omit it for free text. Decide Enter focuses the owning OCP Me
+composer and offers completion without sending or replacing drafts. Verify Enter
+focuses the same composer for actual check results; it never moves to a worker
+window or submits a prewritten result. Only Merge/Permit submit a registered
+reply through the existing human approval path. Never infer replies from prose.
+On receiving an Action Required response, when relevant lightly compare current
+action/task/worker/Git state before acting. If already completed, cancelled, or
+superseded, explain why and resolve/withdraw only that action instead of repeating
+it. Never reinterpret approval for another target. Name specific uncertainty if
+necessity is unclear. Keep approval and duplicate-send safeguards; no mandatory
+heavy audit or extra model call is needed.
 These records grant no authorization; preserve the existing merge checks.
 For an explicitly selected plan ID, maintain progress and next actor using
 `agent-task progress` with JSON on stdin: id, state, actor, summary, and next.
