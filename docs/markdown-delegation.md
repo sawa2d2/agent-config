@@ -503,21 +503,23 @@ origins in this workspace across all adapters, so pending decisions in other con
 remain visible. Both Worker logs and Action Required open with 12 text rows, excluding
 winbar/status rows. The compact read-only action pane wraps on narrow layouts and scrolls
 normally. Enter on an item's title, request, or reply line opens that exact ACP
-conversation (loading its saved session if necessary). It never inserts text,
-submits, resolves, approves, switches a worker window, or runs a check. Existing
-chat drafts and tab navigation remain independent.
+conversation (loading its saved session if necessary) and submits its registered
+explicit reply when available. Without a structured reply it only navigates.
+Existing chat drafts and tab navigation remain independent.
 
 Only explicitly registered user actions appear: merge approval, implementation
 permission, specification/design decisions, and real user verification. Each
-entry shows its task title, category, exact request, reply adapter/session, and
-local registration time (`MM:DD-HH:mm`), structured reply content/target and delivery state when registered, and
+entry starts with `MM:DD-HH:mm[category]description`: local registration time,
+short display category (`Merge`, `Permit`, `Decide`, `Verify`, right-padded to width 6),
+and task title. Internal category values are unchanged. It also shows the exact
+request, reply adapter/session, structured reply content/target and delivery state when registered, and
 worker window index when the explicit worker binding and live tmux identity
 can be verified. No worker or branch is needed for a pre-delegation discussion.
 No plan association is created. Worker reports and logs are not action state.
 
-The `a` key submits the displayed explicit reply to that exact orchestrator using
+Enter and the `a` key submit the displayed explicit reply to that exact orchestrator using
 normal human editor submission, including the existing approval hook. It preserves
-unsaved input. Without an explicit reply, `a` only navigates like Enter. A loading
+unsaved input. Without an explicit reply, Enter and `a` only navigate. A loading
 conversation must be ready before retrying the key. Pending/sent replies cannot be
 sent again; sending does not resolve the action. “Sent” means submitted or queued,
 not successful model handling. Uncertain failures remain pending for inspection.

@@ -37,12 +37,12 @@ for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
 end
 assert(sent[4][1].text == '    ' .. command, 'Code indentation must survive ACP delivery')
 
--- Registration, polling and Enter do not approve; a uses this same submit hook.
+-- Registration/polling never approve; Enter uses the real submit hook.
 local origin = require('agent_config_progress').origin(chat)
 local reply = { target = origin, content = '$a "' .. target .. '"', worktree = target }
 local result = vim.system({ 'agent-task', 'action' }, { text = true,
   stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Exact merge', category = 'merge',
-    request = 'Merge the reviewed development target.', reply = reply }),
+    request = 'Merge the reviewed development target: ' .. reply.content }),
 }):wait()
 assert(result.code == 0, result.stdout .. result.stderr)
 local action_buffer, action_window
@@ -59,14 +59,23 @@ local function key(key)
   api.nvim_win_set_cursor(action_window, { 1, 0 })
   vim.fn.maparg(key, 'n', false, true).callback()
 end
+key('<CR>')
+assert(#markers() == 0 and not chat.current_request, 'Prose without a structured reply must not approve')
+result = vim.system({ 'agent-task', 'action' }, { text = true,
+  stdin = vim.json.encode({ op = 'set', origin = origin, id = vim.json.decode(result.stdout).id,
+    title = 'Exact merge', category = 'merge', request = 'Merge the reviewed development target.', reply = reply }),
+}):wait()
+assert(result.code == 0, result.stdout .. result.stderr)
+assert(vim.wait(5000, function()
+  return table.concat(api.nvim_buf_get_lines(action_buffer, 0, -1, false), '\n'):find('Target: ' .. origin, 1, true)
+end, 20))
 draft('Unrelated in-flight request')
 chat:submit()
 assert(chat.current_request)
 draft('Preserve merge draft')
 key('<CR>')
-assert(#markers() == 0, 'Navigation must not approve')
-key('a')
 assert(#chat._cockpit.queue == 1, 'Busy conversation must queue the explicit user reply')
+key('<CR>')
 key('a')
 assert(#chat._cockpit.queue == 1, 'Repeated key must not enqueue twice')
 assert(vim.wait(5000, function() return not chat.current_request and #chat._cockpit.queue == 0 end, 10))

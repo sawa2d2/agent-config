@@ -37,8 +37,12 @@ local item = action({ op = 'set', origin = origin, title = 'Before delegation',
   reply = { target = origin, task = 'CSV export', content = 'Implement CSV export.' } })
 assert(item.worker == nil and item.plan == nil)
 wait(function() return text(buffer):find('May I implement', 1, true) end)
-assert(text(buffer):find('Implementation permission', 1, true) and text(buffer):find('Reply: codex / previous', 1, true))
-assert(text(buffer):find(os.date('%m:%d-%H:%M', math.floor(item.created_at)), 1, true))
+local function heading(entry, label)
+  return os.date('%m:%d-%H:%M', math.floor(entry.created_at)) .. '[' .. label .. ']' .. entry.title
+end
+assert(api.nvim_buf_get_lines(buffer, 0, 1, false)[1] == heading(item, 'Permit'))
+assert(text(buffer):find('Reply: codex / previous', 1, true))
+assert(item.category == 'permission')
 assert(text(buffer):find('Target: ' .. origin, 1, true) and text(buffer):find('Implement CSV export.', 1, true))
 assert(vim.fn.isdirectory(origin .. '.workers') == 0, 'Pre-worker item requires no worker')
 vim.env.AGENT_CONFIG_ACP_AGENT = 'claude'
@@ -68,13 +72,14 @@ local function select(win, title, key)
   end
   error('Action missing: ' .. title)
 end
-select(other_window, 'Before delegation')
-assert(api.nvim_get_current_tabpage() == first._cockpit.tab and api.nvim_get_current_win() == first.ui.winnr)
+select(other_window, 'Other decision')
+assert(api.nvim_get_current_tabpage() == second._cockpit.tab and api.nvim_get_current_win() == second.ui.winnr)
 assert(vim.deep_equal(first.messages, first_history) and vim.deep_equal(second.messages, second_history))
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
 assert(not first.current_request and not second.current_request)
-select(other_window, 'Before delegation', 'a')
+assert(text(buffer):find(heading(other, 'Decide'), 1, true))
+select(other_window, 'Before delegation')
 select(window, 'Before delegation', 'a') -- duplicate while pending/sent is a no-op
 wait(function() return not first.current_request end)
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
@@ -88,7 +93,8 @@ for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
 end
 assert(#prompts == 1 and prompts[1].sessionId == first.acp_connection.session_id)
 assert(prompts[1].prompt[1].text == 'Implement CSV export.')
-select(other_window, 'Other decision', 'a') -- legacy: navigation only
+select(other_window, 'Other decision') -- no registered choice: navigation only
+select(other_window, 'Other decision', 'a')
 assert(not second.current_request)
 
 -- An unrelated message is really submitted, but neither explicit action clears.
@@ -99,9 +105,12 @@ local function listing()
   return action({ op = 'list', directory = origins.directory(), workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'codex' })
 end
 assert(#listing() == 2)
-action({ op = 'set', origin = origin, id = item.id, title = 'Before delegation',
+local verification = action({ op = 'set', origin = origin, id = item.id, title = 'Before delegation',
   category = 'verification', request = 'Run the real export; expect a valid CSV.' })
-wait(function() return text(buffer):find('Real verification', 1, true) end)
+wait(function() return text(buffer):find(heading(verification, 'Verify'), 1, true) end)
+local history = vim.deepcopy(first.messages)
+select(window, 'Before delegation')
+assert(not first.current_request and vim.deep_equal(first.messages, history), 'Verification needs actual user input')
 local answer = { role = 'user', content = 'The real export produced a valid CSV.' }
 first:add_message(answer); first:add_buf_message(answer); first:submit({ auto_submit = true })
 wait(function() return not first.current_request end)
@@ -116,7 +125,8 @@ local saved_origin = origins.directory() .. '/' .. vim.fn.sha256(vim.json.encode
 vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
 local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'merge', request = 'Review the exact target before approval: $a "/legacy/worktree".' })
 wait(function() return text(buffer):find('Restored discussion', 1, true) end)
-select(window, 'Restored discussion', 'a') -- prose is never an executable reply
+assert(text(buffer):find(heading(saved, 'Merge '), 1, true))
+select(window, 'Restored discussion') -- prose is never an executable reply
 local restored = module.open()
 wait(function() return restored.acp_connection:is_connected() end)
 assert(restored.acp_connection.session_id == 'saved-action-session')

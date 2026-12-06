@@ -1,7 +1,6 @@
--- Explicit actionable state. Enter navigates; only the human reply key submits.
+-- Explicit actionable state. Human reply keys submit only registered replies.
 local M = {}
-local categories = { merge = 'Merge approval', permission = 'Implementation permission',
-  decision = 'Specification/design decision', verification = 'Real verification' }
+local categories = { merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify' }
 
 local shared
 function M.watch(workspace, editor)
@@ -39,19 +38,15 @@ function M.watch(workspace, editor)
     api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
     vim.bo[buffer].modifiable = false
   end
-  vim.keymap.set('n', '<CR>', function()
-    local item = rows[api.nvim_win_get_cursor(0)[1]]
-    if item then require('agent_config_delegate').focus_origin(item.destination) end
-  end, { buffer = buffer, desc = 'Open reply conversation (no send)' })
   local refresh
-  vim.keymap.set('n', 'a', function()
+  local function reply()
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
     local target = require('agent_config_delegate').focus_origin(item.destination)
     if not item.reply or item.reply == vim.NIL or item.delivery or not target then return end
     local connection = target.acp_connection
     if not connection or not connection:is_connected() or connection.session_id ~= item.destination.session then
-      vim.notify('Conversation is loading; press a again after it is ready'); return
+      vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
     end
     local function record(op)
       local result = vim.system({ 'agent-task', 'action' }, { text = true,
@@ -84,7 +79,10 @@ function M.watch(workspace, editor)
     end
     if not ok then vim.notify('Reply remains pending: ' .. tostring(err)) end
     refresh()
-  end, { buffer = buffer, desc = 'Send displayed explicit reply to its orchestrator' })
+  end
+  for _, key in ipairs({ '<CR>', 'a' }) do
+    vim.keymap.set('n', key, reply, { buffer = buffer, desc = 'Send registered reply or open conversation' })
+  end
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
   local function stop()
@@ -111,15 +109,15 @@ function M.watch(workspace, editor)
         local lines, mapped = {}, {}
         for _, item in ipairs(items) do
           local first = #lines + 1
-          table.insert(lines, item.title .. ' [' .. (categories[item.category] or item.category) .. '] ' ..
-            (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown'))
+          table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
+            string.format('[%-6s]', categories[item.category] or item.category) .. item.title)
           vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
           table.insert(lines, (item.window ~= vim.NIL and item.window and ('Window ' .. item.window .. ' | ') or '') ..
             'Reply: ' .. item.destination.adapter .. ' / ' .. item.destination.session)
           if item.reply and item.reply ~= vim.NIL then
             table.insert(lines, 'Target: ' .. item.reply.target)
             table.insert(lines, item.delivery == 'sent' and 'Sent / awaiting handling (Enter: conversation)' or
-              item.delivery == 'pending' and 'Pending / inspect conversation (Enter)' or 'a: Send this reply | Enter: conversation')
+              item.delivery == 'pending' and 'Pending / inspect conversation (Enter)' or 'Enter/a: Send this reply')
             vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
           else
             table.insert(lines, 'Enter/a: conversation details (no executable reply registered)')
