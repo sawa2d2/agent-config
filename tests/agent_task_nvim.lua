@@ -898,7 +898,8 @@ if scenario == 'request-queue' or scenario == 'request-rapid' or scenario:find('
       return lines[1]:find('agent-task:', 1, true) and lines[2]:find('agent-task:', 1, true)
     end)
   end
-  assert(module.tabline():find('Queued 2', 1, true), module.tabline())
+  assert(#chat._cockpit.queue == 3 and chat._cockpit.queue[1].state == 'Sending')
+  assert(not module.tabline():find('Queued', 1, true), module.tabline())
   if scenario ~= 'queue-cli-error' then
     local saved = vim.fn.readfile(vim.api.nvim_buf_get_name(plan))
     local ids = {}
@@ -923,7 +924,7 @@ if scenario == 'request-queue' or scenario == 'request-rapid' or scenario:find('
   if scenario ~= 'request-queue' and scenario ~= 'request-rapid' then
     wait_for(function() return chat._cockpit.queue[1].error and not chat.current_request end)
     assert(#chat._cockpit.queue == 2)
-    assert(module.tabline():find('Failed', 1, true))
+    assert(not module.tabline():find('Failed', 1, true))
   else
     wait_for(function() return #chat._cockpit.queue == 0 and not chat.current_request end)
   end

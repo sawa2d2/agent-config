@@ -428,8 +428,8 @@ Neovim adds the resulting content directly to chat history and submits it withou
 reparsing Markdown as CodeCompanion context tokens. Busy conversations retain
 additional selections in submission order. Eligible plan selections register their
 existing/new task identity and add the marker on acceptance, before waiting for ACP.
-The tab shows `Queued N` (excluding the running request); `:CockpitQueue` shows
-pending text and failures. Delivery resumes in the selected conversation after the
+The tab shows only its title and an optional active spinner; `:CockpitQueue`
+shows pending text and failures. Delivery resumes in the selected conversation after the
 current turn finishes, even if another tab is active. No worker is launched by
 queueing: the existing conversation still decides delegation under the usual rules.
 
@@ -843,10 +843,10 @@ reopening the conversation retries polling after the cause is resolved. No
 automatic cleanup or transcript fallback is performed.
 
 On restoring a conversation, `codex-delegate --ocp snapshot` reads only its
-explicit origin index and worker ledger. OCP shows a nonblocking `Recovered N`
-count of non-finalized workers in each conversation's tab and a recovery summary
-in `:CockpitQueue`, without individual historical notifications. Retained failed
-or uncertain deliveries keep their report and error details in that queue;
+explicit origin index and worker ledger. OCP shows the count of non-finalized
+workers and a recovery summary in `:CockpitQueue`, without individual historical
+notifications. Retained failed or uncertain deliveries keep their report and error
+details in that queue;
 `codex-delegate --status ID` still exposes the worker ledger and current report.
 `running` is a last report, not proof of current process progress.
 This inspection neither submits model input nor
@@ -1230,8 +1230,8 @@ that next-step attestation; review the new evidence before recording it again.
 Plan-bound work continues to use plan progress. Existing reviewed legacy workers
 are not retroactively attested or adopted.
 
-Each conversation's tab shows the continuation classification. `:CockpitQueue`
-shows its last check time, next actor, and work/wait/block reasons. Background
+`:CockpitQueue` shows each conversation's continuation classification,
+last check time, next actor, and work/wait/block reasons. Background
 checks update this presentation without changing tabs, cursor, drafts or
 transcript history. Authoritative finalized receipts replace stale worker-wait
 presentation on the next check; they never replay or finalize work.

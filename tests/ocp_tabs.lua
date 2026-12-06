@@ -29,7 +29,9 @@ local function check_tabline(targets)
       assert(span.group == (selected and 'TabLineSel' or 'AgentCockpitTab'),
         'Inactive cockpit tabs must use their own lighter background')
       local name = target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)
-      assert(text == ' ' .. name .. ' ', 'Keep label padding and order')
+      local spinner = target._cockpit.spinner
+      assert(text == ' ' .. name .. (spinner and (' [' .. spinner .. ']') or '') .. ' ',
+        'Render only the title and optional active spinner: ' .. text)
       local colors = api.nvim_get_hl(0, { name = span.group, link = false })
       assert(colors.bg == (selected and 0x393939 or 0xbcbcbc))
       assert(colors.fg == (selected and 0xf4f4f4 or tab_colors.TabLine.fg))
@@ -103,6 +105,18 @@ function M.check(module, first, keys, wait_for)
       'Every native tab must have a cockpit tabline entry')
   end
   check_tabline(targets)
+  -- Queue, recovery and continuation diagnostics belong in :CockpitQueue.
+  local state = first._cockpit
+  local queue, recovered, continuation, spinner = state.queue, state.recovered_workers, state.continuation, state.spinner
+  state.queue = { { state = 'Failed', error = 'Retained failure', prompt = 'Pending request' } }
+  state.recovered_workers = 4
+  state.continuation = { state = 'blocked' }
+  state.spinner = nil
+  check_tabline(targets)
+  state.spinner = '|'
+  check_tabline(targets)
+  state.queue, state.recovered_workers, state.continuation, state.spinner = queue, recovered, continuation, spinner
+  assert(module.tabline():find('%@v:lua.AgentCockpitNew@ + %X', 1, true), 'Keep new-tab control')
   -- Theme reloads must retain the cockpit background and adopt the theme foreground.
   tab_colors.TabLine.fg = 0x202020
   api.nvim_set_hl(0, 'TabLine', tab_colors.TabLine)

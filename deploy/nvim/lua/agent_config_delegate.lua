@@ -24,10 +24,7 @@ function M.tabline()
       local selected = tab == vim.api.nvim_get_current_tabpage()
       table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'AgentCockpitTab') .. '# ' ..
         name .. (target._cockpit.spinner and (' [' .. target._cockpit.spinner .. ']') or '') ..
-        ((target._cockpit.recovered_workers or 0) > 0 and (' Recovered ' .. target._cockpit.recovered_workers) or '') ..
-        (target._cockpit.continuation and (' Continue ' .. target._cockpit.continuation.state) or '') ..
-        (pending(target) > 0 and (' Queued ' .. pending(target)) or '') ..
-        (target._cockpit.queue[1] and target._cockpit.queue[1].error and ' Failed' or '') .. ' %T')
+        ' %T')
     end
   end
   return table.concat(labels, '%#TabLineFill# ') .. '%#TabLineFill#%=%@v:lua.AgentCockpitNew@ + %X'

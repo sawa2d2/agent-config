@@ -67,7 +67,7 @@ assert(#prompts() == 1 and #chat._cockpit.queue == 0, 'Recall while busy must no
 type_input('Queued while thinking 日本語')
 vim.cmd('normal! ggdd') -- Queue capture must repair a protected-history edit first.
 submit()
-assert(module.tabline():find('Queued 1', 1, true), module.tabline())
+assert(#chat._cockpit.queue == 1 and not module.tabline():find('Queued', 1, true), module.tabline())
 assert(#prompts() == 1, 'Do not deliver before completion')
 submit() -- An empty live draft must not enqueue another request.
 assert(#chat._cockpit.queue == 1)
@@ -80,7 +80,7 @@ editing_event(function() release(1, 'thinking') end,
 api.nvim_feedkeys(api.nvim_replace_termcodes('i<Down><Esc>', true, false, true), 'xt', false)
 assert(text():find('Queued while streaming', 1, true), 'Stream must preserve the draft')
 submit()
-assert(module.tabline():find('Queued 2', 1, true), module.tabline())
+assert(#chat._cockpit.queue == 2 and not module.tabline():find('Queued', 1, true), module.tabline())
 assert(#prompts() == 1)
 type_input('Unsent draft survives all responses')
 -- Another active tab must never receive or redirect this conversation's queue.
@@ -97,7 +97,7 @@ assert(vim.deep_equal(api.nvim_buf_get_lines(second.bufnr, second.header_line, -
 api.nvim_buf_set_lines(second.bufnr, second.header_line, -1, false, { 'Independent unsent draft' })
 release(1, 'streaming')
 wait(function() return #prompts() == 2 end)
-assert(#chat._cockpit.queue == 2 and module.tabline():find('Queued 1', 1, true))
+assert(#chat._cockpit.queue == 2 and not module.tabline():find('Queued', 1, true))
 for number = 2, 3 do
   if number == 2 then
     api.nvim_buf_set_lines(chat.bufnr, chat.header_line + 1, -1, false, { '', 'last draft line 日本語' })

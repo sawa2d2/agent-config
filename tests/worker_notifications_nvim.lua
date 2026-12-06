@@ -97,7 +97,7 @@ if scenario == 'recovery' then
     assert(text:find('Detailed report', 1, true), text)
     vim.cmd('close')
   end
-  assert(module.tabline():find('Recovered 4', 1, true))
+  assert(not module.tabline():find('Recovered', 1, true))
   assert(not table.concat(messages, '\n'):find('agent-task:', 1, true), table.concat(messages, '\n'))
   assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Recovery must not replay uncertain deliveries')
 elseif scenario == 'real' then
