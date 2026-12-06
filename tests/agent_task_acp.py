@@ -134,7 +134,7 @@ for line in sys.stdin:
                 print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                     sessionId=session_id, update=dict(sessionUpdate=kind,
                         content=dict(type='text', text=chunk))))), flush=True)
-        if (scenario == 'tabs' and session_id == 'previous') or scenario in ('request-queue', 'request-rapid') or scenario.startswith('queue-'):
+        if (scenario == 'tabs' and session_id == 'previous') or scenario in ('request-queue', 'request-rapid', 'multi-plan', 'multi-plan-dirty') or scenario.startswith('queue-'):
             deadline = time.monotonic() + 10
             while not os.path.exists(os.environ['TASK_BASE'] + '/release-previous'):
                 if time.monotonic() > deadline: raise AssertionError('First chat not released')

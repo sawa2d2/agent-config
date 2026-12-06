@@ -40,19 +40,20 @@ def selection(request, workspace, fenced_lines):
     first, last = request['start'][0], request['end'][0]
     if request['kind'] == 'character' and last > first and request['end'][1] == 0:
         last -= 1
-    roots = [i for i in range(first + 1) if i not in fenced_lines and ITEM.match(lines[i])]
-    if not roots:
-        return None
-    start = roots[-1]
-    end = subtree(lines, start)
-    # Any selected text inside a task belongs to its whole bullet subtree.
-    # Crossing its boundary must never associate an adjacent task's text.
-    if not start <= first <= last < end:
-        return None
-    match = MARKER.search(lines[start])
-    return dict(source=str(Path(source).resolve()), start=start, end=end,
-                id=match[1] if match else None,
-                server=request.get('server'))
+    selected = []
+    for start, line in enumerate(lines[:last + 1]):
+        if start in fenced_lines or not ITEM.match(line):
+            continue
+        end = subtree(lines, start)
+        # Continuations and nested bullets belong to their top-level owner.
+        if end <= first:
+            continue
+        match = MARKER.search(line)
+        selected.append(dict(source=str(Path(source).resolve()), start=start, end=end,
+                             id=match[1] if match else None,
+                             server=request.get('server')))
+    # Preserve the single-selection protocol for existing callers.
+    return selected[0] if len(selected) == 1 else selected or None
 
 
 def state():
@@ -135,6 +136,8 @@ def migrate_history(source=None):
 
 
 def register(task):
+    if isinstance(task['completion'], list):
+        return [register(dict(task, completion=item)) for item in task['completion']]
     data = dict(task['completion'])
     data['id'] = data['id'] or uuid.uuid4().hex
     data.update(repo=task['repo'], done=str(done_path()))
@@ -176,24 +179,48 @@ def validate_delegation(task_id, cwd=None):
         raise ValueError('save the selected plan marker before delegation; inspect agent-task list')
 
 
+def binding_ids(data):
+    return data.get('ids', [data['id']])
+
+
+def worker_plan_ids(worker):
+    return worker.get('plan_tasks') or ([worker['plan_task']] if worker.get('plan_task') else [])
+
+
+def bound_tasks(task_id):
+    data = json.loads(record(task_id).read_text())
+    ids = data.get('bound_ids', [task_id])
+    tasks = [json.loads(record(identity).read_text()) for identity in ids]
+    if task_id not in ids or any(
+            task.get('bound_ids', [task['id']]) != ids or
+            task.get('binding') != data.get('binding') or task.get('branch') != data.get('branch')
+            for task in tasks):
+        raise ValueError('plan task/branch association disagrees')
+    return tasks
+
+
 def bind(task_id, cwd=None):
+    requested = [task_id] if isinstance(task_id, str) else task_id
     common, branch, binding = context(cwd)
     with locked():
-        path = record(task_id)
-        data = json.loads(path.read_text())
-        expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
-        if common != expected:
-            raise ValueError('selected task targets a different repository')
-        if data.get('binding') and data['binding'] != str(binding):
-            raise ValueError('selected task is already bound to another branch')
-        if binding.exists() and json.loads(binding.read_text())['id'] != task_id:
-            raise ValueError('branch is already bound to another selected task')
-        if data.get('merged'):
-            raise ValueError('selected task was already merged')
-        data.update(binding=str(binding), branch=branch)
-        write(path, data)
-        write(binding, dict(id=task_id))
-    print('Bound plan task ' + task_id + ' to ' + branch)
+        ids = binding_ids(json.loads(binding.read_text())) if binding.exists() else []
+        ids = list(dict.fromkeys(ids + requested))
+        tasks = [json.loads(record(identity).read_text()) for identity in ids]
+        for data in tasks:
+            expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
+            if common != expected:
+                raise ValueError('selected task targets a different repository')
+            if data.get('binding') and data['binding'] != str(binding):
+                raise ValueError('selected task is already bound to another branch')
+            if data.get('merged'):
+                raise ValueError('selected task was already merged')
+        for data in tasks:
+            data.update(binding=str(binding), branch=branch)
+            if len(ids) > 1:
+                data['bound_ids'] = ids
+            write(record(data['id']), data)
+        write(binding, dict(id=ids[0], ids=ids) if len(ids) > 1 else dict(id=ids[0]))
+    print('Bound plan tasks ' + ', '.join(requested) + ' to ' + branch)
 
 
 def move(plan, done, task_id):
@@ -240,18 +267,17 @@ def write_text(path, content):
         stream.write(content)
 
 
-def complete(task_id, delegate=None):
+def complete_one(task_id):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
         if not data.get('merged'):
             raise ValueError('completion requires a verified merge receipt')
         if data.get('completed'):
-            reconcile_plan_workers(data, delegate=delegate)
             print('Plan task already completed: ' + task_id)
             return
         binding = Path(data['binding'])
-        if binding.exists() and json.loads(binding.read_text())['id'] != task_id:
+        if binding.exists() and task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('branch binding changed; preserve both tasks')
         if data.get('server') and Path(data['server']).exists():
             expression = "luaeval(\"require('agent_config_plan').complete(_A)\", " + json.dumps(json.dumps(data)) + ')'
@@ -272,12 +298,33 @@ def complete(task_id, delegate=None):
             # Done first: a retry recognizes the ID and cannot append twice.
             write_text(done, new_done)
             write_text(plan, new_plan)
-        if binding.exists():
-            binding.unlink()
         data['completed'] = True
         write(path, data)
-    reconcile_plan_workers(data, delegate=delegate)
     print('Completed plan task ' + task_id)
+
+
+def complete(task_id, delegate=None):
+    # Validate the whole explicit group before moving anything. Each member's
+    # receipt and completion remain durable if a later archive needs recovery.
+    with locked():
+        tasks = bound_tasks(task_id)
+        receipt = tasks[0].get('receipt')
+        if any(not task.get('merged') or not receipt or task.get('receipt') != receipt for task in tasks):
+            raise ValueError('completion requires a verified merge receipt for every associated task')
+        binding = Path(tasks[0]['binding'])
+        if binding.exists() and binding_ids(json.loads(binding.read_text())) != [task['id'] for task in tasks]:
+            raise ValueError('branch binding changed; preserve associated tasks')
+    for task in tasks:
+        complete_one(task['id'])
+    with locked():
+        tasks = bound_tasks(task_id)
+        binding = Path(tasks[0]['binding'])
+        if binding.exists():
+            if binding_ids(json.loads(binding.read_text())) != [task['id'] for task in tasks]:
+                raise ValueError('branch binding changed; preserve associated tasks')
+            binding.unlink()
+    for task in tasks:
+        reconcile_plan_workers(task, delegate=delegate)
 
 
 def finish_binding():
@@ -286,14 +333,17 @@ def finish_binding():
     if not binding.exists():
         return None
     with locked():
-        task_id = json.loads(binding.read_text())['id']
-        data = json.loads(record(task_id).read_text())
-        if data.get('binding') != str(binding) or data.get('branch') != branch or data.get('merged'):
+        ids = binding_ids(json.loads(binding.read_text()))
+        task_id = ids[0]
+        tasks = bound_tasks(task_id)
+        if [task['id'] for task in tasks] != ids or any(
+                task.get('binding') != str(binding) or task.get('branch') != branch or task.get('merged')
+                for task in tasks):
             raise ValueError('plan task/branch association disagrees; refusing finalization')
     return task_id
 
 
-def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
+def finish_record_one(task_id, default_ref, merge_sha, feature_sha=None):
     """Persist squash evidence before cleanup; never archive or release binding."""
     with locked():
         path = record(task_id)
@@ -311,7 +361,7 @@ def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
             if receipt and receipt.get('kind') == 'git-squash' and receipt['commit'] == merge_sha and receipt['default_ref'] == default_ref:
                 return 0
             raise ValueError('task already has different merge evidence')
-        if json.loads(binding.read_text())['id'] != task_id:
+        if task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('plan task/branch association disagrees')
         feature_sha = feature_sha or git('rev-parse', data['branch'] + '^{commit}').stdout.strip()
         parents = git('rev-list', '--parents', '-n', '1', merge_sha).stdout.split()
@@ -325,6 +375,13 @@ def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
         data.update(merged=True, receipt=dict(kind='git-squash', default_ref=default_ref,
                     commit=merge_sha, parent=parent, feature=feature_sha))
         write(path, data)
+    return 0
+
+
+def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
+    tasks = bound_tasks(task_id)
+    for task in tasks:
+        finish_record_one(task['id'], default_ref, merge_sha, feature_sha)
     return 0
 
 
@@ -372,7 +429,7 @@ def worker_association(primary, branch, task_id):
     for path in ledger.glob('*.json'):
         data = delegate['read'](path)
         if data.get('worktree') == worktree and data.get('branch') == branch.removeprefix('refs/heads/'):
-            if task_id and data.get('plan_task') != task_id:
+            if task_id and task_id not in worker_plan_ids(data):
                 continue
             matches.append(data['id'])
     if len(matches) != 1:
@@ -436,6 +493,9 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
     """Project completed, explicitly bound plan evidence into the worker ledger."""
     if not task.get('completed') or not task.get('merged'):
         raise ValueError('worker reconciliation requires completed plan evidence')
+    if any(not member.get('completed') or member.get('receipt') != task.get('receipt')
+           for member in bound_tasks(task['id'])):
+        raise ValueError('worker reconciliation requires all associated tasks completed')
     if delegate is None:
         delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
     context = delegate['repository']()
@@ -458,7 +518,7 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
         paths = [ledger / (worker_id + '.json')] if worker_id else sorted(ledger.glob('*.json'))
         for path in paths:
             worker = delegate['read'](path)
-            if worker.get('plan_task') != task['id'] or 'refs/heads/' + worker['branch'] != task['branch']:
+            if not set(worker_plan_ids(worker)).intersection(task.get('bound_ids', [task['id']])) or 'refs/heads/' + worker['branch'] != task['branch']:
                 if worker_id:
                     raise ValueError('worker and completed plan association disagree')
                 continue
@@ -589,7 +649,7 @@ def pull_request(url):
     return pr
 
 
-def bind_pr(task_id, url):
+def bind_pr_one(task_id, url):
     common, _, _ = context()
     # Require this repository's origin, not a similarly named branch elsewhere.
     origin = git('remote', 'get-url', 'origin').stdout.strip().removesuffix('.git')
@@ -602,7 +662,7 @@ def bind_pr(task_id, url):
         path = record(task_id)
         data = json.loads(path.read_text())
         binding = Path(data['binding'])
-        if binding.parent != common or json.loads(binding.read_text())['id'] != task_id:
+        if binding.parent != common or task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('plan task is not bound to this repository')
         if data.get('merged') or pr['head']['ref'] != data['branch'].removeprefix('refs/heads/'):
             raise ValueError('task is already merged or PR head differs from its bound branch')
@@ -620,6 +680,12 @@ def bind_pr(task_id, url):
     return 0
 
 
+def bind_pr(task_id, url):
+    for task in bound_tasks(task_id):
+        bind_pr_one(task['id'], url)
+    return 0
+
+
 def reconcile():
     # Work from durable records even after an external tool deletes the branch
     # or worktree. Neither deletion nor a latest selection proves a merge.
@@ -627,10 +693,11 @@ def reconcile():
     with locked():
         tasks = [json.loads(path.read_text()) for path in sorted(state().glob('*.json'))]
     for task in tasks:
+        task = json.loads(record(task['id']).read_text())
         if (not task.get('pr') or task.get('completed')
                 or Path(task['binding']).parent != common):
             continue
-        if not task.get('merged'):
+        if any(not member.get('merged') for member in bound_tasks(task['id'])):
             pr = pull_request(task['pr']['url'])
             association = task['pr']
             if not all(key in association for key in ('repository', 'branch', 'head')):
@@ -650,14 +717,16 @@ def reconcile():
                 data = json.loads(path.read_text())
                 if data.get('pr') != task['pr']:
                     raise ValueError('PR association changed during verification')
+                tasks_in_branch = bound_tasks(task['id'])
                 binding = Path(data['binding'])
-                if binding.exists() and json.loads(binding.read_text())['id'] != task['id']:
-                    raise ValueError('branch binding changed; preserve both tasks')
-                data.update(merged=True, receipt=dict(kind='github-pr', url=pr['html_url'],
-                            id=pr['id'], merged_at=pr['merged_at'], commit=pr['merge_commit_sha']))
-                write(path, data)
-                if binding.exists():
-                    binding.unlink()
+                if binding.exists() and binding_ids(json.loads(binding.read_text())) != [item['id'] for item in tasks_in_branch]:
+                    raise ValueError('branch binding changed; preserve associated tasks')
+                if any(item.get('pr') != task['pr'] for item in tasks_in_branch):
+                    raise ValueError('associated tasks have different PR evidence')
+                for item in tasks_in_branch:
+                    item.update(merged=True, receipt=dict(kind='github-pr', url=pr['html_url'],
+                                id=pr['id'], merged_at=pr['merged_at'], commit=pr['merge_commit_sha']))
+                    write(record(item['id']), item)
         try:
             complete(task['id'])
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -692,10 +761,10 @@ def command(action, args):
         return finish_success(args[0])
     if action == 'finish':
         return finish(args)
+    if action == 'bind' and args:
+        bind(args)
+        return 0
     if len(args) != 1:
         raise ValueError('Usage: agent-task ' + action + ' TASK_ID')
-    if action == 'bind':
-        bind(args[0])
-    else:
-        complete(args[0])
+    complete(args[0])
     return 0

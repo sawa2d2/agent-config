@@ -26,7 +26,7 @@ def progress(data):
             action = available[identity]
             if action.get('worker'):
                 worker = cockpit_actions.worker(value['origin'], action['worker'])
-                if worker.get('plan_task') != data['id']:
+                if not set(plans.worker_plan_ids(worker)).intersection(data.get('bound_ids', [data['id']])):
                     raise ValueError('Action worker belongs to a different plan task')
             selected.append(action)
         category = {'needs-decision': 'decision', 'needs-verification': 'verification'}.get(value['state'])

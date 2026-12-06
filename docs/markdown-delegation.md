@@ -114,15 +114,21 @@ trailing blank separators stay in the plan. `DONE_FILE` overrides the
 `~/cockpit-workspace/done.md` default. This is an explicit CLI action; manually checking a box in
 Vim does not archive it automatically.
 
-Git selections within one top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
+Git selections touching a top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
 task identity. On submission the editor appends `<!-- agent-task:ID -->` to that
 item, preserving its text and children. A previously clean plan buffer saves
 the marker; existing unsaved edits remain unsaved. Save those edits to retain
 the identity after editor exit. Continuation text, nested bullets and partial selections
 retain the owning top-level item's ID and whole subtree boundaries; only the selected
-text is sent. Adjacent top-level bullets remain separate tasks. Arbitrary prose,
-multiple-item selections and directory work
-are not automatically associated with a task. The selected item's originating
+text is sent. Adjacent top-level bullets remain separate tasks. Arbitrary prose
+and directory work are not automatically associated with a task. A selection crossing
+eligible bullets carries a separate ID for each owning bullet, in source order.
+The `completion` metadata remains an object for one owner and is an array for
+multiple owners; the selected text and its boundaries stay unchanged. IDs do
+not establish branch mappings: explicitly associate a task with its authorized
+worker before delegation. The coordinator may implement several items together
+and explicitly associate their IDs with one branch. Sending items together never
+creates that association; finalization cannot archive unassociated items. The selected item's originating
 canonical plan path, `DONE_FILE` destination (or `~/cockpit-workspace/done.md`), repository and
 editor address are retained under the existing XDG state directory. No whole
 plan snapshot is stored. IDs distinguish even identical task text.
@@ -141,9 +147,12 @@ option. No latest-selection lookup or prose matching is performed. Directory
 mode rejects `--plan-task`; it grants no Git authorization. Other delegate types
 still require explicit `agent-task bind ID` in the assigned branch. This
 explicit association is stored in the repository's shared Git metadata and
-survives worktree deletion. Binding a different item to the same branch, or
-binding an item to a different repository/branch, fails instead of guessing.
-This does not grant merge permission.
+survives worktree deletion. Repeat `--plan-task ID` to delegate multiple explicitly
+chosen IDs to one branch, or run `agent-task bind ID1 ID2` in the assigned branch.
+Binding adds only the supplied IDs to the existing association; retries reuse
+them. Binding an item to a different repository/branch fails. This does not grant
+merge permission. The worker ledger retains `plan_task` as the first ID for
+compatibility and `plan_tasks` as the full explicit list.
 
 When the user explicitly corrects an unbound task's target repository, preserve
 its ID and source with `agent-task retarget ID /correct/repo`, then launch
@@ -155,7 +164,9 @@ update the plan's routing block explicitly if future selections should use it.
 After the user sends a leading standalone `/a` or `$a` command, the finalizer uses normal
 `gfinish -y -m "branch summary"`, with its usual return to the primary worktree.
 The integrated dotfiles gfinish asks `agent-task finish-binding` for the explicit
-ID before merging. After the default-branch push succeeds (or local merge succeeds
+anchor ID before merging, preserving the installed gfinish interface. Its
+callbacks resolve all explicitly associated IDs through durable records. After
+the default-branch push succeeds (or local merge succeeds
 in explicitly authorized offline mode), it calls
 `agent-task finish-record ID refs/heads/DEFAULT MERGE_SHA` before any feature
 cleanup. This durably records the actual squash commit, its parent and feature
@@ -164,7 +175,11 @@ and the squash result tree against Git's merge of the parent and feature.
 Recording does not archive or remove the binding. Recording errors stop cleanup
 and print a command to retry recording. `agent-task finish-success ID` archives
 only after full success. If later cleanup fails, `agent-task complete ID` can
-recover archival using the receipt without rerunning the merge.
+recover archival using the receipt without rerunning the merge. Every associated
+item must have the same verified receipt before archival starts. If archival
+stops partway, completed items and receipts remain durable; retrying with any
+associated ID completes the group without duplicating history. The binding and
+worker finalization remain pending until all associated items are complete.
 Approval-marker validation remains in gfinish. Cancellation, failed merge/push,
 worker completion, checks, commits and pushes do not archive anything. Without
 agent-task installed, or without a binding, gfinish continues normally; a present

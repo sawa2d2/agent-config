@@ -541,6 +541,25 @@ for subdir in ('.', 'docs with spaces'):
     assert task['plan_task'] == identity
     assert plan.read_bytes() == before  # startup/report never archive
     call('--repo', str(plan_repo), '--plan-task', identity, 'feat/reused-plan', 'explicit task', cwd=cockpit, ok=False)
+# Repeated explicit options associate multiple request identities to one worker.
+plan.write_text(plan.read_text() + '- grouped one\n- grouped two\n')
+request.update(lines=plan.read_text().splitlines(), start=[7, 0], end=[8, 0])
+prepared = task_command('prepare', dict(request=request))
+items = task_command('send', dict(request=request, reviewed=prepared, confirmed=True))['completion']
+lines = plan.read_text().splitlines()
+for item in items:
+    lines[item['start']] += ' <!-- agent-task:' + item['id'] + ' -->'
+plan.write_text('\n'.join(lines) + '\n')
+ids = [item['id'] for item in items]
+before = plan.read_bytes()
+call('--repo', str(plan_repo), '--plan-task', ids[0], '--plan-task', ids[1],
+     'feat/grouped-plan', 'explicit grouped task', cwd=cockpit, extra={'EXPECTED_PLAN_ID': ids[0]})
+task = next(t for t in listing(plan_repo) if t['branch'] == 'feat/grouped-plan')
+assert task['plan_task'] == ids[0] and task['plan_tasks'] == ids
+records = {p.stem: json.loads(p.read_text()) for p in (base / 'plan-state/agent-config/plan-tasks').glob('*.json')}
+assert all(records[i]['bound_ids'] == ids and not records[i].get('completed') for i in ids)
+assert json.loads(Path(records[ids[0]]['binding']).read_text())['ids'] == ids
+assert plan.read_bytes() == before
 call('--cwd', str(cockpit), '--plan-task', identity, 'task', ok=False)
 print('PASS: Codex delegation launch, explicit repository selection, lifecycle, shared state and failures (fake agents/tmux)')
 PY

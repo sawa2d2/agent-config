@@ -108,10 +108,20 @@ def routing(path):
 def send(task, completion=None):
     # The editor owns the persistent ACP chat. This command only revalidates
     # routing and returns content; it never launches an agent or delivers input.
-    association = ("\nPlan task identity: " + completion['id'] +
-                   ". Pass `--plan-task " + completion['id'] +
-                   "` to the authorized codex-delegate invocation (other agents: explicitly bind this ID). Save the plan marker first. "
-                   "Finalize only after a leading /a or $a command resolves to this assigned repository/branch, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
+    if isinstance(completion, list):
+        association = ("\nSelected plan task identities (source line, 1-based):\n" +
+                       "\n".join(f"- line {item['start'] + 1}: {item['id']}" for item in completion) +
+                       "\nThese IDs identify separate owning bullets, not branch mappings. "
+                       "The coordinator may implement several items in one branch by explicitly associating their IDs. "
+                       "Do not infer that association merely from this selection. Pass repeated --plan-task ID options "
+                       "or use agent-task bind ID [ID ...] for the chosen group. "
+                       "Save the corresponding markers before delegation. Finalize only the explicitly "
+                       "bound items together through the existing authorized agent-task finish flow.\n")
+    else:
+        association = ("\nPlan task identity: " + completion['id'] +
+                       ". Pass `--plan-task " + completion['id'] +
+                       "` to the authorized codex-delegate invocation (other agents: explicitly bind this ID). Save the plan marker first. "
+                       "Finalize only after a leading /a or $a command resolves to this assigned repository/branch, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
     return dict(content=(INTRO + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization")},

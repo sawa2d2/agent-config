@@ -473,10 +473,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
         if not ok then failed(target, entry, err); return end
         -- Our own marker insertion must not invalidate another rapid selection.
         local original = request.editor_lines
-        local updated = vim.deepcopy(original)
-        local row = result.completion.start + 1
-        local marker = ' <!-- agent-task:' .. result.completion.id .. ' -->'
-        if not updated[row]:find(marker, 1, true) then updated[row] = updated[row] .. marker end
+        local updated = require('agent_config_plan').marked(original, result.completion)
         for _, conversation in pairs(conversations) do
           for _, queued in ipairs(conversation._cockpit.queue) do
             local other = queued.request

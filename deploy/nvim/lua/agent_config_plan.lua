@@ -39,17 +39,34 @@ local function buffer(path)
   return b
 end
 
-function M.mark(request, task)
-  local b = buffer(task.source)
+-- Apply every identity to one snapshot before changing the live buffer.
+function M.marked(lines, tasks)
+  local updated = vim.deepcopy(lines)
+  for _, task in ipairs(tasks.id and { tasks } or tasks) do
+    local i = task.start + 1
+    local marker = ' <!-- agent-task:' .. task.id .. ' -->'
+    local existing = updated[i]:match(' <!%-%- agent%-task:([0-9a-f]+) %-%->$')
+    if existing and existing ~= task.id then
+      error('Plan identity changed during submission; review the selection again')
+    end
+    if not existing then updated[i] = updated[i] .. marker end
+  end
+  return updated
+end
+
+function M.mark(request, tasks)
+  local first = tasks.id and tasks or tasks[1]
+  local b = buffer(first.source)
   local dirty = vim.bo[b].modified
   local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
   if not vim.deep_equal(lines, request.editor_lines or request.lines) then
     error('Plan buffer changed during submission; review the selection again')
   end
-  local i = task.start + 1
-  local marker = ' <!-- agent-task:' .. task.id .. ' -->'
-  if not lines[i]:find(marker, 1, true) then
-    vim.api.nvim_buf_set_lines(b, i - 1, i, false, { lines[i] .. marker })
+  local updated = M.marked(lines, tasks)
+  if not vim.deep_equal(lines, updated) then
+    for i, line in ipairs(updated) do
+      if line ~= lines[i] then vim.api.nvim_buf_set_lines(b, i - 1, i, false, { line }) end
+    end
     if not dirty then
       vim.api.nvim_buf_call(b, function() vim.cmd('silent update') end)
     end

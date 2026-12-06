@@ -269,6 +269,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             'close-plan-tabs-first', 'close-plan-tabs-last',
             'close-plan-tabs-unsaved', 'close-plan-tabs-unsaved-other')])
 
+    def test_multi_plan_queue(self):
+        self.headless_nvim([('bob', case) for case in ('multi-plan', 'multi-plan-dirty')])
+
     def headless_nvim(self, selected_cases=None):
         (self.base / 'agent-task').symlink_to(CLI)
         (self.base / 'codex-delegate').symlink_to(ROOT / 'bin/codex-delegate')
@@ -347,7 +350,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
+                expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
                 if scenario == 'approval':
                     expected_prompts = 8
                 if scenario == 'next-message':

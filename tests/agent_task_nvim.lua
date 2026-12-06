@@ -731,6 +731,66 @@ vim.fn.setreg('"', 'register stays')
 vim.fn.setreg('a', 'named register stays')
 local original, original_lines = source()
 vim.api.nvim_win_set_cursor(0, { 6, 7 })
+if scenario == 'multi-plan' or scenario == 'multi-plan-dirty' then
+  vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = nil
+  keys('VgD')
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
+  assert(chat.current_request)
+  vim.api.nvim_set_current_win(editor)
+  local plan = vim.fn.bufadd(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
+  vim.fn.bufload(plan)
+  vim.api.nvim_win_set_buf(editor, plan)
+  local existing = string.rep('a', 32)
+  local lines = { '# Tasks', '```agent-target', 'path: ' .. vim.env.TASK_REPO, '```',
+    '- First', '- Second <!-- agent-task:' .. existing .. ' -->', '- Third' }
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+  vim.cmd('write!')
+  if scenario == 'multi-plan-dirty' then
+    table.insert(lines, 'unsaved unrelated text')
+    vim.api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+  end
+  local disk = vim.fn.readfile(vim.api.nvim_buf_get_name(plan))
+  vim.api.nvim_win_set_cursor(editor, { 5, 0 })
+  keys('VjjgD')
+  wait_for(function() return #chat._cockpit.queue == 2 and chat._cockpit.queue[2].state == 'Queued' end)
+  local marked = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
+  local ids = {}
+  for row = 5, 7 do
+    local id = assert(marked[row]:match('agent%-task:([0-9a-f]+)'))
+    assert(not ids[id], 'Separate owning bullets need separate IDs')
+    ids[id] = true
+    assert(chat._cockpit.queue[2].content:find(id, 1, true))
+  end
+  assert(marked[6] == lines[6], 'Existing marker must remain unchanged')
+  if scenario == 'multi-plan-dirty' then
+    assert(vim.bo[plan].modified and marked[8] == 'unsaved unrelated text')
+    assert(vim.deep_equal(disk, vim.fn.readfile(vim.api.nvim_buf_get_name(plan))))
+  else
+    assert(not vim.bo[plan].modified)
+    assert(vim.deep_equal(marked, vim.fn.readfile(vim.api.nvim_buf_get_name(plan))))
+  end
+  local payload = table.concat({ lines[5], lines[6], lines[7] }, '\n')
+  assert(chat._cockpit.queue[2].content:find('Selected text:\n' .. payload, 1, true))
+  vim.api.nvim_set_current_win(editor)
+  vim.api.nvim_win_set_cursor(editor, { 5, 0 })
+  keys('VjjgD')
+  wait_for(function() return #chat._cockpit.queue == 3 and chat._cockpit.queue[3].state == 'Queued' end)
+  assert(vim.deep_equal(marked, vim.api.nvim_buf_get_lines(plan, 0, -1, false)))
+  assert(#vim.fn.glob(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/*.json', false, true) == 3)
+  vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/release-previous')
+  wait_for(function() return #chat._cockpit.queue == 0 and not chat.current_request end)
+  local prompts = {}
+  for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+    local event = vim.json.decode(line)
+    if event.method == 'session/prompt' then table.insert(prompts, vim.inspect(event.params.prompt)) end
+  end
+  assert(#prompts == 3)
+  for id in pairs(ids) do
+    assert(prompts[2]:find(id, 1, true) and prompts[3]:find(id, 1, true))
+  end
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'request-queue' or scenario == 'request-rapid' or scenario:find('queue-', 1, true) == 1 then
   vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = nil
   -- Hold an actual ACP prompt open before selecting two additional plan tasks.

@@ -416,7 +416,9 @@ git('branch', '-D', branch)
                 task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
                 self.assertEqual(task['completion']['id'], original['id'])
                 request['end'] = [11, 1]
-                self.assertIsNone(json.loads(self.cli('prepare', data=dict(request=request)).stdout)['completion'])
+                crossed = json.loads(self.cli('prepare', data=dict(request=request)).stdout)['completion']
+                self.assertEqual([item['start'] for item in crossed], [5, 11])
+                self.assertEqual(crossed[0]['id'], original['id'])
                 _, adjacent = self.selected(index=7)
                 self.assertNotEqual(adjacent['id'], original['id'])
                 self.assertEqual((adjacent['start'], adjacent['end']), (11, 12))
@@ -424,6 +426,188 @@ git('branch', '-D', branch)
                 self.assertTrue(new_plan.endswith(root + '\n'))
                 self.assertNotIn('continuation', new_plan)
                 self.assertIn('  - child\n    - grandchild\n  - child sibling\n', new_done)
+
+    def test_multi_bullet_selection_reuses_ids_and_finalizes_only_bound_item(self):
+        self.plan.write_text('## Tasks\n- one\n- [ ] two\n- three\n')
+        request, first = self.selected()
+        self.mark(first)
+        request.update(lines=self.plan.read_text().splitlines(), start=[5, 0], end=[7, 0])
+        def send():
+            task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+            sent = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
+            self.assertEqual(task['prompt'], '\n'.join(request['lines'][5:8]))
+            self.assertTrue(sent['content'].endswith('Selected text:\n' + task['prompt']))
+            for item in sent['completion']:
+                self.assertIn(item['id'], sent['content'])
+            self.assertIn('not branch mappings', sent['content'])
+            return sent['completion']
+        items = send()
+        ids = [item['id'] for item in items]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(ids[0], first['id'])
+        for item in items[1:]:
+            self.mark(item)
+        marked = self.plan.read_text()
+        request['lines'] = marked.splitlines()
+        self.assertEqual([item['id'] for item in send()], ids)
+        self.assertEqual(self.plan.read_text(), marked)
+        self.assertEqual(self.cli('finish-binding').stdout.strip(), '')
+        self.cli('complete', ids[1], ok=False)
+        self.cli('bind', ids[0])
+        self.cli('finish', '-y', '-m', 'selected first only')
+        remaining = self.plan.read_text()
+        self.assertNotIn(ids[0], remaining)
+        for task_id in ids[1:]:
+            self.assertIn(task_id, remaining)
+            self.assertNotIn(task_id, self.done.read_text())
+            self.cli('complete', task_id, ok=False)
+
+    def grouped(self):
+        self.plan.write_text('## Tasks\n- one\n- two\n- unrelated\n')
+        items = []
+        for index in (1, 2, 3):
+            _, item = self.selected(index=index)
+            self.mark(item)
+            items.append(item['id'])
+        self.cli('bind', *items[:2])
+        self.cli('bind', items[1], items[0])  # Repeating does not reorder or duplicate.
+        self.assertEqual(self.cli('finish-binding').stdout.strip(), items[0])
+        return items
+
+    def test_explicit_group_finalizes_only_associated_items(self):
+        ids = self.grouped()
+        before = self.plan.read_text()
+        self.cli('complete', ids[1], ok=False)
+        self.assertEqual(self.plan.read_text(), before)
+        worker = self.worker(ids[0])
+        data = json.loads(worker.read_text())
+        data['plan_tasks'] = ids[:2]
+        worker.write_text(json.dumps(data))
+        self.cli('finish', '-y', '-m', 'grouped implementation')
+        for identity in ids[:2]:
+            self.assertNotIn(identity, self.plan.read_text())
+            self.assertEqual(self.done.read_text().count(identity), 1)
+            self.cli('complete', identity)
+            self.cli('finish-success', identity)
+        records = {item['id']: item for item in json.loads(self.cli('list').stdout)}
+        self.assertEqual(records[ids[0]]['receipt'], records[ids[1]]['receipt'])
+        self.assertTrue(records[ids[0]]['completed'] and records[ids[1]]['completed'])
+        self.assertNotIn('binding', records[ids[2]])
+        self.assertIn(ids[2], self.plan.read_text())
+        self.assertNotIn(ids[2], self.done.read_text())
+        self.assertIn('finalized', json.loads(worker.read_text()))
+        for identity in ids[:2]:
+            self.assertEqual(self.done.read_text().count(identity), 1)
+
+    def test_group_archive_recovery_keeps_receipts_and_worker_pending(self):
+        ids = self.grouped()
+        worker = self.worker(ids[0])
+        marker = ' <!-- agent-task:' + ids[1] + ' -->'
+        self.plan.write_text(self.plan.read_text().replace(marker, ''))
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('plan completion pending', result.stdout)
+        records = {item['id']: item for item in json.loads(self.cli('list').stdout)}
+        self.assertTrue(records[ids[0]]['completed'])
+        self.assertNotIn('completed', records[ids[1]])
+        self.assertEqual(records[ids[0]]['receipt'], records[ids[1]]['receipt'])
+        self.assertTrue(Path(records[ids[0]]['binding']).exists())
+        self.assertNotIn('finalized', json.loads(worker.read_text()))
+        self.cli('reconcile-worker', 'a' * 32, ok=False)
+        self.plan.write_text(self.plan.read_text().replace('- two', '- two' + marker))
+        self.cli('complete', ids[1])
+        self.cli('complete', ids[0])
+        self.cli('reconcile-worker', 'a' * 32)
+        self.assertFalse(Path(records[ids[0]]['binding']).exists())
+        for identity in ids[:2]:
+            self.assertEqual(self.done.read_text().count(identity), 1)
+        self.assertIn(ids[2], self.plan.read_text())
+
+    def test_group_receipts_retry_after_partial_recording_and_cleanup_failure(self):
+        ids = self.grouped()
+        merge = self.squash()
+        # Simulate interruption between the durable writes for individual IDs.
+        import plan_completion as plans
+        from unittest.mock import patch
+        original = plans.write
+        def interrupted(path, data):
+            if data.get('id') == ids[1] and data.get('merged'):
+                raise OSError('interrupted receipt write')
+            original(path, data)
+        with patch.dict(os.environ, self.env), patch.object(plans, 'write', interrupted), patch.object(plans, 'git', side_effect=lambda *a, **kw: subprocess.run(['git', *a], cwd=self.repo, env=self.env, text=True, capture_output=True, check=kw.get('check', True))):
+            with self.assertRaisesRegex(OSError, 'interrupted receipt'):
+                plans.finish_record(ids[0], 'refs/heads/main', merge)
+        self.cli('complete', ids[0], ok=False)
+        self.cli('finish-record', ids[0], 'refs/heads/main', merge)
+        self.cli('finish-record', ids[1], 'refs/heads/main', merge)
+        self.git('switch', '-q', 'fix/fixture')
+        self.cli('bind', ids[2], ok=False)
+        self.git('switch', '-q', 'main')
+        records = {item['id']: item for item in json.loads(self.cli('list').stdout)}
+        binding = Path(records[ids[0]]['binding'])
+        original_binding = binding.read_text()
+        before = self.plan.read_text(), self.done.read_text()
+        binding.write_text(json.dumps(dict(id=ids[0], ids=ids)))
+        self.cli('complete', ids[1], ok=False)
+        self.assertEqual((self.plan.read_text(), self.done.read_text()), before)
+        binding.write_text(original_binding)
+        self.cli('complete', ids[1])
+        for identity in ids[:2]:
+            self.assertEqual(self.done.read_text().count(identity), 1)
+        self.assertIn(ids[2], self.plan.read_text())
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
+    def test_real_external_finish_explicit_group(self):
+        ids = self.grouped()
+        (self.bin / 'gfinish').unlink()
+        (self.bin / 'gfinish').symlink_to(os.environ['REAL_GFINISH'])
+        remote = self.base / 'remote.git'
+        self.git('init', '--bare', '-q', '-b', 'main', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-q', 'origin', 'main', 'HEAD')
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'approval')
+        self.cli('finish', '-y', ok=False)
+        self.assertNotIn(ids[0], self.done.read_text())
+        self.env.pop('AGENT_APPROVAL_DIR')
+        # Isolated human CLI success; no agent approval marker is fabricated.
+        self.cli('finish', '-y', '-m', 'grouped fixture squash')
+        for identity in ids[:2]:
+            self.assertEqual(self.done.read_text().count(identity), 1)
+        self.assertIn(ids[2], self.plan.read_text())
+
+    def test_pr_group_reconciles_together(self):
+        self.github_fixture()
+        ids = self.grouped()
+        self.cli('bind-pr', ids[1], self.pr_url)
+        self.cli('reconcile')
+        self.assertNotIn(ids[0], self.done.read_text())
+        self.pr.update(state='closed', merged=True, merged_at='2026-12-05T01:00:00Z', merge_commit_sha='a' * 40)
+        self.pr_file.write_text(json.dumps(self.pr))
+        # Recover an interruption after only the anchor receipt was persisted.
+        path = self.base / 'state/agent-config/plan-tasks' / (ids[0] + '.json')
+        first = json.loads(path.read_text())
+        first.update(merged=True, receipt=dict(kind='github-pr', url=self.pr['html_url'],
+                     id=self.pr['id'], merged_at=self.pr['merged_at'], commit=self.pr['merge_commit_sha']))
+        path.write_text(json.dumps(first))
+        self.cli('reconcile')
+        self.cli('reconcile')
+        for identity in ids[:2]:
+            self.assertEqual(self.done.read_text().count(identity), 1)
+        self.assertIn(ids[2], self.plan.read_text())
+
+    def test_multi_selection_uses_owners_and_excludes_half_open_next_root(self):
+        self.plan.write_text('## Tasks\n- one\n  continuation\n  - nested\n'
+                             '- two\n  - child\n    detail\n- three\n')
+        request, first = self.selected(index=2)
+        self.mark(first)
+        request.update(lines=self.plan.read_text().splitlines(), kind='character',
+                       start=[6, 3], end=[11, 0])
+        task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.assertEqual([(item['start'], item['end']) for item in task['completion']], [(5, 8), (8, 11)])
+        self.assertEqual(task['completion'][0]['id'], first['id'])
+        self.assertEqual(task['prompt'], 'ontinuation\n  - nested\n- two\n  - child\n    detail\n')
+        request['end'] = [11, 2]
+        task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.assertEqual([item['start'] for item in task['completion']], [5, 8, 11])
 
     def test_text_outside_eligible_bullet_has_no_task_identity(self):
         request, _ = self.selected()
@@ -850,11 +1034,11 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         self.assertEqual(self.git('branch', '--show-current'), 'main')
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), original)
 
-    def test_only_one_real_plan_item_can_supply_an_identity(self):
+    def test_only_real_plan_items_can_supply_identities(self):
         request, _ = self.selected()
         request.update(start=[5, 0], end=[8, 0])
         result = self.cli('prepare', data=dict(request=request))
-        self.assertIsNone(json.loads(result.stdout)['completion'])
+        self.assertEqual([item['start'] for item in json.loads(result.stdout)['completion']], [5, 8])
         request.update(lines=request['lines'][:5] + ['```markdown', '- [ ] example', '```'],
                        start=[6, 0], end=[6, 0])
         result = self.cli('prepare', data=dict(request=request))
@@ -878,7 +1062,7 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         self.assertNotEqual(second['id'], data['id'])
         self.cli('bind', second['id'])
 
-    def test_binding_rejects_other_repository_and_different_task(self):
+    def test_binding_rejects_other_repository_or_branch_and_accepts_explicit_addition(self):
         _, data = self.selected()
         self.mark(data)
         other = self.base / 'other'
@@ -889,6 +1073,11 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         self.assertNotEqual(result.returncode, 0)
         self.cli('bind', data['id'])
         _, second = self.selected(index=4)
+        self.cli('bind', second['id'])
+        records = {item['id']: item for item in json.loads(self.cli('list').stdout)}
+        self.assertEqual(records[data['id']]['bound_ids'], [data['id'], second['id']])
+        self.git('switch', '-qc', 'fix/other')
+        self.cli('bind', data['id'], ok=False)
         self.cli('bind', second['id'], ok=False)
 
     def test_reselection_retains_identity_after_unrelated_lines_move(self):

@@ -114,6 +114,14 @@ class Progress(unittest.TestCase):
         self.set(state='needs-verification', actor='user', actions=[action['id']], origin=str(self.origin))
         self.assertIn('Progress: needs-verification', self.project())
         self.assertNotIn('Progress: done', self.project())
+        data['plan_task'] = 'b' * 32
+        data['plan_tasks'] = ['b' * 32, self.identity]
+        path.write_text(json.dumps(data))
+        self.assertIn('Progress: needs-verification', self.project())
+        data['plan_tasks'] = ['b' * 32]
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'different plan'):
+            self.project()
 
     def test_done_requires_existing_completion_record(self):
         self.set()
