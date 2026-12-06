@@ -106,8 +106,42 @@ def command(request):
                     item['window'] = window(name, item['worker']) if item.get('worker') else None
                     items.append(item)
         return items
+    if op == 'jump':
+        name = origin(request)
+        item_id = request.get('id', '')
+        if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):
+            raise ValueError('An exact action ID is required')
+        item = read(Path(name + '.actions') / (item_id + '.json'))
+        if item['origin'] != name or item['id'] != item_id or item['status'] != 'open':
+            raise ValueError('Action origin or status changed; refresh before opening worker')
+        if request.get('worker') != item.get('worker'):
+            raise ValueError('Action worker association changed; refresh before opening worker')
+        if not item.get('worker'):
+            raise ValueError('No explicitly associated worker for this action')
+        task = worker(name, item['worker'])
+        pane = task.get('pane', '')
+        if task.get('finalized') or not re.fullmatch(r'%[0-9]+', pane) or not task.get('tmux_server'):
+            raise ValueError('Associated worker pane is unavailable')
+        # Use the same exact server/task ownership as window(), plus the live
+        # pane identity. Recheck inside tmux before changing focus.
+        checks = [f"#{{==:#{{pid}},{task['tmux_server']}}}",
+                  f"#{{==:#{{@codex_delegate_task}},{task['id']}}}",
+                  f"#{{==:#{{pane_id}},{pane}}}", '#{==:#{pane_dead},0}']
+        if task.get('pane_pid'):
+            checks.append(f"#{{==:#{{pane_pid}},{task['pane_pid']}}}")
+        condition = checks[0]
+        for check in checks[1:]:
+            condition = '#{&&:' + condition + ',' + check + '}'
+        result = subprocess.run(['tmux', 'if-shell', '-F', '-t', pane, condition,
+                                 f'select-pane -t {pane} ; select-window -t {pane} ; '
+                                 f'switch-client -t {pane} ; display-message -p opened',
+                                 'display-message -p unavailable'],
+                                capture_output=True, text=True, timeout=2)
+        if result.returncode or result.stdout.strip() != 'opened':
+            raise ValueError('Associated worker pane is absent, stale or inaccessible')
+        return dict(opened=True)
     if op not in ('set', 'resolve', 'claim', 'sent'):
-        raise ValueError('Action op must be set, resolve, list, claim or sent')
+        raise ValueError('Action op must be set, resolve, list, jump, claim or sent')
     name = origin(request)
     item_id = request.get('id') or (uuid.uuid4().hex if op == 'set' else '')
     if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):

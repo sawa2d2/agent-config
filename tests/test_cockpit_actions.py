@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -134,6 +135,75 @@ class Actions(unittest.TestCase):
             path.write_text(json.dumps(task))
             self.assertEqual(call(**listing), [])
             self.assertEqual({p.name: p.read_bytes() for p in Path(str(origin) + '.actions').glob('*.json')}, records)
+
+    @unittest.skipUnless(shutil.which('tmux'), 'tmux is required')
+    def test_jump_exact_action_worker_pane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            socket = str(base / 'tmux.sock')
+            def tmux(*args):
+                return subprocess.check_output(['tmux', '-S', socket, *args], text=True).strip()
+            tmux('new-session', '-d', '-s', 'actions')
+            self.addCleanup(subprocess.run, ['tmux', '-S', socket, 'kill-server'], capture_output=True)
+            client = subprocess.Popen(['tmux', '-S', socket, '-C', 'attach-session', '-t', 'actions'],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(client.stdin.close)
+            self.addCleanup(client.stdout.close)
+            self.addCleanup(client.stderr.close)
+            self.addCleanup(client.wait)
+            self.addCleanup(client.terminate)
+            while not client.stdout.readline().startswith('%session-changed'):
+                self.assertIsNone(client.poll())
+            original = tmux('display-message', '-p', '-t', 'actions', '#{pane_id}')
+            tmux('new-session', '-d', '-s', 'worker')
+            pane = tmux('split-window', '-d', '-t', 'worker', '-P', '-F', '#{pane_id}')
+            task_id = 'a' * 32
+            tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', task_id)
+            server = tmux('display-message', '-p', '-t', pane, '#{pid}')
+            pane_pid = tmux('display-message', '-p', '-t', pane, '#{pane_pid}')
+            origin = base / 'origin.json'
+            origin.write_text(json.dumps(dict(workspace=directory, adapter='codex', session='owner')))
+            refs = Path(str(origin) + '.workers')
+            refs.mkdir()
+            (refs / (task_id + '.json')).write_text(json.dumps(dict(repo=directory, id=task_id)))
+            ledger = base / '.codex-tasks'
+            ledger.mkdir()
+            task = dict(id=task_id, ocp_origin=str(origin), pane=pane, tmux_server=server, pane_pid=pane_pid)
+            task_path = ledger / (task_id + '.json')
+            task_path.write_text(json.dumps(task))
+            env = dict(os.environ, TMUX=socket + ',' + server + ',0')
+            def call(ok=True, **request):
+                result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'], input=json.dumps(dict(origin=str(origin), **request)),
+                                        capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
+                return json.loads(result.stdout)
+            item = call(op='set', title='Open worker', category='manual', request='Inspect worker', worker=task_id)
+            call(False, op='jump', id=item['id'], worker='b' * 32)
+            before = (Path(str(origin) + '.actions') / (item['id'] + '.json')).read_bytes()
+            self.assertTrue(call(op='jump', id=item['id'], worker=task_id)['opened'])
+            self.assertEqual(tmux('display-message', '-p', '-t', 'worker', '#{pane_id}'), pane)
+            self.assertEqual(tmux('list-clients', '-F', '#{session_name}'), 'worker')
+            def rejected():
+                tmux('switch-client', '-t', 'actions')
+                tmux('select-window', '-t', original)
+                call(False, op='jump', id=item['id'], worker=task_id)
+                self.assertEqual(tmux('display-message', '-p', '-t', 'actions', '#{pane_id}'), original)
+                self.assertEqual(tmux('list-clients', '-F', '#{session_name}'), 'actions')
+            for key, value in (('tmux_server', '0'), ('pane_pid', '0'), ('pane', '%99999999'), ('ocp_origin', '/wrong/origin'), ('finalized', True)):
+                task_path.write_text(json.dumps(dict(task, **{key: value})))
+                rejected()
+            task_path.write_text(json.dumps(task))
+            tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', 'b' * 32)
+            rejected()
+            tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', task_id)
+            tmux('set-option', '-w', '-t', pane, 'remain-on-exit', 'on')
+            tmux('respawn-pane', '-k', '-t', pane, 'exit 0')
+            task['pane_pid'] = tmux('display-message', '-p', '-t', pane, '#{pane_pid}')
+            task_path.write_text(json.dumps(task))
+            rejected()
+            self.assertEqual((Path(str(origin) + '.actions') / (item['id'] + '.json')).read_bytes(), before)
+            absent = call(op='set', title='No worker', category='manual', request='No association')
+            self.assertIn('No explicitly associated worker', call(False, op='jump', id=absent['id'])['error'])
 
 
 

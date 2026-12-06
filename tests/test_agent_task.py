@@ -236,6 +236,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'action-approvals')
         self.headless_nvim([('codex', 'actions')])
 
+    def test_action_required_waiting(self):
+        self.env['TASK_ACTION_CASE'] = 'waiting'
+        self.test_action_required()
+
     def test_automatic_worker_logs(self):
         self.headless_nvim([('codex', 'worker-logs')])
 
@@ -368,7 +372,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                              'Closing the editor must not control tmux workers')
                 command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
                            'claude_code': 'claude-agent-acp'}[choice]
-                self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' else command)
+                self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' and self.env.get('TASK_ACTION_CASE') != 'waiting' else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
                 settings = [event['params'] for event in events if event['method'] == 'session/set_config_option']
@@ -386,7 +390,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if scenario == 'actions':
                     self.assertEqual(methods.count('session/new'), 1)
                     self.assertEqual(methods.count('session/load'), 2, events)
-                    self.assertEqual(methods.count('session/prompt'), 9, events)
+                    self.assertEqual(methods.count('session/prompt'), 2 if self.env.get('TASK_ACTION_CASE') == 'waiting' else 9, events)
                     continue
                 if scenario.startswith('restart-'):
                     self.assertEqual(methods.count('session/new'), 3 if scenario == 'restart-create' else 0)

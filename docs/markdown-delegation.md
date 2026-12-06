@@ -552,16 +552,17 @@ while worker logs stay below the conversation. Entries cover all exact
 origins in this workspace across all adapters, so pending decisions in other conversations
 remain visible. Both Worker logs and Action Required open with 12 text rows, excluding
 winbar/status rows. The compact read-only action pane wraps on narrow layouts and scrolls
-normally. The selected entry keeps its whole-entry highlight. `From:` shows the
+normally. The selected entry keeps its whole-entry highlight. The first line shows the
 owning orchestrator's actual tab title; an absent tab is labeled unavailable
 until its exact saved conversation is restored. No adapter/session IDs are used
 as a display title. `Enter:` describes the category's actual operation.
 
 Only explicitly registered user actions appear: merge approval, genuinely additional
 permission, specification/design decisions, real user verification, and human-only
-manual operations. Each entry starts with `MM:DD-HH:mm[category]description`: local registration time,
+manual operations. Each entry starts with `MM:DD-HH:mm[category]from`: local registration time,
 short display category (`Merge`, `Permit`, `Decide`, `Verify`, `Manual`, right-padded to width 6),
-and task title. The stored category for Manual is `manual`. No worker or branch is
+and owning orchestrator title. The second line is the task title, followed by the
+request text. The stored category for Manual is `manual`. No worker or branch is
 needed for a pre-delegation discussion. No plan association is created. Worker
 reports and logs are not action state.
 
@@ -575,10 +576,9 @@ loading its saved ACP session if necessary:
 - **Verify:** focus the OCP Me composer so the user can report actual results of
   the displayed operation and expected result. Stay in the orchestrator; do not
   switch tmux windows or prefill/submit an invented verification result.
-- **Manual:** focus the owning OCP Me composer for the user to report the result
-  of the displayed human-only operation, such as saving an editor-owned plan buffer
-  or restarting the UI when actually necessary. Never execute shell commands,
-  prefill a result, or submit a registered reply.
+- **Manual:** offer **Done**, **No longer needed**, and **Cancel** for the displayed
+  human-only operation. Done accepts an optional result; No longer needed accepts
+  an optional reason. Never execute shell commands or submit a registered reply.
 - **Merge / Permit:** submit only the displayed registered `reply`, through the
   existing human submission/approval hook. Without a reply, only open the conversation.
 
@@ -588,20 +588,27 @@ additional authorization, never a repeat of permission already granted. Manual a
 no automatic command execution. Preserve live buffers; do not use disk-write
 fallbacks to bypass editor ownership or socket/permission boundaries.
 
-Existing drafts are preserved. A loading conversation must be ready before
-retrying submission. Pending/sent replies cannot be sent again; sending and
+Existing drafts are preserved, including edits made while a connection loads.
+One Enter activation retains the exact registered Merge/Permit reply until its owning
+connection is ready. Changes to the reply, category or destination, withdrawal, or
+an existing pending/sent claim cancel that waiting activation. Pending/sent replies
+cannot be sent again; sending and
 navigation never resolve actions. “Sent” means submitted or queued, not successful
 model handling. Successful registered replies disappear immediately from the
 pane, including after refresh or restart, while their open records remain available
 to the owning coordinator until it handles and resolves them. Opening a composer
 alone leaves the request visible. Uncertain failures remain pending for inspection.
 
-`x` on any line of an entry offers **Done**, **No longer needed**, and **Cancel**.
-Done accepts an optional result; No longer needed accepts an optional reason.
-Submitting that input closes only the selected request through the existing action
-resolution API, retaining its record and resolution. Cancel or dismissing either
-prompt leaves it untouched. Closing a request does not send a reply or approval,
+Manual Enter closes only the selected request through the existing action resolution
+API, retaining its record and resolution, and queues the user's result to its exact
+owning conversation. Cancel or dismissing either prompt leaves it untouched. The
+former `x` shortcut is removed. Closing a request does not send registered approval,
 complete or archive a plan task, or merge a branch.
+
+Space on any line opens only that action's explicitly associated live worker tmux
+pane. The existing exact origin/worker association and server/task/pane ownership
+are rechecked at activation. Missing or stale association produces feedback without
+switching to another worker or sending a message.
 
 Register decision `candidates` as an optional list of nonempty single-line literal
 answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`

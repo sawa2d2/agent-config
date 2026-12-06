@@ -148,7 +148,7 @@ if scenario == 'live-input' then
   return
 end
 if scenario == 'actions' then
-  dofile(vim.env.TASK_ROOT .. '/tests/ocp_actions.lua')
+  dofile(vim.env.TASK_ROOT .. '/tests/' .. (vim.env.TASK_ACTION_CASE == 'waiting' and 'ocp_action_waiting.lua' or 'ocp_actions.lua'))
   vim.cmd('qa!')
   return
 end

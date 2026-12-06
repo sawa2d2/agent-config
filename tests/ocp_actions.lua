@@ -38,11 +38,15 @@ local item = action({ op = 'set', origin = origin, title = 'Before delegation',
 assert(item.worker == nil and item.plan == nil)
 wait(function() return text(buffer):find('May I implement', 1, true) end)
 local function heading(entry, label)
-  return os.date('%m:%d-%H:%M', math.floor(entry.created_at)) .. '[' .. label .. ']' .. entry.title
+  local identity = vim.json.decode(table.concat(vim.fn.readfile(entry.origin), '\n'))
+  return os.date('%m:%d-%H:%M', math.floor(entry.created_at)) .. '[' .. label .. ']' .. module.origin_title(identity)
 end
 assert(api.nvim_buf_get_lines(buffer, 0, 1, false)[1] == heading(item, 'Permit'))
+assert(api.nvim_buf_get_lines(buffer, 1, 3, false)[1] == item.title)
+assert(api.nvim_buf_get_lines(buffer, 1, 3, false)[2] == item.request)
 first._cockpit.label = 'Export orchestrator'
-wait(function() return text(buffer):find('From: Export orchestrator', 1, true) end)
+wait(function() return api.nvim_buf_get_lines(buffer, 0, 1, false)[1] == heading(item, 'Permit') end)
+assert(not text(buffer):find('From:', 1, true))
 assert(not text(buffer):find('Reply: codex / previous', 1, true))
 assert(text(buffer):find('Enter: send registered reply to owning conversation', 1, true))
 assert(item.category == 'permission')
@@ -50,8 +54,8 @@ assert(text(buffer):find('Implement CSV export.', 1, true))
 assert(vim.fn.isdirectory(origin .. '.workers') == 0, 'Pre-worker item requires no worker')
 vim.env.AGENT_CONFIG_ACP_AGENT = 'claude'
 local second = assert(module.new())
-vim.env.AGENT_CONFIG_ACP_AGENT = 'codex'
 wait(function() return second.acp_connection:is_connected() end)
+vim.env.AGENT_CONFIG_ACP_AGENT = 'codex'
 local other_buffer, other_window = view(second, 'agent_config_actions')
 assert(vim.fn.getwininfo(other_window)[1].height == 12, 'New action pane needs 12 text rows')
 assert(other_buffer == buffer, 'All tabs share one action buffer')
@@ -162,15 +166,16 @@ local manual = action({ op = 'set', origin = origin, id = item.id, title = 'Befo
 wait(function() return text(buffer):find(heading(manual, 'Manual'), 1, true) end)
 assert(not text(buffer):find('Enter: send registered reply', 1, true))
 local before_manual = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+local original_confirm = vim.fn.confirm
+vim.fn.confirm = function() return 3 end
 for _, key in ipairs({ '<CR>', 'a' }) do
   select(other_window, 'Before delegation', key)
-  assert(api.nvim_get_current_tabpage() == first._cockpit.tab and api.nvim_get_current_win() == first.ui.winnr)
   assert(not first.current_request and #first._cockpit.queue == 0 and vim.deep_equal(first.messages, history))
   assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent verification draft')
   assert(action({ op = 'list', origin = origin })[1].delivery == nil)
-  vim.cmd('stopinsert')
 end
-assert(text(buffer):find('Enter: report manual operation results in owning OCP Me composer', 1, true))
+vim.fn.confirm = original_confirm
+assert(text(buffer):find('Enter: close request and report result', 1, true))
 assert(vim.deep_equal(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), before_manual))
 assert(vim.fn.filereadable(vim.env.TASK_BASE .. '/manual-must-not-run') == 0)
 local answer = { role = 'user', content = 'The plan buffer is saved; its modified marker is gone.' }
@@ -185,9 +190,9 @@ assert(#listing() == 1 and listing()[1].id == other.id)
 local saved_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'claude_code', session = 'saved-action-session' }
 local saved_origin = origins.directory() .. '/' .. vim.fn.sha256(vim.json.encode({ saved_identity.workspace, saved_identity.adapter, saved_identity.session })) .. '.json'
 vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
-local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'manual', request = 'Restart the UI, then report whether it reopened: $a "/legacy/worktree".' })
+local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'verification', request = 'Restart the UI, then report whether it reopened: $a "/legacy/worktree".' })
 wait(function() return text(buffer):find('Restored discussion', 1, true) end)
-assert(text(buffer):find(heading(saved, 'Manual'), 1, true))
+assert(text(buffer):find(heading(saved, 'Verify'), 1, true))
 select(window, 'Restored discussion') -- prose is never an executable reply
 local restored = module.open()
 wait(function() return restored.acp_connection:is_connected() end)
@@ -198,7 +203,7 @@ local restored_buffer = view(restored, 'agent_config_actions')
 wait(function() return text(restored_buffer):find('Restored discussion', 1, true) end)
 assert(#listing() == 2, 'Navigation/restoration must not resolve actions')
 assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Navigation/Decide/Verify/Manual must not grant merge approval')
--- Close fixture requests via x without executing any category's Enter operation.
+-- Manual Enter closes only the selected request and reports the human result.
 local confirm, ui_input = vim.fn.confirm, vim.ui.input
 local before_close = {}
 for _, entry in ipairs(listing()) do
@@ -213,18 +218,16 @@ local drafts = {}
 for _, target in ipairs({ first, second, restored }) do
   drafts[target] = api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
 end
-for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification', 'manual' }) do
-  local fixture_reply = category == 'merge' and
-    { target = origin, worktree = '/fixture/never-merge', content = '$a "/fixture/never-merge"' } or
-    { target = origin, task = 'fixture', content = 'Approve fixture' }
+for index = 1, 5 do
   local owner = index == 2 and second or first
   local closing_origin = index == 2 and other_origin or origin
-  fixture_reply.target = closing_origin
-  local closing = action({ op = 'set', origin = closing_origin, title = 'Close fixture ' .. category,
-    category = category, request = 'First request line\nSecond request line', reply = fixture_reply,
-    candidates = category == 'decision' and { 'One', 'Two' } or nil })
+  local closing = action({ op = 'set', origin = closing_origin, title = 'Close fixture ' .. index,
+    category = 'manual', request = 'First request line\nSecond request line',
+    reply = { target = closing_origin, task = 'fixture', content = 'Approve fixture' } })
   wait(function() return text(buffer):find(closing.title, 1, true) end)
-  assert(text(buffer):find(' | x: Close request', 1, true))
+  assert(not text(buffer):find('x: Close request', 1, true))
+  api.nvim_set_current_win(window)
+  assert(vim.fn.maparg('x', 'n', false, true).buffer ~= 1, 'Retire the action x shortcut')
   local path = closing_origin .. '.actions/' .. closing.id .. '.json'
   local original = vim.fn.readfile(path)
   local selected, menus = 3, 0
@@ -236,27 +239,27 @@ for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification
     return selected
   end
   vim.ui.input = function() error('Cancel must not prompt for a result') end
-  -- Header, request, From, operation, reply/candidate lines all map to this item.
+  -- Header, title, request and operation lines all map to this item.
   local row = 0
   for n, line in ipairs(api.nvim_buf_get_lines(buffer, 0, -1, false)) do
-    if line:find(closing.title, 1, true) then row = n; break end
+    if line:find(closing.title, 1, true) then row = n - 1; break end
   end
   local count = 0
   for n = row, api.nvim_buf_line_count(buffer) do
     if api.nvim_buf_get_lines(buffer, n - 1, n, false)[1] == '' then break end
     selected = 3
     local before_menu = menus
-    select(window, closing.title, 'x', n - row)
+    select(window, closing.title, '<CR>', n - row - 1)
     assert(menus == before_menu + 1, 'Every mapped row must open the close menu')
     selected = 0 -- dismiss the menu
-    select(window, closing.title, 'x', n - row)
+    select(window, closing.title, '<CR>', n - row - 1)
     count = count + 1
   end
   assert(count >= 5)
   assert(vim.deep_equal(vim.fn.readfile(path), original), 'Menu cancellation must not touch the record')
   selected = 1
   vim.ui.input = function(_, callback) callback(nil) end
-  select(window, closing.title, 'x', 2) -- dismiss optional input too
+  select(window, closing.title, '<CR>', 2) -- dismiss optional input too
   assert(vim.deep_equal(vim.fn.readfile(path), original))
   local choice = index % 2 == 1 and 'Done' or 'No longer needed'
   local detail = index <= 2 and 'Fixture result/reason\nSecond detail line' or ''
@@ -266,7 +269,7 @@ for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification
     assert(opts.prompt == (choice == 'Done' and 'Result (optional): ' or 'Reason (optional): '))
     finish = callback
   end
-  select(window, closing.title, 'x', 2) -- second line of a multi-line request
+  select(window, closing.title, '<CR>', 2) -- second line of a multi-line request
   -- Selection/polling changes cannot redirect the captured action's result.
   api.nvim_win_set_cursor(window, { 1, 0 })
   if index == 1 then vim.wait(3100, function() return false end, 20) end
@@ -283,7 +286,7 @@ for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification
     if event.method == 'session/prompt' then table.insert(delivered, event.params) end
   end
   local result = delivered[#delivered]
-  assert(result.sessionId == owner.acp_connection.session_id, 'Deliver to exact owning conversation')
+  assert(result.sessionId == owner.acp_connection.session_id, 'Deliver to exact owning conversation: ' .. vim.inspect({ index = index, actual = result.sessionId, expected = owner.acp_connection.session_id, first = first.acp_connection.session_id, second = second.acp_connection.session_id }))
   local parts = {}
   for _, part in ipairs(result.prompt) do table.insert(parts, part.text) end
   local content = table.concat(parts, '\n')

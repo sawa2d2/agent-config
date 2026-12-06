@@ -55,7 +55,7 @@ function M.watch(workspace, editor)
     highlight()
   end
   local refresh, render
-  local current_items, delivered = {}, {}
+  local current_items, delivered, waiting = {}, {}, {}
   local function compose(target, candidates)
     -- Append at the end of Me, keeping every existing draft byte intact.
     local last = api.nvim_buf_line_count(target.bufnr)
@@ -72,22 +72,14 @@ function M.watch(workspace, editor)
     end
     vim.cmd('startinsert!')
   end
-  local function reply()
-    local item = rows[api.nvim_win_get_cursor(0)[1]]
-    if not item then return end
-    local target = require('agent_config_delegate').focus_origin(item.destination)
-    if not target then return end
+  local close_request
+  local function ready(target, identity)
     local connection = target.acp_connection
-    if (item.category == 'decision' or item.category == 'verification' or item.category == 'manual' or
-        (item.reply and item.reply ~= vim.NIL and not item.delivery)) and
-        (not connection or not connection:is_connected() or connection.session_id ~= item.destination.session) then
-      vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
-    end
-    if item.category == 'decision' or item.category == 'verification' or item.category == 'manual' then
-      compose(target, item.category == 'decision' and item.candidates or nil)
-      return
-    end
-    if not item.reply or item.reply == vim.NIL or item.delivery then return end
+    return api.nvim_buf_is_valid(target.bufnr) and api.nvim_tabpage_is_valid(target._cockpit.tab) and
+      connection and connection:is_connected() and connection.session_id == identity.session and
+      connection._agent_config_workspace == identity.workspace and target.adapter.name == identity.adapter
+  end
+  local function send_reply(item, target)
     local function record(op)
       local result = vim.system({ 'agent-task', 'action' }, { text = true,
         stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply }),
@@ -122,12 +114,33 @@ function M.watch(workspace, editor)
     if not ok then vim.notify('Reply remains pending: ' .. tostring(err)) end
     refresh()
   end
+  local function reply()
+    local item = rows[api.nvim_win_get_cursor(0)[1]]
+    if not item then return end
+    if item.category == 'manual' then close_request(item); return end
+    local key = item.origin .. '/' .. item.id
+    if waiting[key] then return end
+    local target = require('agent_config_delegate').focus_origin(item.destination)
+    if not target then return end
+    if item.category == 'decision' or item.category == 'verification' then
+      if not ready(target, item.destination) then
+        vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
+      end
+      compose(target, item.category == 'decision' and item.candidates or nil)
+      return
+    end
+    if not item.reply or item.reply == vim.NIL or item.delivery then return end
+    if not ready(target, item.destination) then
+      waiting[key] = { item = vim.deepcopy(item), target = target }
+      vim.notify('Conversation is loading; registered reply will be sent once ready')
+      return
+    end
+    send_reply(item, target)
+  end
   for _, key in ipairs({ '<CR>', 'a' }) do
     vim.keymap.set('n', key, reply, { buffer = buffer, desc = 'Perform displayed category action' })
   end
-  vim.keymap.set('n', 'x', function()
-    local item = rows[api.nvim_win_get_cursor(0)[1]]
-    if not item then return end
+  close_request = function(item)
     local selected = vim.fn.confirm('Close request: ' .. item.title, '&Done\n&No longer needed\n&Cancel', 3)
     if selected ~= 1 and selected ~= 2 then return end
     local choice = selected == 1 and 'Done' or 'No longer needed'
@@ -138,7 +151,7 @@ function M.watch(workspace, editor)
       if not target then return end
       local connection = target.acp_connection
       if not connection or not connection:is_connected() or connection.session_id ~= item.destination.session then
-        vim.notify('Conversation is loading; press x again after it is ready'); return
+        vim.notify('Conversation is loading; press Enter again after it is ready'); return
       end
       local resolution = choice .. (vim.trim(detail) ~= '' and ': ' .. detail or '')
       local result = vim.system({ 'agent-task', 'action' }, { text = true,
@@ -154,7 +167,15 @@ function M.watch(workspace, editor)
       end
       refresh()
     end)
-  end, { buffer = buffer, desc = 'Close request' })
+  end
+  vim.keymap.set('n', '<Space>', function()
+    local item = rows[api.nvim_win_get_cursor(0)[1]]
+    if not item then return end
+    local result = vim.system({ 'agent-task', 'action' }, { text = true,
+      stdin = vim.json.encode({ op = 'jump', origin = item.origin, id = item.id, worker = item.worker }),
+    }):wait()
+    if result.code ~= 0 then vim.notify('Worker unavailable: ' .. (result.stderr ~= '' and result.stderr or result.stdout)) end
+  end, { buffer = buffer, desc = 'Open explicitly associated worker pane' })
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
   local function stop()
@@ -172,9 +193,10 @@ function M.watch(workspace, editor)
           vim.deep_equal(delivered[item.origin .. '/' .. item.id], item.reply)) then
         local first = #lines + 1
         table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
-          string.format('[%-6s]', categories[item.category] or item.category) .. item.title)
+          string.format('[%-6s]', categories[item.category] or item.category) ..
+          require('agent_config_delegate').origin_title(item.destination))
+        table.insert(lines, item.title)
         vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
-        table.insert(lines, 'From: ' .. require('agent_config_delegate').origin_title(item.destination))
         local operation_row = #lines + 1
         if item.category == 'decision' then
           table.insert(lines, 'Enter: answer in owning OCP Me composer' ..
@@ -185,14 +207,14 @@ function M.watch(workspace, editor)
         elseif item.category == 'verification' then
           table.insert(lines, 'Enter: report actual check results in owning OCP Me composer')
         elseif item.category == 'manual' then
-          table.insert(lines, 'Enter: report manual operation results in owning OCP Me composer')
+          table.insert(lines, 'Enter: close request and report result')
         elseif item.reply and item.reply ~= vim.NIL then
           table.insert(lines, item.delivery == 'pending' and 'Pending / inspect owning conversation (Enter)' or 'Enter: send registered reply to owning conversation')
           vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
         else
           table.insert(lines, 'Enter: open owning conversation (no registered reply)')
         end
-        lines[operation_row] = lines[operation_row] .. ' | x: Close request'
+        lines[operation_row] = lines[operation_row] .. ' | Space: open worker pane'
         for row = first, #lines do mapped[row] = item end
         table.insert(lines, '')
       end
@@ -214,6 +236,24 @@ function M.watch(workspace, editor)
           show({ 'Actions unavailable: ' .. (result.stderr ~= '' and result.stderr or result.stdout or '') }); return
         end
         render(items)
+        for key, activation in pairs(waiting) do
+          local original, target = activation.item, activation.target
+          local current
+          for _, item in ipairs(items) do
+            if item.origin == original.origin and item.id == original.id then current = item; break end
+          end
+          if not current or current.delivery or current.category ~= original.category or
+              not vim.deep_equal(current.reply, original.reply) or
+              not vim.deep_equal(current.destination, original.destination) or
+              not api.nvim_buf_is_valid(target.bufnr) or not api.nvim_tabpage_is_valid(target._cockpit.tab) or
+              (target.acp_connection and target.acp_connection:is_connected() and not ready(target, original.destination)) then
+            waiting[key] = nil
+            vim.notify('Waiting reply cancelled: action or owning conversation changed')
+          elseif ready(target, original.destination) then
+            waiting[key] = nil
+            send_reply(current, target)
+          end
+        end
       end)
     end)
     if not ok then busy = false; show({ 'Actions unavailable: ' .. tostring(err) }) end
