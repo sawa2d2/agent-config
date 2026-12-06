@@ -144,21 +144,39 @@ assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == '
 assert(text(buffer):find('Enter: report actual check results in owning OCP Me composer', 1, true))
 assert(action({ op = 'list', origin = origin })[1].delivery == nil)
 vim.cmd('stopinsert')
-local answer = { role = 'user', content = 'The real export produced a valid CSV.' }
+local manual_command = 'touch "' .. vim.env.TASK_BASE .. '/manual-must-not-run"'
+local manual = action({ op = 'set', origin = origin, id = item.id, title = 'Before delegation',
+  category = 'manual', request = 'Save the plan buffer, then report the result.\n' .. manual_command,
+  reply = { target = origin, content = manual_command } })
+wait(function() return text(buffer):find(heading(manual, 'Manual'), 1, true) end)
+assert(not text(buffer):find('Enter: send registered reply', 1, true))
+local before_manual = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+for _, key in ipairs({ '<CR>', 'a' }) do
+  select(other_window, 'Before delegation', key)
+  assert(api.nvim_get_current_tabpage() == first._cockpit.tab and api.nvim_get_current_win() == first.ui.winnr)
+  assert(not first.current_request and #first._cockpit.queue == 0 and vim.deep_equal(first.messages, history))
+  assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent verification draft')
+  assert(action({ op = 'list', origin = origin })[1].delivery == nil)
+  vim.cmd('stopinsert')
+end
+assert(text(buffer):find('Enter: report manual operation results in owning OCP Me composer', 1, true))
+assert(vim.deep_equal(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), before_manual))
+assert(vim.fn.filereadable(vim.env.TASK_BASE .. '/manual-must-not-run') == 0)
+local answer = { role = 'user', content = 'The plan buffer is saved; its modified marker is gone.' }
 first:add_message(answer); first:add_buf_message(answer); first:submit({ auto_submit = true })
 wait(function() return not first.current_request end)
 assert(#listing() == 2, 'Message delivery alone is not handling the explicit action')
 -- The agent handling this answer explicitly resolves just that action ID.
-action({ op = 'resolve', origin = origin, id = item.id, resolution = 'Handled user verification result' })
+action({ op = 'resolve', origin = origin, id = item.id, resolution = 'Handled user report that the plan buffer is saved' })
 wait(function() return not text(buffer):find('Before delegation', 1, true) and text(buffer):find('Other decision', 1, true) end)
 assert(#listing() == 1 and listing()[1].id == other.id)
 -- Persisted entry with an absent tab restores its exact saved session, no new session.
 local saved_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'claude_code', session = 'saved-action-session' }
 local saved_origin = origins.directory() .. '/' .. vim.fn.sha256(vim.json.encode({ saved_identity.workspace, saved_identity.adapter, saved_identity.session })) .. '.json'
 vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
-local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'merge', request = 'Review the exact target before approval: $a "/legacy/worktree".' })
+local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'manual', request = 'Restart the UI, then report whether it reopened: $a "/legacy/worktree".' })
 wait(function() return text(buffer):find('Restored discussion', 1, true) end)
-assert(text(buffer):find(heading(saved, 'Merge '), 1, true))
+assert(text(buffer):find(heading(saved, 'Manual'), 1, true))
 select(window, 'Restored discussion') -- prose is never an executable reply
 local restored = module.open()
 wait(function() return restored.acp_connection:is_connected() end)
@@ -168,7 +186,7 @@ assert(not restored.current_request and #restored._cockpit.queue == 0)
 local restored_buffer = view(restored, 'agent_config_actions')
 wait(function() return text(restored_buffer):find('Restored discussion', 1, true) end)
 assert(#listing() == 2, 'Navigation/restoration must not resolve actions')
-assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Navigation/Decide/Verify must not grant merge approval')
+assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Navigation/Decide/Verify/Manual must not grant merge approval')
 -- Close fixture requests via x without executing any category's Enter operation.
 local ui_select, ui_input = vim.ui.select, vim.ui.input
 local before_close = {}
@@ -184,7 +202,7 @@ local drafts = {}
 for _, target in ipairs({ first, second, restored }) do
   drafts[target] = api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
 end
-for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification' }) do
+for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification', 'manual' }) do
   local fixture_reply = category == 'merge' and
     { target = origin, worktree = '/fixture/never-merge', content = '$a "/fixture/never-merge"' } or
     { target = origin, task = 'fixture', content = 'Approve fixture' }

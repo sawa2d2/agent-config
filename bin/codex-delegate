@@ -215,11 +215,16 @@ If you need an actual user decision/action, read your --status record for the
 exact ocp_origin. When present, use agent-task action with JSON on stdin:
 {{"op":"set","origin":"EXACT_ORIGIN","worker":"{task_id}","title":"Task title",
 "category":"decision","request":"Exact decision/action requested"}}.
-Categories: merge, permission, decision, verification. Optional structured reply:
+Categories: merge, permission, decision, verification, manual. Optional structured reply:
 reply.target is EXACT_ORIGIN; reply.content is the literal user-selectable response.
 Merge content starts with literal $a and a quoted exact absolute worktree path,
 also stored in reply.worktree. Permission content identifies reply.task. Decisions
 show actual choices; verification names actual checks/results, never blanket approval.
+Complete executable preparation, changes and verification within existing authorization
+first. Reserve permission for genuinely additional authorization. Manual describes only
+remaining human-only operations and expected results (saving a plan buffer or restarting
+UI only when necessary); Enter focuses the owning composer without executing commands
+or submitting fabricated replies.
 Omit reply when the user must provide an answer; never infer it from prose or
 simulate the human reply key via claim/sent. Sending never resolves an action.
 Retain the returned id

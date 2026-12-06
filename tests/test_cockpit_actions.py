@@ -50,10 +50,11 @@ class Actions(unittest.TestCase):
                 call(False, op='set', origin=second, title='Design', category='decision',
                      request='Choose', candidates=invalid)
             call(False, op='set', title='Verify', category='verification', request='Check real export', candidates=['Passed'])
+            call(False, op='set', title='Save plan', category='manual', request='Save the plan buffer', candidates=['Saved'])
             other = call(op='set', origin=second, id=other['id'], title='Design', category='decision', request='Free text')
             self.assertNotIn('candidates', other, 'Omitted candidates restore ordinary free text')
             self.assertEqual([x['id'] for x in call(op='list', origin=first)], [item['id']])
-            for category in ('merge', 'verification'):
+            for category in ('merge', 'verification', 'manual'):
                 item = call(op='set', id=item['id'], title='Export', category=category, request='Exact operation and expected result')
                 self.assertEqual(len(listing()), 2)
             self.assertEqual(item['created_at'], registered)

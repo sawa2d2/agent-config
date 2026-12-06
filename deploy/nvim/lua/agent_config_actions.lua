@@ -1,6 +1,6 @@
 -- Explicit actionable state. Human reply keys submit only registered replies.
 local M = {}
-local categories = { merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify' }
+local categories = { merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify', manual = 'Manual' }
 
 local shared
 function M.watch(workspace, editor)
@@ -77,12 +77,12 @@ function M.watch(workspace, editor)
     local target = require('agent_config_delegate').focus_origin(item.destination)
     if not target then return end
     local connection = target.acp_connection
-    if (item.category == 'decision' or item.category == 'verification' or
+    if (item.category == 'decision' or item.category == 'verification' or item.category == 'manual' or
         (item.reply and item.reply ~= vim.NIL and not item.delivery)) and
         (not connection or not connection:is_connected() or connection.session_id ~= item.destination.session) then
       vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
     end
-    if item.category == 'decision' or item.category == 'verification' then
+    if item.category == 'decision' or item.category == 'verification' or item.category == 'manual' then
       compose(target, item.category == 'decision' and item.candidates or nil)
       return
     end
@@ -179,6 +179,8 @@ function M.watch(workspace, editor)
             end
           elseif item.category == 'verification' then
             table.insert(lines, 'Enter: report actual check results in owning OCP Me composer')
+          elseif item.category == 'manual' then
+            table.insert(lines, 'Enter: report manual operation results in owning OCP Me composer')
           elseif item.reply and item.reply ~= vim.NIL then
             table.insert(lines, item.delivery == 'sent' and 'Sent / awaiting handling (Enter: owning conversation)' or
               item.delivery == 'pending' and 'Pending / inspect owning conversation (Enter)' or 'Enter: send registered reply to owning conversation')

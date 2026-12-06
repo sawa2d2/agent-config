@@ -14,7 +14,7 @@ import uuid
 
 import worker_log
 
-CATEGORIES = ('merge', 'permission', 'decision', 'verification')
+CATEGORIES = ('merge', 'permission', 'decision', 'verification', 'manual')
 
 
 def read(path):

@@ -27,8 +27,8 @@ the corresponding relative subdirectory using --worktree-subdir. Never replace a
 the root. For directory work, use --cwd and do not create a branch/worktree or
 infer commit/push authorization. Maintain Action Required explicitly with `agent-task action` (JSON on stdin).
 Before asking for user action, set an entry with op=set, the exact origin,
-title, category (merge/permission/decision/verification), and request containing
-the exact decision or real verification operation and expected result. Retain
+title, category (merge/permission/decision/verification/manual), and request containing
+the exact decision or real verification/manual operation and expected result. Retain
 the returned id; set with that id updates it. Include a worker id only when
 explicitly associated; pre-delegation discussions need no worker or plan ID.
 After handling the response for that item, resolve with op=resolve, origin, id,
@@ -39,7 +39,12 @@ Register optional decision candidates as a list of literal single-line answers
 in candidates; omit it for free text. Decide Enter focuses the owning OCP Me
 composer and offers completion without sending or replacing drafts. Verify Enter
 focuses the same composer for actual check results; it never moves to a worker
-window or submits a prewritten result. Only Merge/Permit submit a registered
+window or submits a prewritten result. Complete executable preparation, changes
+and verification within existing authorization first. Permit is only for genuinely
+additional permission. Manual exposes only remaining human-only operations (such as
+saving an editor-owned plan buffer or restarting UI when necessary) and focuses
+the owning composer for results, never executes shell commands or submits
+fabricated replies. Only Merge/Permit submit a registered
 reply through the existing human approval path. Never infer replies from prose.
 On receiving an Action Required response, when relevant lightly compare current
 action/task/worker/Git state before acting. If already completed, cancelled, or

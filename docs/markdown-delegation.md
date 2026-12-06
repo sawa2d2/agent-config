@@ -507,11 +507,11 @@ owning orchestrator's actual tab title; an absent tab is labeled unavailable
 until its exact saved conversation is restored. No adapter/session IDs are used
 as a display title. `Enter:` describes the category's actual operation.
 
-Only explicitly registered user actions appear: merge approval, implementation
-permission, specification/design decisions, and real user verification. Each
-entry starts with `MM:DD-HH:mm[category]description`: local registration time,
-short display category (`Merge`, `Permit`, `Decide`, `Verify`, right-padded to width 6),
-and task title. Internal category values are unchanged. No worker or branch is
+Only explicitly registered user actions appear: merge approval, genuinely additional
+permission, specification/design decisions, real user verification, and human-only
+manual operations. Each entry starts with `MM:DD-HH:mm[category]description`: local registration time,
+short display category (`Merge`, `Permit`, `Decide`, `Verify`, `Manual`, right-padded to width 6),
+and task title. The stored category for Manual is `manual`. No worker or branch is
 needed for a pre-delegation discussion. No plan association is created. Worker
 reports and logs are not action state.
 
@@ -525,8 +525,18 @@ loading its saved ACP session if necessary:
 - **Verify:** focus the OCP Me composer so the user can report actual results of
   the displayed operation and expected result. Stay in the orchestrator; do not
   switch tmux windows or prefill/submit an invented verification result.
+- **Manual:** focus the owning OCP Me composer for the user to report the result
+  of the displayed human-only operation, such as saving an editor-owned plan buffer
+  or restarting the UI when actually necessary. Never execute shell commands,
+  prefill a result, or submit a registered reply.
 - **Merge / Permit:** submit only the displayed registered `reply`, through the
   existing human submission/approval hook. Without a reply, only open the conversation.
+
+Complete executable preparation, changes and verification within existing authorization
+before exposing the remaining human-only operation. Permit is only for genuinely
+additional authorization, never a repeat of permission already granted. Manual adds
+no automatic command execution. Preserve live buffers; do not use disk-write
+fallbacks to bypass editor ownership or socket/permission boundaries.
 
 Existing drafts are preserved. A loading conversation must be ready before
 retrying submission. Pending/sent replies cannot be sent again; sending and
@@ -544,7 +554,8 @@ Register decision `candidates` as an optional list of nonempty single-line liter
 answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`
 `set` request. These are suggestions for user completion, never executable replies.
 Omit them when free text is appropriate; omitting them on update removes old choices.
-Decide and Verify never auto-submit legacy structured replies.
+Decide, Verify and Manual never auto-submit legacy structured replies. Omit `reply`
+for Manual; describe the operation and expected result in `request`.
 
 For Merge/Permit, register `reply` as structured data; never infer a command from `request` prose:
 
@@ -572,6 +583,7 @@ origin first on resumption to recover IDs and avoid duplicate requests:
 printf '%s\n' '{"op":"list","origin":"/exact/origin.json"}' | agent-task action
 printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Export behavior","category":"decision","request":"Choose CSV or JSON as the default export.","candidates":["CSV","JSON"]}' | agent-task action
 printf '%s\n' '{"op":"set","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","title":"Export behavior","category":"decision","request":"Choose JSON only, or both formats."}' | agent-task action
+printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Save prepared plan","category":"manual","request":"Save the prepared plan buffer with :write; expect no modified marker, then report the result."}' | agent-task action
 printf '%s\n' '{"op":"resolve","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","resolution":"Handled the user decision: support both formats."}' | agent-task action
 ```
 
@@ -582,7 +594,7 @@ again or reinterpret approval for a different target. If necessity is unclear,
 name the specific uncertainty. Preserve approval checks and duplicate-send guards.
 This is a targeted necessity check, not a mandatory heavy audit or extra model call.
 
-Use category `merge`, `permission`, `decision`, or `verification`. `set` without
+Use category `merge`, `permission`, `decision`, `verification`, or `manual`. `set` without
 an ID creates one; retain the returned ID for updates/resolution. `worker` is
 optional and must match the origin's existing worker index. Omitted `origin`
 uses the existing exact Codex ACP origin environment; other clients must pass
@@ -616,6 +628,7 @@ Focused verification (isolated fixtures, no live worker/model or settings):
 
 ```sh
 python3 tests/test_cockpit_actions.py -q
+python3 tests/test_plan_progress.py -q
 python3 tests/test_agent_task.py Tasks.test_action_required -q
 ```
 
@@ -877,8 +890,9 @@ For real user input, set/update an existing Action Required item first, retain
 its returned ID, then submit `actor: "user"`, exact `origin`, and
 `actions: ["ACTION_ID"]` instead of `next`. `needs-decision` requires decision
 items; `needs-verification` requires verification items. User-owned `blocked`
-can reference any real actionable category, including an already warranted
-permission or merge request. The displayed next action is the exact current
+can reference any real actionable category, including `manual` for a human-only
+operation or an already warranted permission or merge request. The displayed next
+action is the exact current
 Action Required request, including verification commands and expected results.
 A worker-associated action must belong to this exact plan ID. No progress update
 creates, resolves, or grants an action/approval. Resolve only the handled action,

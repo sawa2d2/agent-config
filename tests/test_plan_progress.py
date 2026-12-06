@@ -96,6 +96,21 @@ class Progress(unittest.TestCase):
         self.set(state='blocked', actor='user', actions=[decision['id']], origin=str(self.origin))
         self.assertIn('Progress: blocked', self.project())
 
+    def test_manual_uses_existing_user_blocked_lifecycle(self):
+        item = self.action(category='manual', request='Save the plan buffer; report when saved.')
+        self.set(state='blocked', actor='user', actions=[item['id']], origin=str(self.origin))
+        projected = self.project()
+        self.assertIn('Next: user — ' + item['request'], projected)
+        for state in ('needs-decision', 'needs-verification'):
+            with self.assertRaisesRegex(ValueError, 'category differ'):
+                self.set(state=state, actor='user', actions=[item['id']], origin=str(self.origin))
+        self.action(op='resolve', id=item['id'], resolution='User saved plan')
+        with self.assertRaisesRegex(ValueError, 'no longer open'):
+            self.project(projected)
+        self.set()
+        self.assertIn('Next: coordinator', self.project(projected))
+        self.assertNotIn('completed', json.loads(plans.record(self.identity).read_text()))
+
     def test_wrong_worker_and_no_inferred_done(self):
         worker = 'c' * 32
         ledger = self.root / '.codex-tasks'
