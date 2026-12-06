@@ -58,7 +58,7 @@ if vim.env.ACP_SCENARIO:find('tab-', 1, true) == 1 then
 end
 local chat = assert(vim.env.ACP_SCENARIO == 'restart-resume' and module.start() or module.open())
 if vim.env.ACP_SCENARIO == 'restart-resume' then
-  assert(#vim.api.nvim_list_tabpages() == 3, 'Normal startup must restore section tabs without selecting or resending')
+  assert(#vim.api.nvim_list_tabpages() == 4, 'Normal startup must restore section tabs without selecting or resending')
 end
 local function left_layout(target)
   assert(vim.api.nvim_win_get_position(target.ui.winnr)[2] <
@@ -148,7 +148,7 @@ if scenario:find('restart-', 1, true) == 1 then
     vim.api.nvim_set_current_win(plan_window)
   end
   if scenario == 'restart-create' then
-    vim.api.nvim_buf_set_lines(plan, 0, -1, false, { '### Alpha', 'First', '### Beta', 'Second' })
+    vim.api.nvim_buf_set_lines(plan, 0, -1, false, { '## Parent', 'Direct', '### Alpha', 'First', '### Beta', 'Second' })
     vim.cmd('write')
   else
     vim.cmd('edit!')
@@ -156,7 +156,7 @@ if scenario:find('restart-', 1, true) == 1 then
   local prior = scenario ~= 'restart-create' and vim.json.decode(table.concat(
     vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n')) or nil
   local ids = {}
-  for _, row in ipairs({ 2, 4 }) do
+  for _, row in ipairs({ 2, 4, 6 }) do
     local target = module.route(plan, row, row)
     left_layout(target)
     if scenario == 'restart-failure' then
@@ -173,22 +173,28 @@ if scenario:find('restart-', 1, true) == 1 then
     local id = target.acp_connection.session_id
     assert(id ~= chat.acp_connection.session_id, 'Default must not resume a section session')
     table.insert(ids, id)
+    local labels = prior and { 'Renamed Parent', 'Renamed Parent_Renamed Beta', 'Renamed Parent_Renamed Alpha' } or
+      { 'Parent', 'Parent_Alpha', 'Parent_Beta' }
+    assert(target._cockpit.label == labels[row / 2], 'Restore heading labels with exact conversations')
+    assert(module.route(plan, row, row) == target, 'Reuse direct and nested heading conversations')
     if prior then
-      -- The second lifetime has reordered and renamed both headings.
-      assert(id == prior[row == 2 and 2 or 1], 'Section identity changed after restart')
+      -- The second lifetime has renamed the parent and reordered/renamed its children.
+      assert(id == prior[row == 2 and 1 or row == 4 and 3 or 2], 'Section identity changed after restart')
       assert(table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n'):find(
         'Previous workspace answer ' .. id, 1, true), 'Restore corresponding history')
     end
     vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { 'Draft ' .. id })
   end
-  assert(ids[1] ~= ids[2], 'Distinct sections must retain distinct sessions')
+  assert(ids[1] ~= ids[2] and ids[1] ~= ids[3] and ids[2] ~= ids[3],
+    'Parent default and child sections must retain distinct sessions')
   local first = module.route(plan, 2, 2)
   assert(vim.api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Draft ' .. ids[1])
   if not prior then
     vim.fn.writefile({ vim.json.encode(ids) }, vim.env.TASK_BASE .. '/expected-sections')
     local lines = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
     vim.api.nvim_buf_set_lines(plan, 0, -1, false, {
-      lines[3]:gsub('Beta', 'Renamed Beta'), lines[4], lines[1]:gsub('Alpha', 'Renamed Alpha'), lines[2],
+      lines[1]:gsub('Parent', 'Renamed Parent'), lines[2],
+      lines[5]:gsub('Beta', 'Renamed Beta'), lines[6], lines[3]:gsub('Alpha', 'Renamed Alpha'), lines[4],
     })
     vim.api.nvim_buf_call(plan, function() vim.cmd('write') end)
   else
@@ -234,20 +240,24 @@ if scenario == 'tabs' then
     'branch: feat/task', '```', '### UI', 'before 日本語 after', 'second line' }
   vim.api.nvim_buf_set_lines(plan, 0, -1, false, section_lines)
   local second = assert(module.route(plan, 7, 7))
-  assert(second._cockpit.label == 'Parent-UI')
-  assert(module.tabline():find(' Parent-UI %T', 1, true), 'Display hierarchy without identity suffix')
+  local parent = assert(module.route(plan, 2, 5))
+  assert(parent ~= chat and parent ~= second and parent._cockpit.label == 'Parent')
+  assert(module.route(plan, 1, 1) == parent, 'Direct level-2 selections reuse its default')
+  assert(second._cockpit.label == 'Parent_UI')
+  assert(module.tabline():find(' Parent_UI %T', 1, true), 'Display hierarchy without identity suffix')
   left_layout(second)
   local registered = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
   assert(registered[6]:find('<!-- ocp:', 1, true))
   assert(vim.bo[plan].modified, 'Registration must preserve unsaved changes')
   assert(module.route(plan, 7, 7) == second, 'Repeated selection reuses the section')
   registered[6] = registered[6]:gsub('UI', 'Renamed')
-  registered[1] = '## New Parent ##'
+  registered[1] = registered[1]:gsub('Parent', 'New Parent')
   table.insert(registered, 6, 'Intro before moved section')
   vim.api.nvim_buf_set_lines(plan, 0, -1, false, registered)
   vim.api.nvim_exec_autocmds('TextChanged', { buffer = plan })
-  assert(second._cockpit.label == 'New Parent-Renamed', 'Refresh parent and child renames without routing')
-  assert(module.tabline():find(' New Parent-Renamed %T', 1, true))
+  assert(parent._cockpit.label == 'New Parent', 'Track level-2 renames without replacing its conversation')
+  assert(second._cockpit.label == 'New Parent_Renamed', 'Refresh parent and child renames without routing')
+  assert(module.tabline():find(' New Parent_Renamed %T', 1, true))
   assert(module.route(plan, 8, 8) == second, 'Rename/move must preserve conversation')
   assert(module.tabline():find('Renamed', 1, true))
   local second_tab = vim.api.nvim_get_current_tabpage()
@@ -298,8 +308,10 @@ if scenario == 'tabs' then
   assert(vim.api.nvim_get_current_tabpage() == second_tab, 'Background response must not switch tabs')
   assert(vim.deep_equal(before, vim.api.nvim_buf_get_lines(second.bufnr, 0, -1, false)), 'Response leakage')
   assert(table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find('Only first conversation answer', 1, true))
-  assert(module.route(plan, 1, 1) == chat, 'Outside a section routes to default')
+  assert(module.route(plan, 1, 1) == parent, 'Parent rename retains its default conversation')
   local all_notes = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
+  table.insert(all_notes, '# Outside')
+  table.insert(all_notes, 'Outside content')
   table.insert(all_notes, '### Renamed')
   table.insert(all_notes, 'Other same-name section')
   vim.api.nvim_buf_set_lines(plan, 0, -1, false, all_notes)
@@ -308,6 +320,7 @@ if scenario == 'tabs' then
   keys('VgD')
   prompt('### Renamed') -- The newly assigned marker is not part of this selection.
   keys('n')
+  assert(module.route(plan, #all_notes - 2, #all_notes - 2) == chat, 'Outside headings retains workspace default')
   local third = module.route(plan, #all_notes, #all_notes)
   left_layout(third)
   wait_for(function() return third.acp_connection:is_connected() end)

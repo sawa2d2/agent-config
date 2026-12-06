@@ -18,7 +18,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
           vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md', 'OCP must own the plan editor')
         assert(vim.api.nvim_win_get_position(chat.ui.winnr)[2] <
           vim.api.nvim_win_get_position(editor)[2], 'OCP must be left of the plan')
-        assert(#vim.api.nvim_list_tabpages() == 3, 'Restore only the two saved section tabs')
+        assert(#vim.api.nvim_list_tabpages() == 4, 'Restore the parent default and two saved section tabs')
         local prior = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n'))
         local restored = {}
         for _, tab in ipairs(vim.api.nvim_list_tabpages()) do

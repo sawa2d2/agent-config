@@ -180,7 +180,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_edit_opens_cockpit_after_session_restore(self):
         if not PLUGIN.is_dir():
             self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
-        # First editor lifetime creates two section associations, then renames/reorders headings.
+        # First editor lifetime creates parent and child associations, then renames/reorders headings.
         self.headless_nvim([('bob', 'restart-create')])
         nvim = shutil.which('nvim')
         self.script('nvim', f"os.execv({nvim!r}, [{nvim!r}, '--headless', '-u', "
@@ -208,7 +208,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertTrue(marker.exists(), 'Editor exited before checking the restored cockpit')
                 self.assertEqual(plan.read_text(), saved_plan)
                 events = [json.loads(line)['method'] for line in (self.base/'acp.log').read_text().splitlines()]
-                self.assertEqual(events.count('session/new'), 2, 'Restart must not create replacement sessions')
+                self.assertEqual(events.count('session/new'), 3, 'Restart must not create replacement sessions')
                 self.assertNotIn('session/prompt', events)
                 self.assertEqual(session.read_text(), 'silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
 
@@ -343,11 +343,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/prompt'), 3)
                     continue
                 if scenario.startswith('restart-'):
-                    self.assertEqual(methods.count('session/new'), 2 if scenario == 'restart-create' else 0)
-                    self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 3, 'restart-failure': 2}[scenario])
+                    self.assertEqual(methods.count('session/new'), 3 if scenario == 'restart-create' else 0)
+                    self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 4, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 3 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input'))))
+                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 4 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input'))))
                 self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))

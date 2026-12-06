@@ -21,8 +21,7 @@ local function scan(buffer)
         title = vim.trim(title)
         if #hashes <= 3 then section = nil end
         if #hashes == 1 then parent = nil end
-        if #hashes == 2 then parent = vim.trim(title:gsub('%s+#+%s*$', '')) end
-        if #hashes == 3 then
+        if #hashes == 2 or #hashes == 3 then
           local id = title:match('<!%-%- ocp:([%w_-]+) %-%->')
           if id and ids[id] then
             error('Duplicate ocp ID at lines ' .. ids[id] .. ' and ' .. row ..
@@ -30,7 +29,8 @@ local function scan(buffer)
           end
           if id then ids[id] = row end
           title = vim.trim(title:gsub('%s*<!%-%- ocp:[%w_-]+ %-%->', ''):gsub('%s+#+%s*$', ''))
-          section = { id = id, row = row, title = title, parent = parent }
+          section = { id = id, row = row, title = title, parent = #hashes == 3 and parent or nil }
+          if #hashes == 2 then parent = title end
           table.insert(sections, section)
         end
       end
@@ -45,7 +45,7 @@ local function identify(buffer, section)
   path = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ':p')
   section.key = path .. '\n' .. (section.id or 'default')
   if section.id then
-    section.label = section.parent and (section.parent .. '-' .. section.title) or section.title
+    section.label = section.parent and (section.parent .. '_' .. section.title) or section.title
   end
   return section
 end
@@ -64,7 +64,7 @@ function M.register(buffer, first, last)
   local lines, owners = scan(buffer)
   local section = owners[first]
   for row = first, last do
-    if owners[row] ~= section then error('Select content within one ### section (or outside all sections)') end
+    if owners[row] ~= section then error('Select content within one ## or ### section (or outside all sections)') end
   end
   local path = vim.api.nvim_buf_get_name(buffer)
   path = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ':p')
