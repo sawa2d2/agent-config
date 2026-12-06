@@ -5,7 +5,7 @@ and the shared `~/cockpit-workspace/plan.md` buffer on the right. The ACP chat h
 and uses Ctrl+C in Normal, Insert and Visual mode to cancel a queued submission
 or current response and return to Normal mode without closing the chat or
 session. While idle it only returns to Normal mode; typed text is kept.
-Ctrl+S submits a message. Submission immediately shows `Thinking...`, the first
+Ctrl+S submits a nonempty message normally. With an empty or whitespace-only Me input, Ctrl+S invokes `:CockpitQueueSendNow` for the oldest pending message; with no pending entry it does nothing. Submission immediately shows `Thinking...`, the first
 ACP update changes this to `Processing...`, and completion, error or cancellation
 clears activity. Submission and every incoming output update show the latest
 output at the bottom, even after scrolling up to inspect earlier messages.
@@ -433,7 +433,7 @@ pending text and failures. Delivery resumes in the selected conversation after t
 current turn finishes, even if another tab is active. No worker is launched by
 queueing: the existing conversation still decides delegation under the usual rules.
 
-`:CockpitQueueSendNow` sends **one oldest pending user message in the current
+`:CockpitQueueSendNow` (also Ctrl+S with empty Me input) sends **one oldest pending user message in the current
 tab** into the active turn, without cancelling it. Repeat after acceptance to
 send the next message. It uses the existing FIFO; notifications, approval/control
 replies, preparing/failed/uncertain entries and handoff barriers cannot be skipped.

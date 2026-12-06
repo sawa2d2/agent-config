@@ -110,12 +110,21 @@ return function(module, chat, wait, messages)
     assert(first.state == 'Sending' and chat.current_request == owner)
     assert(chat.acp_connection._active_prompt == prompt)
     unchanged()
-    vim.cmd('CockpitQueueSendNow')
+    -- A whitespace-only Me draft uses the existing Ctrl+S mapping, not
+    -- a new key or a direct call to the command.
+    api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { '   ' })
+    api.nvim_win_set_cursor(0, { chat.header_line + 1, 0 })
+    api.nvim_feedkeys(api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
     wait(function() return second.state == 'Injected' end)
     assert(#events('_session/steering') == 2)
     assert(events('_session/steering')[2].params.prompt[1].text == second.content)
-    vim.cmd('CockpitQueueSendNow')
-    assert(#events('_session/steering') == 2)
+    -- With no pending user message, a blank submit must do nothing.
+    require('agent_config_input').clear(chat)
+    api.nvim_feedkeys(api.nvim_replace_termcodes('<C-s>', true, false, true), 'xt', false)
+    assert(#events('_session/steering') == 2 and #events('session/prompt') == 1)
+    assert(chat.current_request == owner and #chat._cockpit.queue == 1)
+    api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, draft)
+    api.nvim_win_set_cursor(0, { chat.header_line + #draft, 3 })
   end
   unchanged()
 end

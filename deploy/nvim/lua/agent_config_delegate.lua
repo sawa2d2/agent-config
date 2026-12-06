@@ -166,8 +166,8 @@ end
 
 -- One explicit command sends only the oldest pending user entry. Never skip a
 -- notification, control, failed, preparing or handoff entry to reach later input.
-function M.queue_send_now()
-  local target = active()
+function M.queue_send_now(target)
+  target = target or active()
   if not target then return end
   local state, connection = target._cockpit, target.acp_connection
   if state.steering or state.sending then notify('Queue send-now already in progress'); return end
@@ -338,6 +338,17 @@ function M.open(fresh, section_key, resume_origin)
         -- assistant drafts, queued auto-submit, or worker notifications.
         if not (opts and opts.auto_submit) then
           local message = require('agent_config_input').message(self)
+          if not message then
+            -- Empty Me submission (Ctrl+S): steer the oldest pending ordinary
+            -- user message through the same guarded command. Never send a blank
+            -- prompt or acquire a lease just to discover there is no input.
+            if not (opts and opts.cockpit_control) then
+              local queue = self._cockpit.queue
+              local index = queue[1] and queue[1].state == 'Sending' and 2 or 1
+              if queue[index] then M.queue_send_now(self) end
+            end
+            return
+          end
           local command = message and message.content:match('^ ? ? ?([/$]a.*)')
           if command and (command == '/a' or command == '$a' or command:match('^[/$]a%s')) then
             local result = vim.system({ vim.env.HOME .. '/.local/share/agent-config/hooks/agent-approval-marker' }, {
@@ -458,7 +469,7 @@ function M.open(fresh, section_key, resume_origin)
   if vim.fn.exists(':CockpitNew') == 0 then
     vim.api.nvim_create_user_command('CockpitNew', M.new, {})
     vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
-    vim.api.nvim_create_user_command('CockpitQueueSendNow', M.queue_send_now, {})
+    vim.api.nvim_create_user_command('CockpitQueueSendNow', function() M.queue_send_now() end, {})
     vim.api.nvim_create_user_command('CockpitPause', function()
       local selected = active()
       if selected then selected._cockpit.continuation_paused = true; vim.cmd('redrawtabline') end
