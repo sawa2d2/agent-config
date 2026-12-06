@@ -20,7 +20,7 @@ function M.selection(target, entry, text)
     'Answer the substantive selected request even when an approval skill is loaded. ' ..
     'Once answered, use codex-delegate --ocp continue-question with JSON stdin: ' ..
     vim.json.encode({ origin = origin, id = id, op = 'update', state = 'done', actor = 'none', reason = 'Describe the answer supplied' }) ..
-    '. If blocked, update state=blocked, actor=coordinator or user, and the concrete reason. ' ..
+    '. If human input is required, register a concrete Action Required first, then update state=blocked, actor=user, actions=[its ID], and reason. Otherwise continue the investigation. ' ..
     'A successful model turn alone does not establish that the question was answered.'
 end
 
@@ -28,9 +28,9 @@ function M.watch(target, plan, watch_queue)
   local timer = vim.uv.new_timer()
   local stopped, polling = false, false
   local reserved, queued, sending
-  local function release()
+  local function release(completed)
     if reserved then
-      call('continue-release', reserved)
+      call('continue-release', vim.tbl_extend('force', reserved, { completed = completed == true }))
       reserved, queued = nil, nil
     end
   end
@@ -42,10 +42,16 @@ function M.watch(target, plan, watch_queue)
   end
   target:add_callback('on_closed', stop)
   vim.api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, { buffer = plan, once = true, callback = stop })
+  local function queue_idle(own)
+    for _, entry in ipairs(target._cockpit.queue) do
+      if entry ~= own and entry.state ~= 'Failed' then return false end
+    end
+    return true
+  end
   local function available()
     return not stopped and vim.api.nvim_buf_is_loaded(plan) and
       vim.api.nvim_buf_is_valid(target.bufnr) and not target.current_request and
-      not target._cockpit.sending and #target._cockpit.queue == 0 and
+      not target._cockpit.sending and not target._cockpit.continuation_paused and queue_idle() and
       target.acp_connection and target.acp_connection:is_connected()
   end
   local function failed(message)
@@ -56,6 +62,16 @@ function M.watch(target, plan, watch_queue)
   local function poll()
     if target._cockpit.handoff_poll then target._cockpit.handoff_poll() end
     if polling then return end
+    -- The ACP terminal response is evidence even if the normal release callback
+    -- was lost. Reconcile before snapshot, which otherwise hides in-flight work.
+    if sending and queued and queued.transport_finished and not target.current_request then
+      local completed = queued
+      release(true); sending = false
+      for index, entry in ipairs(target._cockpit.queue) do
+        if entry == completed then table.remove(target._cockpit.queue, index); break end
+      end
+      target._cockpit.sending = false
+    end
     if reserved and not sending then
       local present = false
       for _, entry in ipairs(target._cockpit.queue) do
@@ -63,18 +79,13 @@ function M.watch(target, plan, watch_queue)
       end
       if not present then release() end
     end
-    if not available() then
-      target._cockpit.continuation = { checked = os.date('%H:%M:%S'), state = 'waiting', actor = 'coordinator',
-        reason = 'Conversation busy, queued, disconnected, or closed' }
-      vim.cmd('redrawtabline')
-      return
-    end
+    if stopped then return end
     local connection, adapter = target.acp_connection, target.adapter
-    local session = connection.session_id
+    local session = connection and connection.session_id
     local ok, origin = pcall(require('agent_config_worker_notifications').origin, target)
     if not ok then failed(tostring(origin)); return end
     local function same()
-      return target.acp_connection == connection and connection.session_id == session and target.adapter == adapter
+      return target.acp_connection == connection and (connection and connection.session_id) == session and target.adapter == adapter
     end
     polling = true
     local started, err = pcall(vim.system, { 'codex-delegate', '--ocp', 'continue' }, {
@@ -82,7 +93,7 @@ function M.watch(target, plan, watch_queue)
     }, function(result)
       vim.schedule(function()
         polling = false
-        if not available() or not same() then return end
+        if stopped or not same() then return end
         local success, failure = pcall(function()
           assert(result.code == 0, result.stderr)
           local state = vim.json.decode(result.stdout)
@@ -107,10 +118,23 @@ function M.watch(target, plan, watch_queue)
           end
           target._cockpit.recovered_workers = vim.tbl_count(live_workers)
           vim.cmd('redrawtabline')
-          if #state.items == 0 then return end
+          if #state.items == 0 or target._cockpit.continuation_paused then return end
+          -- Only failed automatic work with observed pre-transport failure is
+          -- recoverable here. Retain its diagnostic; never replay uncertain input.
+          local head = target._cockpit.queue[1]
+          if head and head.continuation and head.state == 'Failed' and not head.transport_attempted then
+            target._cockpit.cancelled = target._cockpit.cancelled or {}
+            table.insert(target._cockpit.cancelled, table.remove(target._cockpit.queue, 1))
+          end
+          if not target.current_request and connection and not connection:is_connected() then
+            require('agent_config_cockpit').recover(target)
+            session = connection.session_id
+          end
+          if not available() then return end
           local revisions = {}
           for _, item in ipairs(state.items) do table.insert(revisions, item.revision) end
-          local request = { origin = origin, revisions = revisions,
+          local request = { origin = origin, revisions = revisions, editor_pid = vim.fn.getpid(),
+            acp_pid = connection._state.handle.pid,
             token = vim.fn.sha256(origin .. vim.fn.getpid() .. tostring(vim.uv.hrtime())) }
           -- Reserve across editors; release known unsent work, never an
           -- uncertain submission. Expiry cannot authorize a stale queue entry.
@@ -122,32 +146,37 @@ function M.watch(target, plan, watch_queue)
             '\nReview reports and current state before acting. Continue independent executable work; ' ..
             'do not revive unrelated tasks or infer authorization from plan prose. Preserve exact merge ' ..
             'approval, user actions, dependencies, and installation/settings permissions. ' ..
+            'For preserved uncertain reservations, reconcile actual session/process/delivery/result evidence. If proven not-sent or finished, use continue-release with reconciliation={digest: supplied uncertainty_digest, outcome: not-sent or finished, evidence: observed evidence}; retain irreducible uncertainty and expose concrete human-only requirements through Action Required. For a legacy execution lease, use the existing handoff abandon with stopped=true and a concrete summary only after independently confirming its session stopped and reconciling effects; the active inspection lease stays fenced. Never treat elapsed time as proof. ' ..
             'For scope=reconcile items, inspect ownership/authorization evidence only; do not execute the original task. ' ..
             'Use agent-task progress for the exact plan ID: after verified original execution authority record scope=execute, authorized=true, and the exact origin. ' ..
-            'If evidence is missing, record blocked with the responsible actor and concrete evidence/release step in next, or reference a genuine Action Required decision; do not leave reconciliation pending after inspection. ' ..
+            'Missing evidence or blocked progress requires concrete owning-coordinator reconciliation: inspect the named blocker, execute authorized remedies, or expose the precise human-only input as Action Required and reference it in progress. Do not repeat an unchanged blocked note or request generic approval. Active dependencies remain tracked while independent work continues. Finish only through existing authorized completion paths; never infer completion or invent approval. ' ..
+            'For an already answered unbound read-only research plan, use agent-task answer-outcome JSON with its exact id/origin, research_only=true, answer and evidence of the response supplied. This records an answer only, never implementation completion or archival. ' ..
             'For question items, answer/investigate only and explicitly mark the question done or blocked with continue-question; implementation requires separate user authorization. ' ..
             'For inherited question/progress updates and report reviews, keep the item origin and pass recipient=' .. origin .. '. ' ..
             'Record reviewed report revisions and the actual next actor/state. This request grants no new authority.'
-          local entry = { prompt = content, content = content, adapter = adapter, session = session, state = 'Queued' }
+          local entry = { prompt = content, content = content, adapter = adapter, session = session, state = 'Queued', continuation = true, continuation_token = request.token }
           queued = entry
           entry.validate = function()
             local valid = call('continue-check', request)
             valid = valid and not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
               not target.current_request and not target._cockpit.sending and
-              #target._cockpit.queue == 1 and target._cockpit.queue[1] == entry
+              queue_idle(entry) and target._cockpit.queue[1] == entry
             if not valid then release() end
             return valid
           end
           entry.claim = function()
             assert(call('continue-start', request), 'Continuation reservation expired or state changed')
             assert(not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
-              not target.current_request and #target._cockpit.queue == 1 and
+              not target.current_request and queue_idle(entry) and
               target._cockpit.queue[1] == entry, 'Continuation owner became unavailable')
             sending = true
           end
-          entry.complete = function() release(); sending = false end
-          entry.fail = function() if not sending then release() end end
-          table.insert(target._cockpit.queue, entry)
+          entry.complete = function() release(true); sending = false end
+          entry.fail = function()
+            if not entry.transport_attempted then release(); sending = false end
+          end
+          -- Keep failed deliveries inspectable without starving independent TODOs.
+          table.insert(target._cockpit.queue, 1, entry)
           watch_queue(target)
         end)
         if not success then

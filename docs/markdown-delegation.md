@@ -943,7 +943,10 @@ printf '%s\n' '{"id":"EXPLICIT_PLAN_ID","state":"running","actor":"coordinator",
 
 The existing plan-task record owns `progress`; no additional state store exists.
 `pending`, `running`, and coordinator/worker-owned `blocked` require a concrete
-`next` action and do not request user input. A completed worker report, ended
+`next` action and do not request user input. `blocked` is transient bookkeeping,
+not a third terminal state: execute authorized remedies or register the specific
+human requirement as Action Required; only live worker evidence supports dependency
+tracking without reconciliation. A completed worker report, ended
 turn, absent pane, or pushed branch never implies done or a merge request.
 Only existing authorized finalization owns task completion and archival.
 
@@ -1070,7 +1073,7 @@ This explicitly records `continuation_origin` in the existing task record and
 does not confer merge/install permission. Only use it for an existing explicit
 plan ID and actual user authorization. Ownership cannot be transferred by a
 progress update. Subsequent progress updates must explicitly attest authorization
-for the next coordinator step again; omitted authorization disables this path.
+for the next coordinator execution step again; omitted authorization permits only owning-coordinator inspection, never task execution.
 Other origins and legacy prose/records cannot supply ownership. A branch binding
 alone does not imply a worker: its original repository ledger is checked for an
 explicit worker association. Worker-associated work keeps its report gates, and
@@ -1082,9 +1085,10 @@ ID-only record with no source is reported as unscoped reconciliation in any acti
 checker. This visibility is not assignment: these records never enter the execution
 queue without an explicit reconciliation assignment. An explicitly different continuation owner is excluded. Missing ownership,
 missing next-step authorization, and stale/closed user-action references appear as
-coordinator reconciliation in `:CockpitQueue` and the existing warning, rather than
-an idle/no-work result. Independent authorized items can still run. No model is
-called merely because a field is missing. To assign already authorized inspection
+coordinator reconciliation in `:CockpitQueue`. When exact ownership is already
+established, they also enter the existing FIFO as inspection-only reconciliation.
+Ownerless records remain visible but cannot be assigned by proximity. Independent
+authorized items can still run. To assign already authorized inspection
 of an exact existing record to one coordinator, use the existing progress API.
 Use this registration only after the updated progress API, checker and queue prompt
 are active together: older versions do not enforce the reconciliation scope.
@@ -1104,8 +1108,8 @@ user waits and independent authorized work. This command is an attestation of
 already granted inspection authority, not a way to manufacture that authority.
 
 The inspecting coordinator must then record the outcome through `agent-task
-progress`: an actual dependency reason and responsible actor in `blocked`, a genuine
-Action Required decision reference for missing user information, or verified
+progress`: continue executable authorized remedies, reference a concrete existing
+Action Required for human input, or record verified
 original task authority with explicit `scope: execute`, `authorized: true`, and
 the same exact origin. Scope survives blocked/wait updates; omitting it never
 upgrades inspection into execution. If evidence establishes a different owner,
@@ -1129,9 +1133,10 @@ Legacy repair uses the existing editor-owned API, one verified task at a time:
    `authorized: true` as above only for already authorized runnable coordinator work.
    This does not bind a branch. A projection conflict/unavailable editor must be
    resolved through that editor; never overwrite plan.md or patch JSON as a fallback.
-3. For a dependency use `state: blocked`, the responsible `actor: coordinator` or
-   `worker`, and the actual dependency/release step in `next`. For a genuine user
-   wait reference the existing open Action Required IDs. Resolving those actions
+3. Track live worker dependencies and continue independent work. A `blocked` label
+   alone is not a resting state: reconcile its concrete cause and run authorized
+   remedies. For a genuine human requirement first register the precise Action
+   Required and reference its open IDs with `actor: user`. Resolving those actions
    does not end the task: update progress to the actual next state afterwards.
 4. For an explicit user withdrawal, record `state: withdrawn`, `actor: none`, a
    summary of the withdrawal and its reason in `next`, with no authorization or
@@ -1151,9 +1156,10 @@ are not replayed. A successful turn leaves the question pending unless the
 coordinator explicitly records the answer outcome. The payload supplies the
 origin and ID for `codex-delegate --ocp continue-question` (JSON stdin):
 `op=update`, `state=done`, `actor=none`, and `reason` describing the supplied
-answer. Use `state=blocked`, the actual actor (`coordinator` or `user`), and a
-concrete reason when an answer is blocked. Only an explicit `pending` update
-with `actor=coordinator` resumes a blocked question. Loading the approval skill
+answer. A human wait requires `state=blocked`, `actor=user`, a concrete `reason`,
+and `actions` containing valid open Action Required IDs. A blocked question without
+those references returns to answer/investigation reconciliation. Resolved or stale
+actions are re-evaluated; closing an action never answers the question. Loading the approval skill
 must not displace the substantive question; question tracking grants no authority
 to implement, delegate or merge. These records track the response obligation
 for any selection; interpretation of an implementation request still requires
@@ -1189,13 +1195,23 @@ checks update this presentation without changing tabs, cursor, drafts or
 transcript history. Authoritative finalized receipts replace stale worker-wait
 presentation on the next check; they never replay or finalize work.
 
-Finalized/merged/completed work, worker-only
-execution, blocked progress (including unresolved dependencies), user-owned
-waiting, and worker-associated open actions do not. An unrelated action does not
+Finalized/merged/completed work does not resume. A running report plus matching
+tmux server, pane ownership, live Codex process and an active lifecycle event in
+the explicitly bound Codex rollout remains tracked as a dependency. A surviving
+process after turn completion is not busy. Missing or ambiguous lifecycle evidence requires
+coordinator inspection before any follow-up. Valid user waits and worker-associated
+open actions pause the affected work. A blocked label, stale action, malformed
+progress or missing report alone cannot silently exclude owned unfinished work. An unrelated action does not
 suppress independent work. Pending notifications remain with event delivery;
 `sending`/`failed` delivery is never retried through continuation.
 
-The checker skips responding or queued conversations. It rereads state immediately
+The checker scans records even while conversations are busy or queued; only idle
+owners can receive continuation. Malformed records produce path-specific repair
+diagnostics without suppressing other records. Only missing IDs are repaired from authoritative record filenames under the task
+lock with prior JSON retained in a `.before-id-repair` sibling. Conflicting IDs or
+backups require inspection; all other ambiguous schema repairs remain coordinator work.
+No ownership, task content, approval, completion or binding is reconstructed.
+It rereads state immediately
 before enqueueing and again before sending through the existing FIFO, preserving
 Me drafts and the exact ACP session. A locked origin-local
 `.actions/.continuations` ledger holds one tokenized in-flight reservation per
@@ -1203,17 +1219,53 @@ origin, shared by competing editors. A queued reservation expires after 120 seco
 the exact token must still be current at the final send-time state check. Known
 unsent cancellation, enqueue failure and successful turn completion release it.
 The next 60-second tick reevaluates remaining work even when its revision did not
-change. This is state reevaluation, not replay of an operation or authority to
+change. A transport callback alone cannot suppress future reconciliation. The owning
+coordinator must execute the concrete repair or record a valid human requirement
+through Action Required; an unchanged blocked note is not an outcome. This is state reevaluation, not replay of an operation or authority to
 execute stale instructions. Drafts and the existing queue remain authoritative.
 
-Once submission starts, the reservation does not expire. Failed/interrupted ACP
-submission or a crash after start can have uncertain effects and requires inspection
-of the owning conversation; it is not automatically replayed. An old-format attempted
-revision ledger likewise cannot establish delivery and is reported for inspection,
-not silently reset. These uncertain cases remain a deliberate automatic-resume
-limit. Polling never performs merge, action resolution, archival, installation,
-or settings changes. Tests use isolated ledgers and fake ACP responses; they do not
-establish live provider behavior or deploy these source changes.
+Once submission starts, time alone cannot expire the reservation. Known pre-transport
+failures release it; observed ACP terminal responses release stale local queue entries.
+New reservations record exact editor/ACP process start identities and observed children;
+when all recorded identities have stopped, the watcher retains the old reservation as
+recovery evidence and rechecks current TODOs. This starts a fresh reconciliation turn,
+not a replay of the previous operation. Exact-session ACP reconnect preserves ownership.
+Legacy revision lists and sending reservations without process evidence are retained
+verbatim as `uncertain` in the same ledger. If owned unfinished work needs attention,
+the existing snapshot/claim/start path can reserve a fresh **inspection-only** turn;
+claim requires live editor/ACP identities. It does not resend the old operation or
+establish that it was unsent. Current inspection reservations still serialize editors.
+No actionable TODO (including valid human waits or all work done) means no new turn
+merely to clean up a historical reservation.
+
+The coordinator compares actual session, process, delivery and result evidence.
+When the original outcome is proved, use `codex-delegate --ocp continue-release`
+with JSON `origin` and `reconciliation` containing the snapshot's `uncertainty_digest`
+as `digest`, `outcome` (`not-sent` or `finished`), and concrete nonempty `evidence`.
+The exact digest prevents reconciling a replaced record; the old record and outcome
+are retained in `history`. This is an explicit owning-coordinator attestation, not
+automatic semantic verification of that evidence or task completion. An active
+inspection reservation stays fenced until its ordinary release. The next tick can
+resume ordinary authorized work after reconciliation.
+
+A legacy execution lease similarly permits only the exact claimed inspection token
+and matching editor/ACP identities. Normal inspection release restores the old lease.
+After independently verifying the old session stopped and reconciling its effects,
+the existing `handoff` operation `abandon` (`stopped: true`, concrete `summary`) archives
+its evidence in continuation history and clears the old lease while preserving any
+active inspection lease. Irreducible uncertainty remains retained; it never expires,
+and still prevents handoff/ownership transfer. The coordinator must expose a concrete
+human-only requirement when evidence cannot be obtained through authorized inspection.
+Unreviewed uncertain worker reports enter reconciliation without retrying or changing
+their notification delivery. An explicit review of the exact report revision and its
+next progress closes that inspection obligation; independent work can then proceed.
+
+Polling performs no merge, action resolution, archival, installation or settings change.
+Deterministic recovery identifies metadata/process evidence and reserves the inspection;
+judging external effects and supplying truthful reconciliation evidence remains the
+coordinator's responsibility. Fake ACP regressions cover recovery fault paths; the
+separate opt-in real cockpit test establishes actual model continuation for multiple
+independent TODOs and inconsistent progress, not real-provider fault injection.
 
 Limits: apart from selected answer obligations and explicitly assigned unbound
 worker progress, coordinator work requires an explicit existing plan ID and its
@@ -1223,8 +1275,8 @@ coordinator to update the existing blocked progress; there is no dependency grap
 or prose-based authorization inference. Worker-associated actions apply to that
 worker; unassociated actions cannot be mapped to a task by their text. When an
 unbound worker and an unassociated action coexist, classification is reported as
-missing rather than waking it; explicitly bound independent progress remains
-eligible. This does
+missing and routed to inspection-only reconciliation; explicitly bound independent
+progress remains eligible. Unfinished owned inspections remain eligible until a concrete outcome or valid wait is recorded. This does
 not infer ownership for arbitrary accepted chat tasks or revive historical work.
 
 Isolated checks (no provider/model calls):
@@ -1232,4 +1284,20 @@ Isolated checks (no provider/model calls):
 ```bash
 python3 tests/test_work_continuation.py -q
 python3 tests/test_worker_notifications.py Notifications.test_continuation_queue -q
+```
+
+Read-only research with an existing exact owner and coordinator authorization can
+record its explicit answer without a question delivery or implementation finalization:
+`agent-task answer-outcome` accepts JSON stdin with `id`, `origin`,
+`research_only: true`, `answer`, and `evidence`. Bound/merged/completed tasks are
+rejected. The coordinator attests the research scope and actual answer; the checker
+cannot infer those from prose. Answer history remains in the task record, the plan
+is not archived, and resuming research requires explicit authorization.
+
+Opt-in real provider check (isolated homes, credentials copied privately, production
+60-second timer, two independent research TODOs including inconsistent progress
+reconciled from retained authorization history, no live plan/settings writes):
+
+```bash
+OCP_REAL_MODEL=1 python3 tests/test_worker_notifications.py Notifications.test_real_continuation -q
 ```

@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 import re
+import subprocess
 from pathlib import Path
 
 import cockpit_actions
@@ -11,16 +12,147 @@ import plan_progress
 import worker_notifications as notifications
 
 
+def process_evidence():
+    result = subprocess.run(['ps', '-axo', 'pid=,ppid=,lstart='], capture_output=True, text=True, check=True)
+    return {int(pid): (int(parent), started) for line in result.stdout.splitlines()
+            for pid, parent, started in [line.strip().split(None, 2)]}
+
+
+def execution_processes(request):
+    if not request.get('editor_pid') or not request.get('acp_pid'):
+        return {}  # Legacy callers supply no proof; never infer stopped execution.
+    processes = process_evidence()
+    selected = {int(request['editor_pid']), int(request['acp_pid'])}
+    if not selected.issubset(processes):
+        raise ValueError('Continuation process evidence disappeared before claim')
+    descendants = {int(request['acp_pid'])}
+    while True:
+        children = {pid for pid, (parent, _) in processes.items() if parent in descendants}
+        if children.issubset(descendants):
+            break
+        descendants.update(children)
+    return {str(pid): processes[pid][1] for pid in selected | descendants}
+
+
+def stopped_execution(record):
+    if not record or not record.get('processes'):
+        return False
+    current = process_evidence()
+    return all(current.get(int(pid), (None, None))[1] != started for pid, started in record['processes'].items())
+
+
+def working_evidence(worker):
+    """A running report alone (or a surviving pane alone) cannot prove liveness."""
+    from delegate_startup import tmux, agent_process
+    if not all(worker.get(k) for k in ('pane', 'tmux_server', 'pane_pid')):
+        return False
+    try:
+        identity = tmux('display-message', '-p', '-t', worker['pane'],
+                        '#{pid}\t#{@codex_delegate_task}\t#{pane_pid}')
+        if identity.split('\t') != [str(worker['tmux_server']), worker['id'], str(worker['pane_pid'])]:
+            return False
+        if agent_process(worker['pane'], 'codex') is None:
+            return False
+        # Read only lifecycle state from the explicitly bound rollout. A terminal
+        # shell/process can survive a finished turn; never inject log text into prompts.
+        from worker_log import THREAD_ID, LIMIT
+        session = worker.get('codex_session') or {}
+        thread = session.get('id', '')
+        if not re.fullmatch(THREAD_ID, thread) or not session.get('home'):
+            return False
+        paths = list(Path(session['home']).glob(f'sessions/*/*/*/rollout-*-{thread}.jsonl'))
+        if len(paths) != 1:
+            return False
+        with paths[0].open('rb') as stream:
+            meta = json.loads(stream.readline())
+            payload = meta.get('payload', {})
+            cwd, worktree = Path(payload['cwd']).resolve(), Path(worker['worktree']).resolve()
+            if (meta.get('type') != 'session_meta' or payload.get('id') != thread or
+                    not (cwd == worktree or worktree in cwd.parents)):
+                return False
+            stream.seek(0, 2)
+            size = stream.tell()
+            stream.seek(max(0, size - LIMIT))
+            if size > LIMIT:
+                stream.readline()
+            records = stream.read().splitlines(keepends=True)
+        for raw in reversed(records):
+            if not raw.endswith(b'\n'):
+                continue
+            record = json.loads(raw)
+            if record.get('type') == 'event_msg':
+                kind = record.get('payload', {}).get('type')
+                if kind in ('task_started', 'task_complete', 'turn_aborted'):
+                    return kind == 'task_started'
+        return False
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def read_plan(api, path, owner, assigned=False):
+    """Only a missing ID is uniquely recoverable from the authoritative record key."""
+    task = api.read(path)
+    if not isinstance(task, dict) or 'id' in task or not re.fullmatch('[0-9a-f]{32}', path.stem):
+        return task
+    if task.get('continuation_origin', owner if assigned else None) != owner:
+        return task
+    with plans.locked():
+        task = api.read(path)
+        if (not isinstance(task, dict) or 'id' in task or
+                task.get('continuation_origin', owner if assigned else None) != owner):
+            return task
+        backup = path.with_suffix('.before-id-repair')
+        if backup.exists() and api.read(backup) != task:
+            raise ValueError('ID repair backup differs; inspect retained evidence before repair')
+        if not backup.exists():
+            plans.write(backup, task)
+        task = dict(task, id=path.stem)
+        plans.write(path, task)
+        return task
+
+
+def checked_progress(task):
+    for key in ('completed', 'merged'):
+        if key in task and not isinstance(task[key], bool):
+            raise ValueError(key + ' must be boolean; inspect finalization evidence')
+    if task.get('completed') or task.get('merged'):
+        return {}
+    value = task.get('progress')
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError('progress must be an object; restore it from progress_history or inspect original evidence')
+    if value.get('state') not in plan_progress.STATES or value.get('actor') not in ('coordinator', 'worker', 'user', 'none'):
+        raise ValueError('progress requires a valid state and responsible actor')
+    if (value['state'] == 'withdrawn') != (value['actor'] == 'none'):
+        raise ValueError('withdrawal requires state withdrawn and actor none')
+    if value['actor'] != 'user' and not isinstance(value.get('next'), str):
+        raise ValueError('progress.next must describe the concrete next action')
+    if value['actor'] != 'user' and not value['next'].strip():
+        raise ValueError('progress.next must describe the concrete next action')
+    if value.get('scope', 'execute') not in ('execute', 'reconcile'):
+        raise ValueError('progress.scope must be execute or reconcile')
+    return value
+
+
 def snapshot(api, name, selected=None, selected_plans=None, selected_questions=None):
-    actions = []
+    actions, action_errors = [], []
     for path in sorted(Path(name + '.actions').glob('*.json')):
-        item = api.read(path)
-        if item['origin'] != name:
-            raise ValueError('Action origin association changed')
-        if item['status'] == 'open':
-            actions.append(item)
+        try:
+            item = api.read(path)
+            if item['origin'] != name:
+                raise ValueError('Action origin association changed')
+            if item['status'] == 'open':
+                if (not item.get('id') or item.get('category') not in ('merge', 'permission', 'decision', 'verification', 'manual')
+                        or not isinstance(item.get('request'), str) or not item['request'].strip()):
+                    raise ValueError('Open action requires exact ID, category and concrete request')
+                actions.append(item)
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            action_errors.append(f'{path}: repair Action Required record: {error}')
     waiting = {a.get('worker') for a in actions if a.get('worker')}
-    items, missing, status = [], [], []
+    items, missing, status = [], action_errors, []
+    owned_plans, deferred_workers = set(), set()
+    evidence = {}
     def observe(actor, state, reason, **identity):
         status.append(dict(actor=actor, state=state, reason=reason, **identity))
     def reconcile(task, reason, **identity):
@@ -30,19 +162,27 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
 
     def task_wait(task, **identity):
         """Account for terminal/wait states without turning missing evidence into authority."""
-        progress = task.get('progress') or {}
+        progress = checked_progress(task)
+        if plan_progress.answered(task):
+            observe('none', 'done', 'Read-only answer recorded: ' + task['answer_outcome']['answer'], plan=task['id'], **identity)
+            return True
         if task.get('merged') or task.get('completed') or progress.get('state') == 'withdrawn':
             reason = ('Task completed or merged' if task.get('merged') or task.get('completed')
                       else progress.get('next', 'Explicitly withdrawn'))
             observe('none', 'done', reason, plan=task['id'], **identity)
             return True
         if progress.get('actor') == 'user':
-            if not progress.get('actions') or not progress.get('origin'):
+            if (not isinstance(progress.get('actions'), list) or not progress['actions']
+                    or any(not isinstance(a, str) for a in progress['actions']) or not progress.get('origin')):
                 reconcile(task, 'User wait lacks explicit action references', **identity)
             else:
                 try:
+                    if progress['origin'] != name:
+                        raise ValueError('User wait Action Required origin differs from owning coordinator')
+                    if not set(progress['actions']).issubset({a['id'] for a in actions}):
+                        raise ValueError('User wait requires valid open Action Required records')
                     value = plan_progress.progress(task)
-                except ValueError as error:
+                except (ValueError, KeyError, TypeError, OSError) as error:
                     reconcile(task, str(error), **identity)
                 else:
                     observe('user', 'waiting', value['next'], plan=task['id'], **identity)
@@ -56,141 +196,226 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
         return False
 
     questions = Path(name + ".actions") / ".questions"
-    for question in (api.read(questions) if questions.exists() else {}).values():
-        if selected_questions is not None and question['id'] not in selected_questions:
-            continue
-        if question["origin"] != name:
-            raise ValueError("Question origin association changed")
-        if question["state"] == "done":
-            continue
-        if question["delivery"] != "delivered":
-            observe("coordinator", "waiting", "Selected request delivery in flight or uncertain", question=question["id"])
-            continue
-        observe(question["actor"], question["state"], question["reason"], question=question["id"])
-        if question["state"] == "pending" and question["actor"] == "coordinator":
-            items.append(dict(question=question["id"], text=question["text"], scope="answer/investigate only",
-                              progress=question))
+    try:
+        question_records = api.read(questions) if questions.exists() else {}
+        if not isinstance(question_records, dict):
+            raise ValueError('question registry must be an object')
+    except (ValueError, OSError) as error:
+        reason = f'{questions}: restore question registry from original evidence: {error}'
+        missing.append(reason)
+        items.append(dict(record=str(questions), scope='reconcile', reason=reason))
+        question_records = {}
+    for question_id, question in question_records.items():
+        try:
+            if selected_questions is not None and question['id'] not in selected_questions:
+                continue
+            if question["origin"] != name:
+                raise ValueError("Question origin association changed")
+            if question["state"] == "done":
+                continue
+            if question["delivery"] != "delivered":
+                observe("coordinator", "waiting", "Selected request delivery in flight or uncertain", question=question["id"])
+                continue
+            observe(question["actor"], question["state"], question["reason"], question=question["id"])
+            if not (question.get("actions") and set(question["actions"]).issubset({a["id"] for a in actions})):
+                items.append(dict(question=question["id"], text=question["text"], scope="answer/investigate only",
+                                  progress=question, reconcile=question['state'] == 'blocked'))
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            reason = f'{questions} [{question_id}]: repair selected request fields from original selection: {error}'
+            observe('coordinator', 'reconciliation', reason, question=question_id)
+            missing.append(reason)
+            if isinstance(question, dict) and question.get('origin') == name and question.get('delivery') == 'delivered':
+                items.append(dict(question=question_id, scope='reconcile', reason=reason))
     assigned = set()
+    assigned_owners = {}
     for ref in sorted(Path(name + '.workers').glob('*.json')):
-        binding = api.read(ref)
-        if selected is not None and binding['id'] not in selected:
+        if selected is not None and ref.stem not in selected:
             continue
-        worker = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
-        identity = worker['id']
-        assigned.update(plans.worker_plan_ids(worker))
-        if identity != binding['id'] or worker.get('ocp_origin') != name:
-            raise ValueError('Worker origin association changed')
-        if worker.get('finalized'):
-            observe('none', 'done', 'Finalized: ' + worker['finalized']['commit'], worker=identity)
-            continue
-        if identity in waiting:
-            observe('user', 'waiting', 'Open Action Required', worker=identity)
-            continue
-        if (worker.get('report') or {}).get('state') == 'running':
-            observe('worker', 'waiting', 'Worker running', worker=identity)
-            continue
-        tasks = []
-        for task_id in plans.worker_plan_ids(worker):
-            task = api.read(plans.record(task_id, create=False))
-            if task.get('branch') != 'refs/heads/' + worker['branch'] or not task.get('binding'):
-                raise ValueError('Plan worker binding changed')
-            if not task.get('completed') and task_id not in plans.binding_ids(api.read(Path(task['binding']))):
-                raise ValueError('Plan branch binding changed')
-            tasks.append(task)
-        def waiting_task(task):
-            progress = task.get('progress') or {}
-            return (task.get('completed') or task.get('merged') or
-                    task.get('continuation_origin', name) != name or
-                    progress.get('actor') == 'user' or progress.get('state') in ('blocked', 'withdrawn'))
-        for task in tasks:
-            progress = task.get('progress') or {}
-            if not task_wait(task, worker=identity):
-                observe(progress.get('actor', 'unknown'), progress.get('state', 'unknown'),
-                        progress.get('next', progress.get('summary', 'No progress recorded')), plan=task['id'], worker=identity)
-        if tasks and all(waiting_task(task) for task in tasks):
-            continue
-        if not tasks and any(not a.get('worker') for a in actions):
-            observe('coordinator', 'blocked', 'Open action has no task/worker association', worker=identity)
-            missing.append(identity + ': open action has no task/worker association')
-            continue
-        reviews = notifications.pending_reviews(worker)
-        # Existing event delivery owns pending reports. Uncertain delivery must
-        # never be retried by a different automatic message.
-        if any(n['delivery'] != 'delivered' for n in notifications.review_reports(worker)):
-            observe('coordinator', 'waiting', 'Notification pending or delivery uncertain', worker=identity)
-            continue
-        if reviews:
-            observe('coordinator', 'actionable', 'Review delivered report', worker=identity)
-            items.append(dict(worker=identity, repo=binding['repo'], reviews=[
-                dict(id=n['id'], reported_at=n['report']['reported_at']) for n in reviews]))
-            continue
-        if (worker.get('report') or {}).get('state') not in ('completed', 'failed'):
-            observe('coordinator', 'blocked', 'Worker state requires explicit review', worker=identity)
-            continue
-        if not tasks:
-            progress = worker.get('coordinator_progress')
-            if not progress:
-                observe('coordinator', 'blocked', 'No explicit coordinator progress', worker=identity)
-                missing.append(identity + ': no explicit coordinator progress')
-            else:
-                observe(progress['actor'], progress['state'], progress['next'], worker=identity)
+        identity = ref.stem
+        worker = None
+        try:
+            binding = api.read(ref)
+            if selected is not None and binding['id'] not in selected:
+                continue
+            worker = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
+            identity = worker['id']
+            evidence[identity] = worker
+            if identity != binding['id'] or worker.get('ocp_origin') != name:
+                raise ValueError('Worker origin association changed')
+            assigned.update(plans.worker_plan_ids(worker))
+            assigned_owners.update({task_id: identity for task_id in plans.worker_plan_ids(worker)})
+            if worker.get('finalized'):
+                observe('none', 'done', 'Finalized: ' + worker['finalized']['commit'], worker=identity)
+                continue
+            if identity in waiting:
+                observe('user', 'waiting', 'Open Action Required', worker=identity)
+                continue
+            if (worker.get('report') or {}).get('state') == 'running':
+                if working_evidence(worker):
+                    observe('worker', 'waiting', 'Running report, exact worker process and active bound turn present (not completion evidence)', worker=identity)
+                    continue
+                observe('coordinator', 'reconciliation', 'Running report lacks matching live worker evidence; inspect exact worker status/process before any follow-up', worker=identity)
+                deferred_workers.discard(identity)
+            tasks = []
+            for task_id in plans.worker_plan_ids(worker):
+                task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)
+                evidence[task_id] = task
+                if task.get('branch') != 'refs/heads/' + worker['branch'] or not task.get('binding'):
+                    raise ValueError('Plan worker binding changed')
+                if not task.get('completed') and task_id not in plans.binding_ids(api.read(Path(task['binding']))):
+                    raise ValueError('Plan branch binding changed')
+                if task.get('continuation_origin', name) != name:
+                    continue
+                owned_plans.add(task_id)
+                tasks.append(task)
+            def waiting_task(task):
+                progress = checked_progress(task)
+                return (task.get('completed') or task.get('merged') or
+                        task.get('continuation_origin', name) != name or
+                        progress.get('actor') == 'user' or progress.get('state') in ('blocked', 'withdrawn'))
+            if not tasks and plans.worker_plan_ids(worker):
+                continue
+            for task in tasks:
+                progress = checked_progress(task)
+                if not task_wait(task, worker=identity):
+                    observe(progress.get('actor', 'unknown'), progress.get('state', 'unknown'),
+                            progress.get('next', progress.get('summary', 'No progress recorded')), plan=task['id'], worker=identity)
+            if tasks and all(waiting_task(task) for task in tasks):
+                continue
+            reviews = notifications.pending_reviews(worker)
+            if not tasks and not reviews and (worker.get('coordinator_progress') or {}).get('state') == 'done':
+                progress = notifications.coordinator_progress(worker['coordinator_progress'])
+                observe('none', 'done', progress['next'], worker=identity)
+                continue
+            if not tasks and any(not a.get('worker') for a in actions):
+                observe('coordinator', 'blocked', 'Open action has no task/worker association', worker=identity)
+                missing.append(identity + ': open action has no task/worker association')
+                continue
+            # Existing event delivery owns pending reports. Uncertain delivery must
+            # never be retried by a different automatic message.
+            if any(n['delivery'] != 'delivered' for n in reviews):
+                observe('coordinator', 'reconciliation', 'Inspect notification delivery/result evidence; never replay the notification', worker=identity)
+                continue
+            if reviews:
+                observe('coordinator', 'actionable', 'Review delivered report', worker=identity)
+                items.append(dict(worker=identity, repo=binding['repo'], reviews=[
+                    dict(id=n['id'], reported_at=n['report']['reported_at']) for n in reviews]))
+                continue
+            if (worker.get('report') or {}).get('state') not in ('completed', 'failed'):
+                observe('coordinator', 'blocked', 'Worker state requires explicit review', worker=identity)
+                continue
+            if not tasks:
+                progress = worker.get('coordinator_progress')
+                if not progress:
+                    observe('coordinator', 'blocked', 'No explicit coordinator progress', worker=identity)
+                    missing.append(identity + ': no explicit coordinator progress')
+                else:
+                    progress = notifications.coordinator_progress(progress)
+                    observe(progress['actor'], progress['state'], progress['next'], worker=identity)
+                    if progress['actor'] == 'coordinator' and progress['state'] in ('pending', 'running'):
+                        items.append(dict(worker=identity, repo=binding['repo'], progress=progress))
+            for task in tasks:
+                task_id = task['id']
+                if waiting_task(task):
+                    continue
+                progress = task.get('progress')
+                if not progress:
+                    reconcile(task, 'No explicit progress state', worker=identity)
+                    continue
                 if progress['actor'] == 'coordinator' and progress['state'] in ('pending', 'running'):
-                    items.append(dict(worker=identity, repo=binding['repo'], progress=progress))
-        for task in tasks:
-            task_id = task['id']
-            if waiting_task(task):
-                continue
-            progress = task.get('progress')
-            if not progress:
-                missing.append(task_id + ': no explicit progress state')
-                continue
-            if progress['actor'] == 'coordinator' and progress['state'] in ('pending', 'running'):
-                items.append(dict(worker=identity, repo=binding['repo'], plan=task_id, progress=progress,
-                                  updated=(task.get('progress_history') or [None])[-1]))
+                    items.append(dict(worker=identity, repo=binding['repo'], plan=task_id, progress=progress,
+                                      updated=(task.get('progress_history') or [None])[-1]))
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as error:
+            reason = f'{ref}: inspect worker record/association: {error}'
+            observe('coordinator', 'reconciliation', reason, worker=identity)
+            missing.append(reason)
+            if not isinstance(worker, dict) or worker.get('ocp_origin') != name or worker.get('id') != identity:
+                deferred_workers.add(identity)
+                # The registry path belongs to this exact origin; this permits
+                # inspecting its schema, never adopting the referenced worker.
+                items.append(dict(record=str(ref), scope='reconcile', reason=reason))
     # Coordinator-only work has no worker registry entry. Only the explicit
     # progress attestation establishes its owner and authorized next step.
     for path in sorted(plans.state(create=False).glob('*.json')):
-        task = api.read(path)
-        if selected_plans is not None and task['id'] not in selected_plans:
-            continue
-        progress = task.get('progress') or {}
-        if task['id'] in assigned:
-            continue
-        owner = task.get('continuation_origin')
-        if owner and owner != name:
-            continue
-        if not owner:
-            # Workspace is a visibility boundary, never evidence of ownership.
-            # Truly ID-only records have no routable scope; expose only their ID.
-            workspace = Path(api.read(Path(name))['workspace']).resolve()
-            source = task.get('source')
-            if source and Path(source).resolve().parent != workspace:
+        task = None
+        try:
+            if selected_plans is not None and path.stem not in selected_plans:
                 continue
-        if task_wait(task):
-            continue
-        if task.get('binding'):
-            if task['id'] not in plans.binding_ids(api.read(Path(task['binding']))):
-                raise ValueError('Plan branch binding changed')
-            # A branch binding alone is not a worker assignment. Check the
-            # authoritative original-root ledger, including other origins,
-            # without adopting or executing any of their work.
-            first = plans.git('worktree', 'list', '--porcelain', '-z', cwd=task['repo']).stdout.split('\0')[0]
-            if not first.startswith('worktree '):
-                raise ValueError('Original repository root unavailable')
-            ledger = Path(first[len('worktree '):]) / '.codex-tasks'
-            if any(task['id'] in plans.worker_plan_ids(api.read(ref)) for ref in ledger.glob('*.json')):
-                observe('worker', 'waiting', 'Explicit worker association owns continuation; inspect its recorded origin', plan=task['id'])
+            task = read_plan(api, path, name, assigned=path.stem in assigned)
+            if not isinstance(task, dict):
+                raise ValueError('task must be an object; restore original record evidence')
+            task = dict(task)
+            evidence[path.stem] = task
+            task.setdefault('id', path.stem)  # Diagnostic identity does not assign ownerless records.
+            if task['id'] != path.stem:
+                raise ValueError('task ID differs from record filename; verify identity before repair')
+            if selected_plans is not None and task['id'] not in selected_plans:
                 continue
-        if not owner:
-            reconcile(task, 'No continuation owner; verify exact ownership and authorization before recording progress')
+            if task['id'] in assigned:
+                checked_progress(task)
+                continue
+            owner = task.get('continuation_origin')
+            if owner and owner != name:
+                continue
+            if owner == name:
+                owned_plans.add(task['id'])
+            if not owner:
+                # Workspace is a visibility boundary, never evidence of ownership.
+                # Truly ID-only records have no routable scope; expose only their ID.
+                workspace = Path(api.read(Path(name))['workspace']).resolve()
+                source = task.get('source')
+                if source and Path(source).resolve().parent != workspace:
+                    continue
+            progress = checked_progress(task)
+            if task_wait(task):
+                continue
+            if task.get('binding'):
+                if task['id'] not in plans.binding_ids(api.read(Path(task['binding']))):
+                    raise ValueError('Plan branch binding changed')
+                # A branch binding alone is not a worker assignment. Check the
+                # authoritative original-root ledger, including other origins,
+                # without adopting or executing any of their work.
+                first = plans.git('worktree', 'list', '--porcelain', '-z', cwd=task['repo']).stdout.split('\0')[0]
+                if not first.startswith('worktree '):
+                    raise ValueError('Original repository root unavailable')
+                ledger = Path(first[len('worktree '):]) / '.codex-tasks'
+                if any(task['id'] in plans.worker_plan_ids(api.read(ref)) for ref in ledger.glob('*.json')):
+                    owned_plans.discard(task['id'])
+                    observe('worker', 'waiting', 'Explicit worker association owns continuation; inspect its recorded origin', plan=task['id'])
+                    continue
+            if not owner:
+                reconcile(task, 'No continuation owner; verify exact ownership and authorization before recording progress')
+                continue
+            if (progress.get('authorized') is not True or progress.get('actor') != 'coordinator' or
+                    progress.get('state') not in ('pending', 'running')):
+                reconcile(task, 'No explicit authorized coordinator next step')
+                continue
+            observe('coordinator', 'actionable', ('Reconcile only: ' if progress.get('scope') == 'reconcile' else '') + progress['next'], plan=task['id'])
+            items.append(dict(plan=task['id'], progress=progress,
+                              updated=(task.get('progress_history') or [None])[-1]))
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as error:
+            if isinstance(task, dict) and task.get('continuation_origin') not in (None, name):
+                continue
+            if path.stem in assigned_owners or (isinstance(task, dict) and task.get('continuation_origin') == name):
+                owned_plans.add(path.stem)
+            reason = f'{path}: inspect task schema/binding: {error}'
+            observe('coordinator', 'reconciliation', reason, plan=path.stem)
+            missing.append(reason)
+    # Existing ownership permits inspection, never execution of missing authority.
+    # A stale blocked/worker label is not evidence of an active dependency.
+    for entry in status:
+        if entry.get('worker') in deferred_workers:
             continue
-        if (progress.get('authorized') is not True or progress.get('actor') != 'coordinator' or
-                progress.get('state') not in ('pending', 'running')):
-            reconcile(task, 'No explicit authorized coordinator next step')
+        if not (entry.get('worker') or entry.get('plan') in owned_plans):
             continue
-        observe('coordinator', 'actionable', ('Reconcile only: ' if progress.get('scope') == 'reconcile' else '') + progress['next'], plan=task['id'])
-        items.append(dict(plan=task['id'], progress=progress,
-                          updated=(task.get('progress_history') or [None])[-1]))
+        if entry['state'] not in ('blocked', 'reconciliation', 'unknown') and not (
+                entry['actor'] == 'worker' and entry.get('plan')):
+            continue
+        if any(all(item.get(key) == entry.get(key) for key in ('worker', 'plan')) for item in items):
+            continue
+        identity = {key: entry[key] for key in ('worker', 'plan') if key in entry}
+        items.append(dict(identity, scope='reconcile', reason=entry['reason'],
+                          evidence=hashlib.sha256(json.dumps(evidence.get(entry.get('plan', entry.get('worker'))), sort_keys=True).encode()).hexdigest()))
     for item in items:
         if 'scope' in item.get('progress', {}):
             item['scope'] = item['progress']['scope']
@@ -250,7 +475,14 @@ def recipient_command(api, action, request, name, handoff):
                         raise ValueError('Invalid question state/actor')
                     if not isinstance(reason, str) or not reason.strip():
                         raise ValueError('Question update requires answer outcome or block reason')
-                    value.update(state=state, actor=actor, reason=reason)
+                    action_ids = request.get('actions', [])
+                    if actor == 'user':
+                        available = {a['id'] for a in cockpit_actions.command(dict(op='list', origin=name))}
+                        if not action_ids or not isinstance(action_ids, list) or any(a not in available for a in action_ids):
+                            raise ValueError('User wait requires existing open Action Required IDs')
+                    elif action_ids:
+                        raise ValueError('Only user waiting references actions')
+                    value.update(state=state, actor=actor, reason=reason, actions=action_ids)
                 else:
                     raise ValueError('Invalid question operation')
             questions[identity] = value
@@ -258,10 +490,38 @@ def recipient_command(api, action, request, name, handoff):
             return value
         path = folder / '.continuations'
         flight = api.read(path) if path.exists() else None
-        # The old revision list cannot prove whether a send happened. Do not
-        # silently reinterpret it as a safely abandoned queued reservation.
-        if isinstance(flight, list):
-            return dict(items=[], status=[], missing=['Legacy continuation attempts require inspection']) if action == 'continue' else False
+        # Missing historical process evidence is uncertainty, not proof of an
+        # unsent operation. Permit a separately fenced inspection, retaining it.
+        uncertain = flight.get('uncertain') if isinstance(flight, dict) else None
+        history = flight.get('history', []) if isinstance(flight, dict) else []
+        legacy_send = isinstance(flight, dict) and flight.get('state') == 'sending' and not flight.get('processes')
+        if legacy_send and action == 'continue-release' and request.get('token') == flight.get('token') and request.get('token'):
+            # Existing exact-token completion/cancellation is still authoritative.
+            # A watcher has no token for the original send and cannot take this path.
+            history.append(dict(flight={k: v for k, v in flight.items() if k != 'history'},
+                                released_at=plans.timestamp(), evidence='Explicit release of exact original reservation token'))
+        elif isinstance(flight, list) or legacy_send:
+            uncertain, flight = flight, None
+        if flight and flight['state'] == 'sending' and stopped_execution(flight):
+            history.append(dict(flight={k: v for k, v in flight.items() if k != 'history'}, recovered_at=plans.timestamp(),
+                                evidence='All recorded editor/ACP process identities ended; recheck TODO state, never replay old commands'))
+            cockpit_actions.save(path, dict(state='idle', history=history, uncertain=uncertain))
+            flight = None
+        if flight and flight['state'] == 'idle':
+            flight = None
+        resolution = request.get('reconciliation')
+        if action == 'continue-release' and resolution is not None:
+            digest = hashlib.sha256(json.dumps(uncertain, sort_keys=True).encode()).hexdigest()
+            if not uncertain or resolution.get('digest') != digest or resolution.get('outcome') not in ('not-sent', 'finished') or not resolution.get('evidence', '').strip():
+                raise ValueError('Reconciliation requires exact uncertainty digest, observed not-sent/finished outcome and session/process/delivery/result evidence')
+            history.append(dict(uncertain=uncertain, reconciliation=resolution, reconciled_at=plans.timestamp()))
+            uncertain = None
+            if flight:
+                flight.update(uncertain=None, history=history)
+                cockpit_actions.save(path, flight)
+            else:
+                cockpit_actions.save(path, dict(state='idle', history=history))
+                return True
         now = time.time()
         if flight and flight['state'] == 'queued' and flight['expires'] <= now:
             flight = None
@@ -269,8 +529,8 @@ def recipient_command(api, action, request, name, handoff):
         owns = bool(flight and token and flight['token'] == token)
         if action == 'continue-release':
             if owns:
-                cockpit_actions.save(path, None)
-            return owns
+                cockpit_actions.save(path, dict(state='idle', history=history, uncertain=uncertain) if history or uncertain else None)
+            return owns or resolution is not None
         result = dict(items=[], missing=[], status=[])
         for scope in handoff.scopes(api, name):
             part = snapshot(api, scope['origin'], scope['workers'], scope.get('coordinator_plans'),
@@ -278,6 +538,17 @@ def recipient_command(api, action, request, name, handoff):
             result['items'].extend(dict(item, origin=scope['origin']) for item in part['items'])
             result['status'].extend(dict(item, origin=scope['origin']) for item in part['status'])
             result['missing'].extend(part['missing'])
+        lease_path = folder / '.execution'
+        lease = api.read(lease_path) if lease_path.exists() else None
+        if stopped_execution(lease):
+            lease = lease.get('uncertain')  # acquire will persist the same recovery under the routing lock.
+        inspection = bool(uncertain or (lease and not lease.get('processes')))
+        if inspection:
+            for item in result['items']:
+                item.update(scope='reconcile', inspection='inspection only: compare actual session/process/delivery/result evidence; never replay the uncertain original operation',
+                            uncertain=uncertain, uncertainty_digest=hashlib.sha256(json.dumps(uncertain, sort_keys=True).encode()).hexdigest(), execution=lease)
+                item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+            result['inspection'] = True
         expected = request.get('revisions', [])
         valid = bool(owns and expected == flight['revisions'] and
                      any(i['revision'] in expected for i in result['items']))
@@ -291,9 +562,10 @@ def recipient_command(api, action, request, name, handoff):
             return True
         if action == 'continue-claim':
             current = [i['revision'] for i in result['items']]
-            if flight or not token or not expected or current != expected:
+            if flight or not token or not expected or current != expected or (inspection and not execution_processes(request)):
                 return False
-            cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120))
+            cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120,
+                                           processes=execution_processes(request), history=history, uncertain=uncertain, inspection=inspection))
             return True
         if flight:
             result['status'].append(dict(origin=name, actor='coordinator', state='waiting', reason='Continuation ' + flight['state']))

@@ -15,7 +15,7 @@ end
 local module = require('agent_config_delegate')
 local notices = require('agent_config_worker_notifications')
 local function wait(test)
-  assert(vim.wait(vim.env.NOTIFICATION_CASE == 'real' and 90000 or 8000, test, 10), table.concat(messages, '\n'))
+  assert(vim.wait(vim.env.NOTIFICATION_CASE:find('real', 1, true) and 90000 or 8000, test, 10), table.concat(messages, '\n'))
 end
 local function json(path, value)
   vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
@@ -53,7 +53,7 @@ end
 local recovery_origin = vim.env.NOTIFICATION_CASE == 'recovery' and {
   workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'bob', session = 'previous',
 } or nil
-local chat = assert(module.open(vim.env.NOTIFICATION_CASE == 'real', nil, recovery_origin))
+local chat = assert(module.open(vim.env.NOTIFICATION_CASE:find('real', 1, true) ~= nil, nil, recovery_origin))
 if vim.env.NOTIFICATION_CASE == 'recovery' then chat._cockpit.sending = true end
 wait(function() return chat.acp_connection:is_connected() end)
 local origin = notices.origin(chat)
@@ -66,6 +66,7 @@ end
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
+if scenario == 'real-continuation' then dofile(vim.env.TASK_ROOT .. '/tests/ocp_real_continuation.lua')(chat); vim.cmd('qa!'); return end
 if run_continuation then run_continuation(chat, notify); vim.cmd('qa!'); return end
 if vim.env.HANDOFF_CASE then dofile(vim.env.TASK_ROOT .. '/tests/ocp_handoff.lua')(chat, messages); vim.cmd('qa!'); return end
 if scenario == 'recovery' then

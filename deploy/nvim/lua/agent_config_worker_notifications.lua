@@ -10,9 +10,10 @@ end
 
 function M.origin(target)
   local connection = target.acp_connection
-  assert(connection and connection.session_id, 'ACP conversation is not ready')
+  local session = connection and (connection.session_id or connection._agent_config_last_session)
+  assert(session, 'ACP conversation is not ready')
   local identity = { workspace = connection._agent_config_workspace,
-    adapter = target.adapter.name, session = connection.session_id }
+    adapter = target.adapter.name, session = session }
   local key = vim.fn.sha256(vim.json.encode({ identity.workspace, identity.adapter, identity.session }))
   local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins'
   local path = directory .. '/' .. key .. '.json'

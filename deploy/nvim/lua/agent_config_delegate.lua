@@ -336,6 +336,7 @@ function M.open(fresh, section_key, resume_origin)
         -- Only an explicit editor submission is authority, never history,
         -- assistant drafts, queued auto-submit, or worker notifications.
         if not (opts and opts.auto_submit) then
+          self._cockpit.continuation_paused = false
           local message = require('agent_config_input').message(self)
           local command = message and message.content:match('^ ? ? ?([/$]a.*)')
           if command and (command == '/a' or command == '$a' or command:match('^[/$]a%s')) then
@@ -362,7 +363,9 @@ function M.open(fresh, section_key, resume_origin)
         end
         local handoff = require('agent_config_handoff')
         local owner = require('agent_config_worker_notifications').origin(self)
-        local acquired, lease = pcall(handoff.call, { op = 'acquire', origin = owner, transition = opts and opts.handoff })
+        local acquired, lease = pcall(handoff.call, { op = 'acquire', origin = owner, transition = opts and opts.handoff,
+          editor_pid = vim.fn.getpid(), acp_pid = self.acp_connection._state.handle.pid,
+          continuation_token = self._cockpit.queue[1] and self._cockpit.queue[1].continuation_token })
         if not acquired then notify(tostring(lease)); return end
         self._cockpit.execution = { origin = owner, token = lease.token }
         local sent, result = pcall(submit, self, opts)
@@ -463,6 +466,7 @@ function M.open(fresh, section_key, resume_origin)
   vim.keymap.set('n', 'L', 'gt', { buffer = target.bufnr, desc = 'Next tab' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
+    target._cockpit.continuation_paused = true
     target._cockpit.sending = false
     if target._cockpit.queue_timer then
       target._cockpit.queue_timer:stop()

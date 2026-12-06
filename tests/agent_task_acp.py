@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 assert os.getcwd() == os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE']
 
@@ -124,6 +125,11 @@ for line in sys.stdin:
                     cost=dict(amount=0.25, currency='USD'))))), flush=True)
         result = {}
     elif method == 'session/prompt':
+        if os.environ.get('CONTINUATION_CASE') == 'crash':
+            marker = Path(os.environ['TASK_BASE']) / 'crashed-once'
+            if not marker.exists():
+                marker.write_text('interrupted before response')
+                os._exit(1)
         assert params['sessionId'] == session_id
         text = '\n'.join(part['text'] for part in params['prompt'])
         output = os.environ['TASK_LOG'] + '.' + str(os.getpid())

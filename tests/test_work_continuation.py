@@ -1,5 +1,6 @@
 """Isolated authoritative classification and persistent claim races, no models."""
 import json
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -34,12 +35,18 @@ class Continuation(unittest.TestCase):
         self.save(Path(str(self.origin)+'.workers') / ('a'*32+'.json'), dict(repo=str(self.root), id='a'*32))
         self.ledger = self.root / '.codex-tasks' / ('a'*32+'.json')
         self.save(self.ledger, self.worker)
+        live = patch.object(continuation, 'working_evidence', return_value=True)
+        live.start()
+        self.addCleanup(live.stop)
 
     def save(self, path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data))
 
     def call(self, action='continue', **extra):
+        if action == "continue-claim":
+            extra.setdefault("editor_pid", os.getpid())
+            extra.setdefault("acp_pid", os.getpid())
         return continuation.command(api, action, dict(origin=str(self.origin), token="test-request", **extra))
 
     def task(self, **progress):
@@ -75,9 +82,17 @@ class Continuation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown question'):
             continuation.command(api, 'continue-question', dict(origin=str(other), id=identity,
                 op='update', state='done', actor='none', reason='Not my answer'))
-        for actor in ('coordinator', 'user'):
-            self.call('continue-question', op='update', id=identity, state='blocked', actor=actor, reason='Need evidence')
-            self.assertEqual(self.call()['items'], [])
+        self.call('continue-question', op='update', id=identity, state='blocked', actor='coordinator', reason='Need evidence')
+        self.assertEqual(len(self.call()['items']), 1)
+        with self.assertRaisesRegex(ValueError, 'Action Required'):
+            self.call('continue-question', op='update', id=identity, state='blocked', actor='user', reason='Need evidence')
+        action = api.command(dict(op='set', origin=str(self.origin), title='Evidence',
+                                  category='decision', request='Which repository contains the referenced configuration?'))
+        self.call('continue-question', op='update', id=identity, state='blocked', actor='user',
+                  reason='Need repository identity', actions=[action['id']])
+        self.assertEqual(self.call()['items'], [])
+        api.command(dict(op='resolve', origin=str(self.origin), id=action['id'], resolution='Repository supplied'))
+        self.assertEqual(len(self.call()['items']), 1)
         self.call('continue-question', op='update', id=identity, state='done', actor='none', reason='Answered with evidence')
         self.call('continue-question', op='delivered', id=identity)
         self.assertEqual(self.call()['items'], [], 'transport completion cannot reopen an answered question')
@@ -93,13 +108,14 @@ class Continuation(unittest.TestCase):
         for state, actor in [('blocked', 'user'), ('blocked', 'worker'), ('blocked', 'coordinator'), ('done', 'none')]:
             self.worker['coordinator_progress'].update(state=state, actor=actor)
             self.save(self.ledger, self.worker)
-            self.assertEqual(self.call()['items'], [])
+            self.assertEqual(len(self.call()['items']), 0 if state == 'done' else 1)
             self.assertEqual(self.call()['status'][0]['actor'], actor)
         self.worker['coordinator_progress'].update(state='pending', actor='coordinator')
         for delivery in ('sending', 'failed', 'pending'):
             self.worker['notifications'][0]['delivery'] = delivery
             self.save(self.ledger, self.worker)
-            self.assertEqual(self.call()['items'], [], 'review cannot clear uncertain notification delivery')
+            self.assertEqual(self.call()['items'][0]['progress']['state'], 'pending')
+            self.assertEqual(api.read(self.ledger)['notifications'][0]['delivery'], delivery)
         self.worker['finalized'] = dict(commit='f'*40)
         self.save(self.ledger, self.worker)
         result = self.call()
@@ -139,6 +155,7 @@ class Continuation(unittest.TestCase):
         self.assertEqual(sorted(results), [False, True])
 
     def test_coordinator_without_worker_requires_explicit_owner_authorization(self):
+        self.worker['finalized'] = dict(commit='f'*40)
         self.worker['notifications'] = []
         self.save(self.ledger, self.worker)
         identity = 'f'*32
@@ -153,7 +170,7 @@ class Continuation(unittest.TestCase):
         self.assertNotIn('worker', items[0])
         # Unrelated unassociated approval must not block explicitly owned work.
         self.save(Path(str(self.origin)+'.actions') / ('e'*32+'.json'),
-                  dict(origin=str(self.origin), status='open'))
+                  dict(id='e'*32, category='decision', request='Select the required output format', origin=str(self.origin), status='open'))
         self.assertEqual(len(self.call()['items']), 1)
         other = self.root / 'other.json'
         self.save(other, dict(workspace=str(self.root), adapter='codex', session='other'))
@@ -162,9 +179,9 @@ class Continuation(unittest.TestCase):
             plan_progress.set_progress(dict(request, authorized=True, origin=str(other)))
         for state, actor in [('blocked', 'coordinator'), ('running', 'worker')]:
             plan_progress.set_progress(dict(request, state=state, actor=actor))
-            self.assertEqual(self.call()['items'], [])
+            self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
         plan_progress.set_progress(request)
-        self.assertEqual(self.call()['items'], [], 'authorization must be explicit for the next step')
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile', 'missing authority permits inspection only')
 
     def test_bound_coordinator_without_worker_and_other_origin_are_distinct(self):
         subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
@@ -201,7 +218,7 @@ class Continuation(unittest.TestCase):
         # Even explicit legacy progress is not execution authorization.
         task['continuation_origin'] = str(self.origin)
         self.save(plans.record(identity), task)
-        self.assertEqual(self.call()['items'], [])
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
         self.assertTrue(self.call()['missing'])
         plan_progress.set_progress(dict(id=identity, state='pending', actor='coordinator',
             summary='Verified authorization', next='Investigate', authorized=True, origin=str(self.origin)))
@@ -226,7 +243,7 @@ class Continuation(unittest.TestCase):
             authorized=True, origin=str(self.origin), scope='reconcile')
         plan_progress.set_progress(request)
         self.save(Path(str(self.origin)+'.actions') / ('e'*32+'.json'),
-                  dict(origin=str(self.origin), status='open', worker='d'*32))
+                  dict(id='e'*32, category='decision', request='Select the required output format', origin=str(self.origin), status='open', worker='d'*32))
         result = self.call()
         item = next(i for i in result['items'] if i.get('plan') == identity)
         self.assertEqual(item['scope'], 'reconcile')
@@ -243,8 +260,16 @@ class Continuation(unittest.TestCase):
         self.assertTrue(self.call('continue-release'))
         plan_progress.set_progress(dict(id=identity, state='blocked', actor='coordinator',
             summary='Original evidence unavailable', next='Coordinator must obtain original conversation'))
-        self.assertFalse(any(i.get('plan') == identity for i in self.call()['items']))
-        self.assertEqual(len(self.call()['items']), 1)
+        self.assertEqual(next(i for i in self.call()['items'] if i.get('plan') == identity)['scope'], 'reconcile')
+        self.assertEqual(len(self.call()['items']), 2)
+        Path(str(self.origin)+'.actions', 'e'*32+'.json').unlink()
+        action = api.command(dict(op='set', origin=str(self.origin), title='Missing original evidence',
+            category='manual', request='Provide the original conversation containing this task authorization'))
+        plan_progress.set_progress(dict(id=identity, state='blocked', actor='user', summary='Original evidence needed',
+            origin=str(self.origin), actions=[action['id']]))
+        self.assertEqual(len(self.call()['items']), 1, 'concrete action stops repeated inspection')
+        api.command(dict(op='resolve', origin=str(self.origin), id=action['id'], resolution='Original conversation supplied'))
+        self.assertEqual(len(self.call()['items']), 2, 'handled action returns work to coordinator')
         # A later authorized inspection update cannot silently become execution.
         followup = dict(request)
         del followup['scope']
@@ -290,7 +315,148 @@ class Continuation(unittest.TestCase):
         result = self.call()
         states = {i['plan']: i for i in result['status'] if 'plan' in i}
         self.assertEqual(states[waiting]['state'], 'reconciliation', 'closing action is not Quit')
-        self.assertEqual([i['plan'] for i in result['items']], [runnable])
+        self.assertEqual([i['plan'] for i in result['items']], [runnable, waiting])
+
+    def test_malformed_records_do_not_hide_independent_work(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        for char, progress in [('1', 'invalid'), ('2', dict(state='typo', actor='coordinator')),
+                               ('3', dict(state='pending', actor='coordinator'))]:
+            self.save(plans.record(char*32), dict(id=char*32, continuation_origin=str(self.origin), progress=progress))
+        self.save(plans.record('4'*32), ['invalid task'])
+        plans.record('5'*32).write_text('{broken')
+        self.save(plans.record('6'*32), dict(continuation_origin=str(self.origin), progress=dict(
+            state='pending', actor='coordinator', authorized=True, next='Run authorized check')))
+        self.save(plans.record('7'*32), dict(id='conflicting', continuation_origin=str(self.origin)))
+        result = self.call()
+        self.assertEqual({i['plan'] for i in result['items']}, {c*32 for c in '12367'})
+        self.assertTrue(all(i['scope'] == 'reconcile' for i in result['items'] if i['plan'] != '6'*32))
+        self.assertTrue(all(any(c*32 in reason for reason in result['missing']) for c in '12345'))
+        # Only the missing ID is recovered from the authoritative record key.
+        repaired = json.loads(plans.record('6'*32).read_text())
+        before = json.loads(plans.record('6'*32).with_suffix('.before-id-repair').read_text())
+        self.assertEqual(repaired, dict(before, id='6'*32))
+        self.assertNotIn('id', before)
+
+    def test_exact_owner_corrupt_registries_get_inspection_only(self):
+        ref = Path(str(self.origin)+'.workers') / ('a'*32+'.json')
+        ref.write_text('{broken')
+        questions = Path(str(self.origin)+'.actions') / '.questions'
+        questions.parent.mkdir(exist_ok=True)
+        questions.write_text('{broken')
+        result = self.call()
+        self.assertEqual({item['record'] for item in result['items']}, {str(ref), str(questions)})
+        self.assertTrue(all(item['scope'] == 'reconcile' and 'worker' not in item and 'plan' not in item
+                            for item in result['items']))
+        self.assertEqual(ref.read_text(), '{broken')
+        self.assertEqual(questions.read_text(), '{broken')
+
+    def test_invalid_terminal_flags_require_reconciliation_not_completion(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        for char, field in [('1', 'completed'), ('2', 'merged')]:
+            self.save(plans.record(char*32), dict(id=char*32, continuation_origin=str(self.origin),
+                                                **{field: 'invalid'}))
+        result = self.call()
+        self.assertEqual({item['plan'] for item in result['items']}, {c*32 for c in '12'})
+        self.assertTrue(all(item['scope'] == 'reconcile' for item in result['items']))
+
+    def test_running_evidence_requires_exact_identity_and_agent_process(self):
+        # Exercise the actual implementation, not the default fixture liveness stub.
+        worker = dict(self.worker, pane='%1', pane_pid='42', tmux_server='7')
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('continuation_live', ROOT/'lib/work_continuation.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        thread = '11111111-1111-1111-1111-111111111111'
+        worker.update(worktree=str(self.root), codex_session=dict(id=thread, home=str(self.root)))
+        folder = self.root/'sessions/2026/12/05'
+        folder.mkdir(parents=True)
+        rollout = folder/('rollout-fixture-' + thread + '.jsonl')
+        meta = json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(self.root)))) + '\n'
+        def event(kind):
+            return json.dumps(dict(type='event_msg', payload=dict(type=kind))) + '\n'
+        with patch('delegate_startup.tmux', return_value='7\t' + worker['id'] + '\t42'), patch('delegate_startup.agent_process', return_value=123):
+            rollout.write_text(meta + event('task_started'))
+            self.assertTrue(module.working_evidence(worker))
+            for terminal in ('task_complete', 'turn_aborted'):
+                rollout.write_text(meta + event('task_started') + event(terminal))
+                self.assertFalse(module.working_evidence(worker), 'An idle surviving process is not active execution')
+            rollout.write_text(meta)
+            self.assertFalse(module.working_evidence(worker), 'Missing turn evidence requires inspection')
+            rollout.write_text(meta + event('task_started'))
+            self.assertFalse(module.working_evidence(dict(worker, worktree='/unrelated')))
+        with patch('delegate_startup.tmux', return_value='8\t' + worker['id'] + '\t42'), patch('delegate_startup.agent_process', return_value=123):
+            self.assertFalse(module.working_evidence(worker))
+        with patch('delegate_startup.tmux', return_value='7\t' + worker['id'] + '\t42'), patch('delegate_startup.agent_process', return_value=None):
+            self.assertFalse(module.working_evidence(worker))
+
+    def test_invalid_action_does_not_supply_user_wait_evidence(self):
+        self.worker['notifications'] = []
+        self.worker['coordinator_progress'] = dict(state='blocked', actor='user', next='Need input')
+        self.save(self.ledger, self.worker)
+        action = Path(str(self.origin)+'.actions') / ('e'*32+'.json')
+        self.save(action, dict(id='e'*32, origin=str(self.origin), status='open', worker=self.worker['id']))
+        result = self.call()
+        self.assertTrue(any('concrete request' in reason for reason in result['missing']))
+        self.assertEqual(result['items'][0]['scope'], 'reconcile')
+        self.save(action, dict(id='e'*32, origin=str(self.origin), status='open', worker=self.worker['id'],
+            category='manual', request='Provide the inaccessible original authorization conversation'))
+        self.assertEqual(self.call()['items'], [])
+
+    def test_unstarted_and_running_without_process_need_reconciliation(self):
+        self.worker['notifications'] = []
+        self.worker.pop('report')
+        self.save(self.ledger, self.worker)
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
+        self.worker['report'] = dict(state='running')
+        self.save(self.ledger, self.worker)
+        with patch.object(continuation, 'working_evidence', return_value=False):
+            result = self.call()
+            self.assertTrue(result['items'])
+            self.assertIn('live worker evidence', str(result['status']))
+        self.assertEqual(self.call()['items'], [], 'matching live worker remains tracked')
+        self.assertEqual(self.call()['status'][0]['actor'], 'worker')
+        # Live worker cannot hide an invalid bound task schema.
+        task = self.task()
+        task['progress'] = 'broken'
+        self.save(plans.record(task['id']), task)
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
+
+    def test_reconciliation_continues_until_explicit_outcome(self):
+        self.worker['notifications'] = []
+        self.save(self.ledger, self.worker)
+        items = self.call()['items']
+        revisions = [i['revision'] for i in items]
+        self.assertEqual(items[0]['scope'], 'reconcile')
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        self.assertTrue(self.call('continue-release', completed=True))
+        for _ in range(3):
+            result = self.call()
+            self.assertEqual(len(result['items']), 1, 'unchanged unfinished evidence must resume')
+        self.worker['coordinator_progress'] = dict(state='pending', actor='coordinator', next='Run authorized checks')
+        self.save(self.ledger, self.worker)
+        self.assertEqual(len(self.call()['items']), 1)
+        self.assertEqual(api.command(dict(op='list', origin=str(self.origin))), [], 'checker never invents actions')
+
+    def test_answered_research_stops_without_implementation_completion(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        identity = 'd'*32
+        task = dict(id=identity, continuation_origin=str(self.origin), progress=dict(
+            state='running', actor='coordinator', authorized=True, summary='Investigating', next='Answer question'))
+        self.save(plans.record(identity), task)
+        self.assertEqual(len(self.call()['items']), 1)
+        plan_progress.answer_outcome(dict(id=identity, origin=str(self.origin), research_only=True,
+            answer='Verified supported path', evidence='Owning response explains inspected source and checks'))
+        self.assertEqual(self.call()['items'], [])
+        saved = api.read(plans.record(identity))
+        self.assertNotIn('completed', saved)
+        self.assertNotIn('merged', saved)
+        saved['binding'] = '/implementation-binding'
+        self.save(plans.record(identity), saved)
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile', 'outcome cannot hide implementation')
 
     def test_safe_release_expiry_and_no_progress_reevaluation(self):
         revisions = [i['revision'] for i in self.call()['items']]
@@ -302,7 +468,7 @@ class Continuation(unittest.TestCase):
         with patch.object(continuation.time, 'time', return_value=221):
             self.assertFalse(self.call('continue-start', revisions=revisions))
             self.assertEqual(len(self.call()['items']), 1)
-            replacement = dict(origin=str(self.origin), token='replacement', revisions=revisions)
+            replacement = dict(origin=str(self.origin), token='replacement', revisions=revisions, editor_pid=os.getpid(), acp_pid=os.getpid())
             self.assertTrue(continuation.command(api, 'continue-claim', replacement))
             self.assertFalse(self.call('continue-release'))
             self.assertFalse(self.call('continue-start', revisions=revisions))
@@ -312,28 +478,53 @@ class Continuation(unittest.TestCase):
         self.assertTrue(continuation.command(api, 'continue-release', replacement))  # successful turn
         self.assertEqual(len(self.call()['items']), 1, 'no-progress turn must allow state reevaluation')
 
+    def test_stopped_inspection_preserves_original_lease_on_next_poll(self):
+        path = Path(str(self.origin) + '.actions') / '.execution'
+        old = dict(token='original-uncertain-lease')
+        self.save(path, dict(token='stopped-inspection', processes={'99999999': 'ended'}, uncertain=old))
+        with patch.object(continuation, 'process_evidence', return_value={}):
+            result = self.call()
+        self.assertTrue(result.get('inspection'))
+        self.assertEqual(result['items'][0]['execution'], old)
+        self.assertEqual(api.read(path)['uncertain'], old, 'snapshot must retain original evidence')
+
     def test_legacy_attempts_are_not_reinterpreted_as_unsent(self):
         path = Path(str(self.origin)+'.actions') / '.continuations'
         self.save(path, [i['revision'] for i in self.call()['items']])
-        self.assertEqual(self.call()['items'], [])
-        self.assertIn('Legacy', self.call()['missing'][0])
+        original = api.read(path)
+        result = self.call()
+        self.assertEqual(result['items'][0]['scope'], 'reconcile')
         self.assertFalse(self.call('continue-release'))
+        revisions = [i['revision'] for i in result['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        self.assertEqual(self.call()['items'], [], 'live inspection is serialized')
+        self.assertTrue(self.call('continue-release'))
+        self.assertEqual(api.read(path)['uncertain'], original)
+        with self.assertRaisesRegex(ValueError, 'exact uncertainty'):
+            self.call('continue-release', reconciliation=dict(digest='wrong', outcome='finished', evidence='checked'))
+        digest = hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+        self.assertTrue(self.call('continue-release', reconciliation=dict(digest=digest, outcome='finished',
+            evidence='Exact session terminal response and result inspected; original operation finished')))
+        self.assertEqual(api.read(path)['history'][-1]['uncertain'], original)
+        self.assertNotIn('inspection', self.call())
 
     def test_delivery_uncertainty_and_existing_event_ownership(self):
         for delivery in ('pending', 'sending', 'failed'):
             self.worker['notifications'][0]['delivery'] = delivery
             self.save(self.ledger, self.worker)
-            self.assertEqual(self.call()['items'], [], delivery)
+            self.assertEqual(self.call()['items'][0]['scope'], 'reconcile', delivery)
+            self.assertEqual(api.read(self.ledger)['notifications'][0]['delivery'], delivery)
 
     def test_blocked_completed_worker_only_and_legacy(self):
         self.worker['notifications'] = []
         self.save(self.ledger, self.worker)
-        self.assertEqual(self.call()['items'], [])
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
         self.assertTrue(self.call()['missing'])
         for state, actor in [('blocked', 'coordinator'), ('blocked', 'worker'),
                              ('needs-decision', 'user'), ('needs-verification', 'user'), ('running', 'worker')]:
             self.task(state=state, actor=actor)
-            self.assertEqual(self.call()['items'], [], (state, actor))
+            self.assertEqual(self.call()['items'][0]['scope'], 'reconcile', (state, actor))
         task = self.task()
         self.assertEqual(len(self.call()['items']), 1)
         for key in ('merged', 'completed'):
@@ -344,12 +535,16 @@ class Continuation(unittest.TestCase):
         self.save(self.ledger, self.worker)
         self.assertEqual(self.call()['items'], [])
 
-    def test_blocked_plan_suppresses_stale_review(self):
+    def test_blocked_plan_requires_reconciliation(self):
         self.task(state='blocked')
-        self.assertEqual(self.call()['items'], [])
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
+        self.worker['notifications'][0]['delivery'] = 'failed'
+        self.save(self.ledger, self.worker)
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
+        self.assertEqual(api.read(self.ledger)['notifications'][0]['delivery'], 'failed')
 
     def test_independent_action_and_send_time_race(self):
-        action = dict(origin=str(self.origin), status='open', worker='d'*32)
+        action = dict(id='e'*32, category='decision', request='Select the required output format', origin=str(self.origin), status='open', worker='d'*32)
         path = Path(str(self.origin)+'.actions') / ('e'*32+'.json')
         self.save(path, action)
         items = self.call()['items']
@@ -363,8 +558,8 @@ class Continuation(unittest.TestCase):
 
     def test_unscoped_action_reports_missing_ownership_without_blocking_bound_work(self):
         self.save(Path(str(self.origin)+'.actions') / ('e'*32+'.json'),
-                  dict(origin=str(self.origin), status='open'))
-        self.assertEqual(self.call()['items'], [])
+                  dict(id='e'*32, category='decision', request='Select the required output format', origin=str(self.origin), status='open'))
+        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
         self.assertIn('association', self.call()['missing'][0])
         self.task()
         self.assertEqual(len(self.call()['items']), 1)
@@ -378,7 +573,7 @@ class Continuation(unittest.TestCase):
         self.assertEqual(len(revisions), 2)
         self.assertTrue(self.call('continue-claim', revisions=revisions))
         self.save(Path(str(self.origin)+'.actions') / ('e'*32+'.json'),
-                  dict(origin=str(self.origin), status='open', worker=self.worker['id']))
+                  dict(id='e'*32, category='decision', request='Select the required output format', origin=str(self.origin), status='open', worker=self.worker['id']))
         self.assertTrue(self.call('continue-check', revisions=revisions))
 
     def test_active_worker_does_not_replay_old_review(self):
@@ -396,8 +591,11 @@ class Continuation(unittest.TestCase):
         self.assertEqual(self.call()['items'], [])
         self.worker['ocp_origin'] = str(self.root/'other.json')
         self.save(self.ledger, self.worker)
-        with self.assertRaisesRegex(ValueError, 'association changed'):
-            self.call()
+        self.assertIn('association changed', ' '.join(self.call()['missing']))
+        inspection = self.call()['items']
+        self.assertEqual(len(inspection), 1)
+        self.assertEqual(inspection[0]['scope'], 'reconcile')
+        self.assertNotIn('worker', inspection[0], 'Registry inspection must not adopt the other owner worker')
 
 
 if __name__ == '__main__':

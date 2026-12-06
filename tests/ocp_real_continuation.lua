@@ -1,0 +1,44 @@
+-- Actual isolated model, existing cockpit, production 60-second watcher.
+return function(chat)
+  local origin = require('agent_config_worker_notifications').origin(chat)
+  local server = vim.fn.serverstart(vim.env.TASK_BASE .. '/real-plan.sock')
+  local source = vim.env.TASK_BASE .. '/research-plan.md'
+  local plan = vim.api.nvim_win_get_buf(chat._cockpit.editor)
+  vim.api.nvim_buf_set_name(plan, source)
+  local ids = { string.rep('1', 32), string.rep('2', 32) }
+  local lines, paths = {}, {}
+  for i, name in ipairs({ 'alpha', 'beta' }) do
+    table.insert(lines, '- Read ' .. name .. ' from facts.txt <!-- agent-task:' .. ids[i] .. ' -->')
+    paths[i] = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. ids[i] .. '.json'
+    vim.fn.mkdir(vim.fn.fnamemodify(paths[i], ':h'), 'p')
+    local record = { id = ids[i], source = source, server = server,
+      continuation_origin = origin, progress = { state = 'pending', actor = 'coordinator', authorized = true,
+        scope = 'execute', summary = 'Read-only research: ' .. name,
+        next = 'Read facts.txt for ' .. name .. '; answer exactly ' .. name .. '=VALUE and record answer-outcome. Handle only one TODO per turn.' },
+    }
+    if i == 2 then
+      record.progress_history = { { at = 'fixture-authorized-before-corruption', progress = vim.deepcopy(record.progress) } }
+      record.progress.state = 'schema-invalid'
+    end
+    vim.fn.writefile({ vim.json.encode(record) }, paths[i])
+  end
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+  vim.fn.writefile(lines, source)
+  local turns = 0
+  chat:add_callback('on_submitted', function() turns = turns + 1 end)
+  local function read(path) return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end
+  assert(vim.wait(330000, function()
+    return read(paths[1]).answer_outcome and read(paths[2]).answer_outcome and not chat.current_request
+  end, 100), 'Real model did not answer both TODOs: ' .. vim.inspect(chat._cockpit.continuation))
+  local count, answers = turns, {}
+  for _, path in ipairs(paths) do
+    local record = read(path)
+    assert(record.progress.state ~= 'schema-invalid', 'Inconsistent progress was not reconciled')
+    assert(not record.completed and not record.merged and not record.binding, 'Research was finalized')
+    table.insert(answers, record.answer_outcome.answer)
+  end
+  vim.wait(65000, function() return false end, 100)
+  assert(turns == count, 'Answered research retriggered')
+  assert(#vim.fn.readfile(source) == 2, 'Research archived or wrote plan')
+  vim.fn.writefile({ vim.json.encode({ turns = turns, answers = answers }) }, vim.env.TASK_BASE .. '/real-continuation-result')
+end

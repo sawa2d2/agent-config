@@ -127,7 +127,7 @@ def questions(api, scope):
 def check_continuation(origin):
     path = Path(origin + '.actions') / '.continuations'
     flight = read(path) if path.exists() else None
-    if flight and not (isinstance(flight, dict) and flight['state'] == 'queued' and flight['expires'] <= time.time()):
+    if flight and not (isinstance(flight, dict) and not flight.get('uncertain') and (flight['state'] == 'idle' or (flight['state'] == 'queued' and flight['expires'] <= time.time()))):
         raise ValueError('Continuation reservation or uncertain delivery prevents handoff/recovery')
 
 
@@ -207,6 +207,10 @@ def command(api, request):
         state = record(origin)
         lease_path = Path(origin + '.actions') / '.execution'
         lease = read(lease_path) if lease_path.exists() else None
+        import work_continuation
+        if work_continuation.stopped_execution(lease):
+            lease = lease.get('uncertain')
+            save(origin, '.execution', lease)
         if op == 'bind-task':
             # Explicit caller-supplied shared-note ID, never the workspace selector
             # or a similarly shaped plan ID. Existing associations are immutable.
@@ -237,20 +241,45 @@ def command(api, request):
                 parent = predecessor(origin)
                 current = state or (record(parent['origin']) if parent else None)
                 allowed = bool(current and current['id'] == transition and current['phase'] in ('preparing', 'staged'))
-            if lease or not allowed:
+            reservation_path = Path(origin + '.actions') / '.continuations'
+            reservation = read(reservation_path) if reservation_path.exists() else None
+            processes = work_continuation.execution_processes(request)
+            inspection = bool(request.get('continuation_token') and lease and not lease.get('processes') and isinstance(reservation, dict) and
+                              reservation.get('inspection') and reservation.get('state') == 'sending' and
+                              request.get('continuation_token') == reservation.get('token') and
+                              processes and all(reservation.get('processes', {}).get(str(request[key])) == processes.get(str(request[key]))
+                                                for key in ('editor_pid', 'acp_pid')))
+            if (lease and not inspection) or not allowed:
                 raise ValueError('Conversation is executing or fenced')
-            lease = dict(token=uuid.uuid4().hex, transition=transition)
+            lease = dict(token=uuid.uuid4().hex, transition=transition,
+                         processes=processes, uncertain=lease if inspection else None)
             save(origin, '.execution', lease)
             return lease
         if op == 'release':
             if not lease or request.get('token') != lease['token']:
                 raise ValueError('Execution lease changed')
-            save(origin, '.execution', None)
+            save(origin, '.execution', lease.get('uncertain'))
             return {}
         if op == 'abandon':
             if request.get('stopped') is not True or not request.get('summary', '').strip():
                 raise ValueError('Abandon requires stopped-session attestation and reconciliation summary')
-            save(origin, '.execution', None)
+            # Reconcile the old lease without dropping the active inspection's
+            # duplicate-send fence. Retain the checked evidence in the existing ledger.
+            with files.locked(origin) as folder:
+                path = folder / '.continuations'
+                flight = read(path) if path.exists() else None
+                if not isinstance(flight, dict):
+                    flight = dict(state='idle', uncertain=flight)
+                history = flight.setdefault('history', [])
+                history.append(dict(execution=(lease or {}).get('uncertain') or lease,
+                                    reconciliation=dict(stopped=True, evidence=request['summary']),
+                                    reconciled_at=plans.timestamp()))
+                files.save(path, flight)
+            if lease and lease.get('uncertain'):
+                lease.pop('uncertain')
+                save(origin, '.execution', lease)
+            else:
+                save(origin, '.execution', None)
             return dict(summary=request['summary'])
         if op == 'status':
             allowed = scopes(api, origin)

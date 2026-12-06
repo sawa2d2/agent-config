@@ -12,8 +12,46 @@ STATES = ('pending', 'running', 'needs-decision', 'needs-verification', 'blocked
 PROJECTION = re.compile(r'^(  Progress: .*?) <!-- agent-progress:(\{.*\}) -->$')
 
 
+def answered(data):
+    value = data.get('answer_outcome')
+    if value is None:
+        return False
+    if (not isinstance(value, dict) or value.get('research_only') is not True or
+            value.get('origin') != data.get('continuation_origin') or not value.get('origin') or
+            any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'completed')) or
+            any(not isinstance(value.get(key), str) or not value[key].strip() for key in ('answer', 'evidence'))):
+        raise ValueError('Invalid read-only answer outcome; inspect original authorization and response evidence')
+    return True
+
+
+def answer_outcome(request):
+    """Explicit coordinator attestation; never a Git completion or archive receipt."""
+    with plans.locked():
+        path = plans.record(request['id'], create=False)
+        data = json.loads(path.read_text())
+        owner = cockpit_actions.origin(request)
+        if owner != data.get('continuation_origin'):
+            raise ValueError('Answer outcome requires the existing exact continuation owner')
+        if any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'completed')):
+            raise ValueError('Answer outcome cannot finish implementation or finalized tasks')
+        previous = data.get('progress') or {}
+        if previous.get('authorized') is not True or previous.get('actor') != 'coordinator':
+            raise ValueError('Answer outcome requires existing explicit coordinator authorization')
+        value = dict(origin=owner, research_only=request.get('research_only'),
+                     answer=request.get('answer'), evidence=request.get('evidence'))
+        data['answer_outcome'] = value
+        answered(data)
+        history = data.setdefault('answer_history', [])
+        if not history or history[-1]['outcome'] != value:
+            history.append(dict(at=plans.timestamp(), outcome=value))
+        plans.write(path, data)
+        return data
+
+
 def progress(data):
     value = dict(data['progress'])
+    if answered(data):
+        return dict(state='answered', actor='none', summary=data['answer_outcome']['answer'], next='None', actions=[])
     if data.get('completed'):
         return dict(state='done', actor='none', summary=value['summary'], next='None', actions=[])
     actions = value.get('actions', [])
@@ -42,6 +80,10 @@ def set_progress(request):
         data = json.loads(path.read_text())
         if data.get('merged') or data.get('completed'):
             raise ValueError('Finalization owns completed task state')
+        if data.get('answer_outcome'):
+            if request.get('authorized') is not True:
+                raise ValueError('Resuming answered research requires explicit authorization')
+            data.pop('answer_outcome')
         value = {key: request[key] for key in ('state', 'actor', 'summary')}
         if value['state'] not in STATES or value['actor'] not in ('coordinator', 'worker', 'user', 'none'):
             raise ValueError('Invalid progress state or next actor')
@@ -76,13 +118,14 @@ def set_progress(request):
             data['continuation_origin'] = owner
             value['authorized'] = True
         previous = data.get('progress')
-        scope = request.get('scope', (previous or {}).get('scope'))
+        previous_fields = previous if isinstance(previous, dict) else {}
+        scope = request.get('scope', previous_fields.get('scope'))
         if 'scope' in request and request.get('authorized') is not True:
             raise ValueError('Explicit continuation scope requires authorization')
         if 'scope' in request and scope not in ('reconcile', 'execute'):
             raise ValueError('Invalid continuation scope')
         if scope is not None:
-            if scope == 'reconcile' and (previous or {}).get('state') == 'withdrawn' and request.get('authorized'):
+            if scope == 'reconcile' and previous_fields.get('state') == 'withdrawn' and request.get('authorized'):
                 raise ValueError('Reconciliation cannot revive a withdrawn task')
             # Scope survives blocked/wait updates; omission never upgrades an
             # inspection assignment into authority to execute the original task.
@@ -91,7 +134,7 @@ def set_progress(request):
         progress(data)  # Validate against authoritative action records before saving.
         history = data.setdefault('progress_history', [])
         if not history or previous != value:
-            if not history and previous:
+            if previous is not None and (not history or history[-1]['progress'] != previous):
                 history.append(dict(at=None, progress=previous))
             history.append(dict(at=plans.timestamp(), progress=value))
         plans.write(path, data)
@@ -140,7 +183,7 @@ def project(request):
 
 
 def update(request):
-    data = set_progress(request)
+    data = answer_outcome(request) if request.get("operation") == "answer-outcome" else set_progress(request)
     if not data.get('server') or not Path(data['server']).exists():
         raise ValueError('Progress recorded; owning editor unavailable. Reopen/reselect this task and retry; plan untouched')
     expression = "luaeval(\"require('agent_config_plan').progress(_A)\", " + json.dumps(json.dumps(data)) + ')'

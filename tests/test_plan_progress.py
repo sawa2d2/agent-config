@@ -75,6 +75,42 @@ class Progress(unittest.TestCase):
         data = self.set(scope='execute', authorized=True, origin=str(self.origin))
         self.assertEqual(data['progress']['scope'], 'execute')
 
+    def test_explicit_repair_of_invalid_progress_retains_original_evidence(self):
+        data = self.set(authorized=True, origin=str(self.origin), scope='execute')
+        data['progress'] = 'broken schema'
+        plans.write(plans.record(self.identity), data)
+        repaired = self.set(authorized=True, origin=str(self.origin), scope='execute')
+        self.assertEqual(repaired['progress']['scope'], 'execute')
+        self.assertIn('broken schema', [row['progress'] for row in repaired['progress_history']])
+        self.assertEqual(repaired['continuation_origin'], str(self.origin))
+        self.assertNotIn('completed', repaired)
+
+    def test_answer_outcome_is_explicit_read_only_and_never_finalizes(self):
+        original = self.set(authorized=True, origin=str(self.origin))
+        request = dict(id=self.identity, origin=str(self.origin), research_only=True,
+                       answer='The existing cockpit supports separate tabs.',
+                       evidence='Owning conversation response with inspected file paths')
+        for changes in (dict(research_only=False), dict(origin=str(self.root/'other.json')), dict(evidence='')):
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                progress.answer_outcome(dict(request, **changes))
+        data = dict(original, binding='/fixture/implementation-binding', branch='refs/heads/implementation')
+        plans.write(plans.record(self.identity), data)
+        with self.assertRaisesRegex(ValueError, 'implementation'):
+            progress.answer_outcome(request)
+        plans.write(plans.record(self.identity), original)
+        data = progress.answer_outcome(request)
+        self.assertEqual(progress.progress(data)['state'], 'answered')
+        self.assertEqual(data['progress'], original['progress'])
+        self.assertNotIn('completed', data)
+        self.assertNotIn('merged', data)
+        self.assertEqual(self.source.read_text(), self.original)
+        self.assertIn('Progress: answered', self.project())
+        with self.assertRaisesRegex(ValueError, 'explicit authorization'):
+            self.set()
+        data = self.set(authorized=True, origin=str(self.origin))
+        self.assertNotIn('answer_outcome', data)
+        self.assertEqual(len(data['answer_history']), 1)
+
     def test_withdrawal_is_explicit_and_does_not_finalize_or_archive(self):
         data = self.set(state='withdrawn', actor='none', summary='User withdrew investigation',
                         next='Do not resume without a new request')

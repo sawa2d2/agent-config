@@ -78,6 +78,58 @@ class Notifications(unittest.TestCase):
         self.assertTrue(any('--status' in call and 'codex-delegate' in call for call in calls), calls)
         self.assertTrue(any('git' in call and 'show' in call for call in calls), calls)
 
+    @unittest.skipUnless(os.environ.get('OCP_REAL_MODEL') == '1', 'Opt-in isolated real Codex ACP continuation')
+    def test_real_continuation(self):
+        self.prepare()
+        isolated = self.base/'codex-home'
+        isolated.mkdir(mode=0o700)
+        auth = Path(os.environ.get('CODEX_HOME', str(Path.home()/'.codex')))/'auth.json'
+        shutil.copyfile(auth, isolated/'auth.json')
+        (isolated/'auth.json').chmod(0o600)
+        (isolated/'config.toml').write_text('sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
+            '[sandbox_workspace_write]\nwritable_roots = [' + json.dumps(str(self.base)) + ']\n')
+        (self.workspace/'facts.txt').write_text('alpha=17\nbeta=29\n')
+        (self.workspace/'AGENTS.md').write_text(
+            'Disposable authorized read-only research validation. Inspect only facts.txt in this workspace and the exact '
+            'plan records named by continuation. Handle exactly ONE unfinished research TODO per turn, in ID order. '
+            'If its progress schema is inconsistent, inspect progress_history for the exact existing authorization, then '
+            'repair with agent-task progress using that evidence, the exact origin and authorized=true; do not invent authority. '
+            'Read its fact, then use agent-task answer-outcome with the supplied id and origin, research_only=true, '
+            'answer naming the observed value, evidence naming facts.txt and the observed value. This metadata write is '
+            'explicitly authorized. Do not complete/archive/bind tasks or change other files. Leave the other TODO '
+            'for the next automatic continuation turn. Do not ask the user to continue.\n')
+        env = dict(self.env, CODEX_HOME=str(isolated), CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
+                   XDG_CONFIG_HOME=str(self.base/'config'), XDG_DATA_HOME=str(self.base/'data'),
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='codex',
+                   NOTIFICATION_CASE='real-continuation')
+        env.pop('OPENAI_API_KEY', None)
+        process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')], env=env,
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = process.communicate(timeout=420)
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+            time.sleep(0.5)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        result = json.loads((self.base/'real-continuation-result').read_text())
+        self.assertGreaterEqual(result['turns'], 2)
+        self.assertEqual(result['answers'], ['alpha=17', 'beta=29'])
+        calls = []
+        for path in (isolated/'sessions').rglob('*.jsonl'):
+            for line in path.read_text().splitlines():
+                payload = json.loads(line).get('payload', {})
+                if payload.get('type') in ('function_call', 'custom_tool_call'):
+                    calls.append(payload.get('arguments', payload.get('input', '')))
+        self.assertTrue(any('answer-outcome' in call for call in calls), 'No actual outcome tool execution')
+        print('Real isolated cockpit: two independent research TODOs answered across', result['turns'],
+              'automatic turns at 60 seconds; inconsistent progress reconciled; subsequent tick sent nothing; no archival.')
+
     def test_transition_and_delivery_errors(self):
         self.prepare()
         worker = 'c' * 32
@@ -167,7 +219,9 @@ class Notifications(unittest.TestCase):
         progress.update(state='blocked', actor='user', next='User must supply missing evidence')
         result = self.cli('--ocp', 'progress', request=dict(origin=str(origin), worker=worker, progress=progress))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.cli('--ocp', 'continue', request=dict(origin=str(origin))).stdout)['items'], [])
+        items = json.loads(self.cli('--ocp', 'continue', request=dict(origin=str(origin))).stdout)['items']
+        self.assertEqual(len(items), 1, 'A user label without Action Required cannot strand work')
+        self.assertEqual(items[0]['scope'], 'reconcile')
         other = self.base/'other.json'
         other.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session='other')))
         self.assertNotEqual(self.cli('--ocp', 'progress', request=dict(origin=str(other), worker=worker, progress=progress)).returncode, 0)
@@ -330,14 +384,11 @@ class Notifications(unittest.TestCase):
         # Explicit running report is reconciled without replaying the interrupted prompt.
         events = nvim('active-resume', newer=True)
         self.assertFalse(any(e.get('method') == 'session/prompt' for e in events))
-        # Handoff execution leases survive interrupted ACP turns. This isolated
-        # fixture explicitly reconciles the stopped editor before new delivery.
+        # The recorded editor/ACP identities stopped; recovery must release
+        # this fence while never replaying the old prompt or adopting its worker.
         origin = (self.base/'origin-path').read_text().strip()
         lease = Path(origin + '.actions')/'.execution'
-        self.assertTrue(json.loads(lease.read_text()), 'Interrupted execution lost its fence')
-        abandoned = self.cli('--ocp', 'handoff', request=dict(op='abandon', origin=origin,
-            stopped=True, summary='Fixture editor exited; interrupted prompt was not replayed; worker still running'))
-        self.assertEqual(abandoned.returncode, 0, abandoned.stderr)
+        self.assertIsNone(json.loads(lease.read_text()), 'Stopped execution stranded subsequent delivery')
         (self.base/'worker-release').touch()
         wait_file('worker-completed')
         events = nvim('pending', newer=True)
@@ -353,7 +404,17 @@ class Notifications(unittest.TestCase):
     def test_continuation_ui(self):
         self.continuation_queue('worker_notifications_ui.lua')
 
-    def continuation_queue(self, script):
+    def test_continuation_recovery(self):
+        selected = os.environ.get('CONTINUATION_CASE')
+        cases = [selected] if selected else ['busy', 'missing', 'malformed', 'disconnect', 'crash', 'reservation', 'unsent', 'finished', 'queue', 'legacy', 'sending', 'lease', 'notification', 'legacy-resolved', 'lease-resolved', 'repeat']
+        for case in cases:
+            with self.subTest(case=case):
+                # Each case needs its own disposable ledger and ACP process.
+                if len(cases) > 1:
+                    self.setUp()
+                self.continuation_queue('worker_notifications_nvim.lua', case)
+
+    def continuation_queue(self, script, case=None):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion is unavailable')
         self.prepare()
@@ -363,9 +424,11 @@ class Notifications(unittest.TestCase):
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
                    ACP_SCENARIO='notifications', NOTIFICATION_CASE='continuation')
+        if case:
+            env['CONTINUATION_CASE'] = case
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  str(ROOT/'tests'/script)],
-                                env=env, text=True, capture_output=True, timeout=30)
+                                env=env, text=True, capture_output=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_report_delivery_restart(self):

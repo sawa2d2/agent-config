@@ -41,23 +41,30 @@ return function(chat, native_notify)
   local function wait(test) assert(vim.wait(5000, test, 10), 'continuation timeout') end
   local function tick() if ticks[1] then ticks[1]() end end
   local function settle() vim.wait(250, function() return false end, 10) end
+  local original_session = chat.acp_connection.session_id
   local function prompts()
     local count = 0
     for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
       local event = vim.json.decode(line)
       if event.method == 'session/prompt' then
-        assert(event.params.sessionId == chat.acp_connection.session_id, 'wrong owner woke')
+        assert(event.params.sessionId == original_session, 'wrong owner woke')
         count = count + 1
       end
     end
     return count
+  end
+  if vim.env.CONTINUATION_CASE then
+    return dofile(vim.env.TASK_ROOT .. '/tests/ocp_continuation_recovery.lua')({
+      chat = chat, origin = origin, worker = data, save_worker = save,
+      json = json, tick = tick, settle = settle, prompts = prompts, wait = wait,
+    })
   end
   local plan = api.nvim_win_get_buf(chat._cockpit.editor)
   chat.current_request = { fixture = true }
   tick(); settle()
   assert(#chat._cockpit.queue == 0 and prompts() == 0, 'busy woke')
   chat.current_request = nil
-  chat._cockpit.queue = { { state = 'Failed', error = 'uncertain delivery' } }
+  chat._cockpit.queue = { { state = 'Queued', prompt = 'Existing unsent request' } }
   tick(); settle()
   assert(#chat._cockpit.queue == 1 and prompts() == 0, 'queued woke')
   chat._cockpit.queue = {}
@@ -282,8 +289,25 @@ return function(chat, native_notify)
   wait(function() return prompts() == 4 and not chat.current_request and #chat._cockpit.queue == 0 end)
   progress({ state = 'blocked', actor = 'coordinator', summary = 'Evidence unavailable',
     next = 'Coordinator must retrieve original authorization conversation' })
+  hold_enqueue = true
   tick(); settle()
-  assert(prompts() == 4 and #chat._cockpit.queue == 0, 'blocked inspection replayed')
+  assert(prompts() == 4 and #chat._cockpit.queue == 1, 'blocked inspection excluded')
+  assert(chat._cockpit.queue[1].content:find('scope=reconcile', 1, true))
+  chat._cockpit.queue[1].fail()
+  chat._cockpit.queue = {}
+  hold_enqueue = false
+  local evidence_action = vim.system({ 'agent-task', 'action' }, { text = true,
+    stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Original task evidence', category = 'manual',
+      request = 'Provide the original authorization conversation for this exact task' }) }):wait()
+  assert(evidence_action.code == 0, evidence_action.stderr)
+  local evidence_id = vim.json.decode(evidence_action.stdout).id
+  progress({ state = 'blocked', actor = 'user', summary = 'Original evidence required',
+    origin = origin, actions = { evidence_id } })
+  tick(); settle(); tick(); settle()
+  assert(prompts() == 4 and #chat._cockpit.queue == 0, 'valid action did not stop repeated reconciliation')
+  local resolved = vim.system({ 'agent-task', 'action' }, { text = true,
+    stdin = vim.json.encode({ op = 'resolve', origin = origin, id = evidence_id, resolution = 'Original evidence supplied' }) }):wait()
+  assert(resolved.code == 0, resolved.stderr)
   progress({ state = 'pending', actor = 'coordinator', summary = 'Original execution authority verified',
     next = 'Run checks', origin = origin, authorized = true, scope = 'execute' })
   tick()
@@ -316,12 +340,16 @@ return function(chat, native_notify)
   assert(api.nvim_get_current_tabpage() == tab and api.nvim_get_current_win() == window)
   assert(vim.deep_equal(cursor, api.nvim_win_get_cursor(window)), 'hidden checker moved cursor')
   assert(chat._cockpit.continuation.checked and chat._cockpit.continuation.actor:find('coordinator', 1, true))
-  local function question_update(state, actor, reason)
+  local function question_update(state, actor, reason, actions)
     local result = vim.system({ 'codex-delegate', '--ocp', 'continue-question' }, { text = true,
-      stdin = vim.json.encode({ origin = origin, id = id, op = 'update', state = state, actor = actor, reason = reason }) }):wait()
+      stdin = vim.json.encode({ origin = origin, id = id, op = 'update', state = state, actor = actor, reason = reason, actions = actions }) }):wait()
     assert(result.code == 0, result.stderr)
   end
-  question_update('blocked', 'user', 'Awaiting requested details')
+  local details = vim.system({ 'agent-task', 'action' }, { text = true,
+    stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Question details', category = 'decision',
+      request = 'Which existing plan should the second tab attach to?' }) }):wait()
+  assert(details.code == 0, details.stderr)
+  question_update('blocked', 'user', 'Awaiting requested details', { vim.json.decode(details.stdout).id })
   tick(); settle()
   assert(prompts() == 7 and chat._cockpit.continuation.state == 'blocked')
   local cockpit = require('agent_config_delegate')
@@ -339,17 +367,16 @@ return function(chat, native_notify)
   json(record, { id = task, continuation_origin = origin,
     progress = { actor = 'coordinator', state = 'pending', authorized = true,
       summary = 'Checks authorized', next = 'Run checks' } })
-  -- Once submission has started, an error is uncertain and cannot be replayed.
+  -- A failure before any ACP write is known unsent and must recover next poll.
   local submit = chat.submit
-  chat.submit = function() error('fixture uncertain submit') end
+  chat.submit = function() error('fixture pre-transport submit') end
   tick(); settle()
   chat.submit = submit
   assert(chat._cockpit.queue[1].state == 'Failed' and prompts() == 7)
-  chat._cockpit.queue = {}
-  tick(); settle()
-  assert(prompts() == 7 and #chat._cockpit.queue == 0, 'uncertain submission replayed')
+  tick()
+  wait(function() return prompts() == 8 and not chat.current_request and #chat._cockpit.queue == 0 end)
   api.nvim_buf_delete(plan, { force = true })
   assert(stops[1], 'timer survived plan unload')
   tick(); settle()
-  assert(prompts() == 7)
+  assert(prompts() == 8)
 end

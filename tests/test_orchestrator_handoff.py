@@ -103,10 +103,10 @@ class Handoff(unittest.TestCase):
         self.assertNotEqual(self.notices('progress', recipient=str(self.successor), worker=foreign['id'], progress=progress).returncode, 0)
         updated = self.notices('progress', recipient=str(self.successor), worker=self.worker['id'], progress=progress)
         self.assertEqual(updated.returncode, 0, updated.stderr)
-        self.question(recipient=str(self.successor), op='update', state='blocked', actor='user', reason='Need evidence')
+        self.question(recipient=str(self.successor), op='update', state='blocked', actor='coordinator', reason='Need evidence')
         result = continuation.command(api, 'continue', dict(origin=str(self.successor)))
-        self.assertEqual(result['items'], [])
-        self.assertEqual({s['actor'] for s in result['status']}, {'user'})
+        self.assertTrue(result['items'], 'inherited blocked work requires owning-recipient reconciliation')
+        self.assertTrue(all(i['origin'] == str(self.origin) for i in result['items']))
         self.question(recipient=str(self.successor), op='update', state='done', actor='none', reason='Answered')
         worker = api.read(self.ledger)
         worker['finalized'] = dict(commit='e'*40)
@@ -364,6 +364,12 @@ class Handoff(unittest.TestCase):
         (Path(str(self.origin)+'.workers')/(self.worker['id']+'.json')).unlink()
         with self.assertRaisesRegex(ValueError, 'binding missing'):
             self.call('status', origin=str(self.successor))
+
+    def test_inspection_keeps_uncertain_original_fenced_from_handoff(self):
+        path = Path(str(self.origin) + '.actions') / '.continuations'
+        self.save(path, dict(state='idle', uncertain=['unresolved-original']))
+        with self.assertRaisesRegex(ValueError, 'uncertain delivery'):
+            self.call('begin')
 
     def test_stale_note_and_pending_action_gate(self):
         action = Path(str(self.origin)+'.actions')/('e'*32+'.json')

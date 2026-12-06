@@ -133,6 +133,27 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     return job(command, opts, callback)
   end
   chat.acp_connection = connection
+  -- Observe the actual ACP write boundary, not queue/claim bookkeeping.
+  local write_message = connection.write_message
+  function connection:write_message(data)
+    local ok, message = pcall(vim.json.decode, data)
+    local entry = chat._cockpit.queue[1]
+    if ok and message.method == 'session/prompt' and entry and entry.state == 'Sending' then
+      entry.transport_attempted = true
+      entry.rpc_id = message.id
+    end
+    return write_message(self, data)
+  end
+  local handle_rpc = connection.handle_rpc_message
+  function connection:handle_rpc_message(line)
+    local ok, message = pcall(vim.json.decode, line)
+    local entry = chat._cockpit.queue[1]
+    if ok and entry and entry.rpc_id == message.id and
+        (message.error or (message.result and message.result.stopReason)) then
+      entry.transport_finished = true
+    end
+    return handle_rpc(self, line)
+  end
   require('agent_config_usage').attach(chat, refresh_usage)
   connection._agent_config_workspace = workspace
   -- Upstream session/load silently falls back to session/new on failure.
@@ -188,6 +209,10 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
         saved = vim.tbl_extend('force', saved, { sessionId = route.identity.session })
       end
     end
+    if self._agent_config_recover_session then
+      if not self:can_load_session() then return fail('Exact ACP recovery requires session/load') end
+      saved = { sessionId = self._agent_config_recover_session, cwd = workspace }
+    end
     local latest, cursor = saved, nil
     -- Default workspace resume must not attach a second chat to a section session.
     local sections = {}
@@ -238,7 +263,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       return fail('ACP workspace resume/start failed; no fallback or automatic resend')
     end
     if result.configOptions then self:_apply_config_options(result.configOptions) end
-    if latest then
+    if latest and not self._agent_config_recover_session then
       require('codecompanion.interactions.chat.acp.render').restore_session(chat, updates)
       if latest.title then chat:set_title(latest.title) end
     end
@@ -270,11 +295,25 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     end
     self._agent_config_restored = latest ~= nil
     self.session_id = latest and latest.sessionId or result.sessionId
+    self._agent_config_last_session = self.session_id
+    self._agent_config_session_error = nil
     local ok, err = pcall(require('agent_config_progress').origin, chat)
     if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end
     refresh_usage()
     return true
   end
+end
+
+function M.recover(chat)
+  local connection = chat.acp_connection
+  if not connection or connection:is_connected() then return true end
+  if chat.current_request or connection._active_prompt then return false end
+  assert(connection._agent_config_last_session, 'No exact ACP session evidence for recovery')
+  connection._agent_config_recover_session = connection._agent_config_last_session
+  local ok, result = pcall(connection.connect_and_initialize, connection)
+  connection._agent_config_recover_session = nil
+  assert(ok and result and connection:is_connected(), 'Exact ACP recovery failed: ' .. tostring(result))
+  return true
 end
 
 return M

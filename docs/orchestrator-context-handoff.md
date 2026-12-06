@@ -123,7 +123,10 @@ Review still records the explicit reviewer separately from immutable provenance.
 checks and recipient fence, preserving main's token-owned queued/sending reservation
 protocol and successful-completion release. Handoff and recovery refuse pending or
 uncertain continuation reservations; a queued reservation may expire under the
-existing exact-token start check, while a sending reservation never expires.
+existing exact-token start check, while a sending reservation never expires. Preserved `uncertain` history still fences
+handoff even after its separate inspection turn releases. The exact owner can use
+the existing continuation claim/start path for inspection without transferring or
+replaying the original operation; see [continuation recovery](markdown-delegation.md).
 Coordinator-only work is limited to the enumerated explicit original owner/task
 bindings; later source tasks are excluded. Changed inherited bindings stop automatic
 work for reconciliation. Safe later ticks may continue unfinished work after a
@@ -149,7 +152,7 @@ Inspect the exact source ledger first. These operations accept JSON on stdin thr
 | `status` | `origin`: returns transition, predecessor, exact note binding, scopes, execution lease and allowed state. |
 | `route` | `origin`: resolves committed successor, or recovered source, for saved-route restoration. Explicit action navigation still opens its exact original session. |
 | `cancel` | `origin`, transition `id`, `error`: cancels a pre-active attempt. Source becomes eligible; staged successor stays fenced. It does not stop remote execution or discard its lease. |
-| `abandon` | `origin`, `stopped: true`, concrete `summary`: clear an uncertain execution lease **only after** independently confirming that session stopped and reconciling effects/Git/delivery. Never use timeout alone as proof. |
+| `abandon` | `origin`, `stopped: true`, concrete `summary`: clear an uncertain execution lease **only after** independently confirming that session stopped and reconciling effects/Git/delivery. Never use timeout alone as proof. During a separately claimed inspection this clears only the retained old lease, preserves the active inspection fence, and retains reconciliation evidence in continuation history. |
 | `recover` | source `origin`, transition `id`, `successor_stopped: true`, concrete `summary`: after stopping/reconciling successor and releasing execution/continuation leases, fence it and restore source eligibility. Recover downstream transitions first. |
 
 No recovery operation automatically stops a model, retries delivery, resolves an
