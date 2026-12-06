@@ -120,7 +120,7 @@ local function acp_action(chat, action)
         connection:_apply_config_options(result.configOptions or {})
         if connection._agent_config_configure_session and
             not connection:_agent_config_configure_session(result.sessionId) then
-          notify("Cannot configure Codex orchestrator model gpt-6.2 with medium reasoning")
+          notify("Cannot configure Codex orchestrator model gpt-6.2-sol with medium reasoning")
           return
         end
         -- Chat:clear() alone keeps the agent's context. Bypass workspace resume.

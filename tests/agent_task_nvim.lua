@@ -97,7 +97,7 @@ wait_for(function() return chat.acp_connection and chat.acp_connection:is_connec
 local scenario = vim.env.ACP_SCENARIO
 if scenario == 'model-resume' then
   if chat.adapter.name == 'codex' then
-    assert(chat.acp_connection:get_models().currentModelId == 'gpt-6.2')
+    assert(chat.acp_connection:get_models().currentModelId == 'gpt-6.2-sol')
     assert(chat.acp_connection:_find_config_option('thought_level').currentValue == 'medium')
   end
   local message = { role = 'user', content = 'Check resumed orchestrator configuration' }

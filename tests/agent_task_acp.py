@@ -20,6 +20,8 @@ if '--cli' in sys.argv:
 pending_prompt, cancellations, authentications = None, 0, 0
 session_id = 'previous'
 model, effort = 'gpt-6.1', 'high'
+available_models = ('gpt-6.1', 'gpt-6.2-sol', 'gpt-6.2-astra')
+available_efforts = ('low', 'medium', 'high')
 sessions_file = os.environ['TASK_BASE'] + '/section-sessions'
 def section_sessions():
     return json.load(open(sessions_file)) if os.path.exists(sessions_file) else []
@@ -130,22 +132,24 @@ for line in sys.stdin:
     elif method == 'session/set_config_option':
         assert agent == 'codex'
         assert params['sessionId'] == session_id
-        if scenario == 'model-failure':
+        # Like codex-acp 2.8.0, reject values absent from the model listing.
+        if scenario == 'model-failure' or (params['configId'] == 'model' and params['value'] not in available_models):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32602, message='Unsupported model'))), flush=True)
             continue
         if params['configId'] == 'model':
             model = params['value']
         else:
             assert params['configId'] == 'reasoning_effort'
+            assert params['value'] in available_efforts
             effort = params['value']
         result = dict(configOptions=[
             dict(id='model', category='model', type='select', name='Model', currentValue=model,
-                 options=[dict(value=model, name=model)]),
+                 options=[dict(value=value, name=value) for value in available_models]),
             dict(id='reasoning_effort', category='thought_level', type='select', name='Reasoning effort',
-                 currentValue=effort, options=[dict(value=effort, name=effort)])])
+                 currentValue=effort, options=[dict(value=value, name=value) for value in available_efforts])])
     elif method == 'session/prompt':
         if agent == 'codex':
-            assert (model, effort) == ('gpt-6.2', 'medium'), 'Pin both settings before the first prompt'
+            assert (model, effort) == ('gpt-6.2-sol', 'medium'), 'Pin both settings before the first prompt'
         if os.environ.get('CONTINUATION_CASE') == 'crash':
             marker = Path(os.environ['TASK_BASE']) / 'crashed-once'
             if not marker.exists():

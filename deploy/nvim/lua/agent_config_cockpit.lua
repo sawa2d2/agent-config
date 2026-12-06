@@ -136,7 +136,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   function connection:_agent_config_configure_session(session)
     if chat.adapter.name ~= 'codex' then return true end
     -- Pin this orchestrator after new/load; resumed sessions retain their model.
-    for _, option in ipairs({ { 'model', 'gpt-6.2' }, { 'reasoning_effort', 'medium' } }) do
+    for _, option in ipairs({ { 'model', 'gpt-6.2-sol' }, { 'reasoning_effort', 'medium' } }) do
       local result = self:send_rpc_request(self.METHODS.SESSION_SET_CONFIG_OPTION, {
         sessionId = session, configId = option[1], value = option[2],
       })
@@ -281,7 +281,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     if result.configOptions then self:_apply_config_options(result.configOptions) end
     if not self:_agent_config_configure_session(latest and latest.sessionId or result.sessionId) then
       self.session_id = nil
-      return fail('Cannot configure Codex orchestrator model gpt-6.2 with medium reasoning')
+      return fail('Cannot configure Codex orchestrator model gpt-6.2-sol with medium reasoning')
     end
     if latest and not self._agent_config_recover_session then
       require('codecompanion.interactions.chat.acp.render').restore_session(chat, updates)

@@ -373,7 +373,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     sessions = [event['params'].get('sessionId', 'first' if scenario == 'new' else 'fresh')
                                 for event in events if event['method'] in ('session/new', 'session/load')]
                     expected = [dict(sessionId=session, configId=key, value=value) for session in sessions
-                                for key, value in (('model', 'gpt-6.2'), ('reasoning_effort', 'medium'))]
+                                for key, value in (('model', 'gpt-6.2-sol'), ('reasoning_effort', 'medium'))]
                     self.assertEqual(settings, expected[:1] if scenario == 'model-failure' else expected)
                 elif choice != 'codex':
                     self.assertEqual(settings, [], 'Other orchestrators must retain their own model settings')
