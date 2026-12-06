@@ -23,7 +23,7 @@ No installation or settings change is part of this implementation. The provision
 threshold is 80%; it is not a measured reserve. Handoff itself consumes context and
 native compaction/exhaustion can happen first. Bob without usage stays disabled;
 there is no transcript scraping, cost estimate, database fallback or model polling.
-The existing completion callback and loaded-plan 60-second checker reconsider
+The existing completion callback and loaded-plan 30-second checker reconsider
 eligibility. A successor must observe fresh usage below 80% before another rotation;
 this rearming is persisted across editor restarts.
 

@@ -1,4 +1,4 @@
--- Actual isolated model, existing cockpit, production 60-second watcher.
+-- Actual isolated model, existing cockpit, production 30-second watcher.
 return function(chat)
   local origin = require('agent_config_worker_notifications').origin(chat)
   local server = vim.fn.serverstart(vim.env.TASK_BASE .. '/real-plan.sock')

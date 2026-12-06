@@ -1054,7 +1054,7 @@ the policy or installing these changes remains a separate operation.
 ### Continuation polling
 
 While the plan buffer is loaded, each open OCP conversation checks its exact
-origin every 60 seconds. The timer stops when the plan unloads or that conversation
+origin every 30 seconds. The timer stops when the plan unloads or that conversation
 closes. Normal polling is state-only. It reads workers registered to that
 origin, their existing report/review state, explicit plan bindings and progress,
 open Action Required records, selected requests awaiting an answer, and explicitly owned coordinator progress records.
@@ -1251,7 +1251,7 @@ Me drafts and the exact ACP session. A locked origin-local
 origin, shared by competing editors. A queued reservation expires after 120 seconds;
 the exact token must still be current at the final send-time state check. Known
 unsent cancellation, enqueue failure and successful turn completion release it.
-The next 60-second tick reevaluates remaining work even when its revision did not
+The next 30-second tick reevaluates remaining work even when its revision did not
 change. A transport callback alone cannot suppress future reconciliation. The owning
 coordinator must execute the concrete repair or record a valid human requirement
 through Action Required; an unchanged blocked note is not an outcome. This is state reevaluation, not replay of an operation or authority to
@@ -1328,7 +1328,7 @@ cannot infer those from prose. Answer history remains in the task record, the pl
 is not archived, and resuming research requires explicit authorization.
 
 Opt-in real provider check (isolated homes, credentials copied privately, production
-60-second timer, two independent research TODOs including inconsistent progress
+30-second timer, two independent research TODOs including inconsistent progress
 reconciled from retained authorization history, no live plan/settings writes):
 
 ```bash

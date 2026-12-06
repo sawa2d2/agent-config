@@ -251,6 +251,6 @@ function M.watch(target, plan, watch_queue)
     if not ok then failed(tostring(err)) end
   end
   target._cockpit.continuation_poll = tick
-  timer:start(60000, 60000, vim.schedule_wrap(tick))
+  timer:start(30000, 30000, vim.schedule_wrap(tick))
 end
 return M

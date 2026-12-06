@@ -24,7 +24,7 @@
 
 ```mermaid
 flowchart TD
-    A[Watcher: 60秒周期] --> B{実行対象の未完了TODOあり?}
+    A[Watcher: 30秒周期] --> B{実行対象の未完了TODOあり?}
     B -->|No| E[待機]
     B -->|Yes| C{Agent稼働中?}
     C -->|Yes| E

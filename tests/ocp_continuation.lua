@@ -1,4 +1,4 @@
--- Real queue, fake ACP, real isolated ledger; drive only the 60-second timer.
+-- Real queue, fake ACP, real isolated ledger; drive only the 30-second timer.
 local api = vim.api
 local continuation = require('agent_config_continuation')
 local original_watch = continuation.watch
@@ -11,7 +11,7 @@ continuation.watch = function(target, plan, watch_queue)
   vim.uv.new_timer = function()
     local index = #ticks + 1
     return { start = function(_, delay, interval, callback)
-      assert(delay == 60000 and interval == 60000)
+      assert(delay == 30000 and interval == 30000)
       ticks[index] = callback
     end, stop = function() stops[index] = true end, close = function() end }
   end
