@@ -42,6 +42,8 @@ local function presentation(chat)
   end
   function ui:resume_following()
     if not visible() then return end
+    if vim.api.nvim_get_current_win() == self.winnr and chat.header_line
+        and vim.api.nvim_win_get_cursor(self.winnr)[1] > chat.header_line then return end
     vim.api.nvim_win_call(self.winnr, function()
       local last = vim.api.nvim_buf_line_count(chat.bufnr)
       local line = vim.api.nvim_buf_get_lines(chat.bufnr, last - 1, last, false)[1]
@@ -52,8 +54,7 @@ local function presentation(chat)
   function ui:move_cursor()
     self:resume_following()
   end
-  -- Always show latest output, including same-line chunks and tool updates,
-  -- even if the user moved away from the bottom since the previous update.
+  -- Follow output unless the user is editing the current Me composer.
   for _, name in ipairs({ 'add_buf_message', 'update_buf_line' }) do
     local original = chat[name]
     chat[name] = function(self, ...)

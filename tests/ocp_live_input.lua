@@ -26,6 +26,33 @@ end
 local function release(number, stage)
   vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/live-' .. number .. '-' .. stage)
 end
+local function editing_event(event, done, insert)
+  api.nvim_set_current_win(chat.ui.winnr)
+  local body = chat.header_line
+  local draft = api.nvim_buf_get_lines(chat.bufnr, body, -1, false)
+  local row = #draft
+  api.nvim_win_set_cursor(0, { body + row, 3 })
+  local function check()
+    local mode = vim.fn.mode()
+    event()
+    wait(done)
+    assert(vim.fn.mode() == mode, 'Background output must preserve editing mode')
+    assert(api.nvim_get_current_win() == chat.ui.winnr, 'Background output must preserve focus')
+    assert(vim.deep_equal(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false), draft),
+      'Background output must preserve the exact draft')
+    assert(vim.deep_equal(api.nvim_win_get_cursor(0), { chat.header_line + row, 3 }),
+      'Background output must preserve the cursor relative to Me: ' .. vim.inspect(api.nvim_win_get_cursor(0)))
+  end
+  if insert then
+    local ok, err
+    vim.keymap.set('i', '<F12>', function() ok, err = pcall(check) end, { buffer = chat.bufnr })
+    api.nvim_feedkeys(api.nvim_replace_termcodes('i<F12><Esc>', true, false, true), 'xt', false)
+    vim.keymap.del('i', '<F12>', { buffer = chat.bufnr })
+    assert(ok, err or 'Insert-mode event check must run')
+  else
+    check()
+  end
+end
 history(chat, 'Previous workspace question', 'Previous workspace question')
 assert(#prompts() == 0, 'Recalling restored history must not submit')
 api.nvim_win_set_cursor(0, { chat.header_line + 1, 0 })
@@ -48,8 +75,8 @@ type_input('Queued while streaming')
 api.nvim_feedkeys(api.nvim_replace_termcodes('i<Up><Esc>', true, false, true), 'xt', false)
 assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Initial live request',
   'Pending queue entries must not enter sent history')
-release(1, 'thinking')
-wait(function() return text():find('thinking answer 1', 1, true) end)
+editing_event(function() release(1, 'thinking') end,
+  function() return text():find('thinking answer 1', 1, true) end, true)
 api.nvim_feedkeys(api.nvim_replace_termcodes('i<Down><Esc>', true, false, true), 'xt', false)
 assert(text():find('Queued while streaming', 1, true), 'Stream must preserve the draft')
 submit()
@@ -72,11 +99,18 @@ release(1, 'streaming')
 wait(function() return #prompts() == 2 end)
 assert(#chat._cockpit.queue == 2 and module.tabline():find('Queued 1', 1, true))
 for number = 2, 3 do
-  release(number, 'thinking')
-  wait(function() return text():find('thinking answer ' .. number, 1, true) end)
+  if number == 2 then
+    api.nvim_buf_set_lines(chat.bufnr, chat.header_line + 1, -1, false, { '', 'last draft line 日本語' })
+    editing_event(function() release(number, 'thinking') end,
+      function() return text():find('thinking answer ' .. number, 1, true) end, true)
+  else
+    release(number, 'thinking')
+    wait(function() return text():find('thinking answer ' .. number, 1, true) end)
+  end
   assert(text():find('Unsent draft survives all responses', 1, true))
-  release(number, 'streaming')
-  wait(function() return number == 2 and #prompts() == 3 or number == 3 and not chat.current_request end)
+  local function done() return number == 2 and #prompts() == 3 or number == 3 and not chat.current_request end
+  editing_event(function() release(number, 'streaming') end, done, number == 3)
+  api.nvim_set_current_win(second.ui.winnr)
 end
 assert(api.nvim_get_current_tabpage() == other, 'Background queue must keep focus')
 local sent = prompts()

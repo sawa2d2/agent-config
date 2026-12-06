@@ -118,6 +118,14 @@ local function drain(target)
   local ok, err = pcall(function()
     if entry.claim then entry.claim() end
     local draft = vim.api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
+    local window, cursor
+    if vim.api.nvim_get_current_buf() == target.bufnr then
+      cursor = vim.api.nvim_win_get_cursor(0)
+      if cursor[1] > target.header_line then
+        window = vim.api.nvim_get_current_win()
+        cursor = { cursor[1] - target.header_line, cursor[2] }
+      end
+    end
     target.ui:unlock_buf()
     vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { '' })
     target._cockpit.draft = draft
@@ -126,6 +134,9 @@ local function drain(target)
     target:add_buf_message(message)
     notify('Sending to ' .. (target._cockpit.label or target.title or 'Chat') .. ' [ACP ' .. entry.session .. ']')
     target:submit({ auto_submit = true })
+    if window then
+      vim.api.nvim_win_set_cursor(window, { target.header_line + cursor[1], cursor[2] })
+    end
     if not target.current_request and entry.state == 'Sending' then error('ACP submission did not start') end
   end)
   target._cockpit.sending = false

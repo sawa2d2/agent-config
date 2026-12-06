@@ -196,6 +196,13 @@ function M.attach(chat)
       if trusted == 0 then restore() end
       local outer = trusted == 0
       local finishing = outer and live and name == 'ready_for_input'
+      local input_window, input_cursor
+      if outer and live and body and api.nvim_get_current_buf() == buffer then
+        local cursor = api.nvim_win_get_cursor(0)
+        if cursor[1] > body then
+          input_window, input_cursor = api.nvim_get_current_win(), { cursor[1] - body, cursor[2] }
+        end
+      end
       trusted = trusted + 1
       local opts = ...
       if name == 'clear' or (name == 'submit' and not (opts and opts.auto_submit)) then reset_history() end
@@ -246,6 +253,10 @@ function M.attach(chat)
         elseif finishing and body then
           api.nvim_buf_set_lines(buffer, body, -1, false, draft)
           draft = { '' }
+        end
+        -- Removing and rebuilding the live tail clamps its cursor into history.
+        if input_cursor and body and api.nvim_win_is_valid(input_window) then
+          api.nvim_win_set_cursor(input_window, { body + input_cursor[1], input_cursor[2] })
         end
       end
       trusted = trusted - 1
