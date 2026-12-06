@@ -26,7 +26,7 @@ end
 
 function M.watch(target, plan, watch_queue)
   local timer = vim.uv.new_timer()
-  local stopped, polling, warning = false, false, nil
+  local stopped, polling = false, false
   local reserved, queued, sending
   local function release()
     if reserved then
@@ -48,15 +48,10 @@ function M.watch(target, plan, watch_queue)
       not target._cockpit.sending and #target._cockpit.queue == 0 and
       target.acp_connection and target.acp_connection:is_connected()
   end
-  local function warn(message, failure)
-    if failure then
-      target._cockpit.continuation = { checked = os.date('%H:%M:%S'), state = 'blocked', actor = 'coordinator', reason = message }
-      vim.cmd('redrawtabline')
-    end
-    if message ~= warning then
-      warning = message
-      vim.notify('Continuation checker: ' .. message, vim.log.levels.WARN)
-    end
+  local function failed(message)
+    -- Background diagnostics stay inspectable in CockpitQueue without interrupting input.
+    target._cockpit.continuation = { checked = os.date('%H:%M:%S'), state = 'blocked', actor = 'coordinator', reason = message }
+    vim.cmd('redrawtabline')
   end
   local function poll()
     if target._cockpit.handoff_poll then target._cockpit.handoff_poll() end
@@ -77,7 +72,7 @@ function M.watch(target, plan, watch_queue)
     local connection, adapter = target.acp_connection, target.adapter
     local session = connection.session_id
     local ok, origin = pcall(require('agent_config_worker_notifications').origin, target)
-    if not ok then warn(tostring(origin), true); return end
+    if not ok then failed(tostring(origin)); return end
     local function same()
       return target.acp_connection == connection and connection.session_id == session and target.adapter == adapter
     end
@@ -112,7 +107,6 @@ function M.watch(target, plan, watch_queue)
           end
           target._cockpit.recovered_workers = vim.tbl_count(live_workers)
           vim.cmd('redrawtabline')
-          if #state.missing > 0 then warn(table.concat(state.missing, '; ')) end
           if #state.items == 0 then return end
           local revisions = {}
           for _, item in ipairs(state.items) do table.insert(revisions, item.revision) end
@@ -164,11 +158,11 @@ function M.watch(target, plan, watch_queue)
             local released, err = pcall(release)
             if not released then failure = tostring(failure) .. '; release: ' .. tostring(err) end
           end
-          warn(tostring(failure), true)
+          failed(tostring(failure))
         end
       end)
     end)
-    if not started then polling = false; warn(tostring(err), true) end
+    if not started then polling = false; failed(tostring(err)) end
   end
   timer:start(60000, 60000, vim.schedule_wrap(poll))
 end

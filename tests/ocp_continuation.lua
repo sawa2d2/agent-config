@@ -23,7 +23,7 @@ continuation.watch = function(target, plan, watch_queue)
   assert(ok, err)
 end
 
-return function(chat)
+return function(chat, native_notify)
   local notices = require('agent_config_worker_notifications')
   local origin = notices.origin(chat)
   local worker = string.rep('a', 32)
@@ -190,6 +190,67 @@ return function(chat)
   assert(prompts() == 3 and #chat._cockpit.queue == 0, 'ownerless work executed')
   assert(chat._cockpit.continuation.state == 'blocked', 'ownerless work silently idle')
   assert(chat._cockpit.continuation.reason:find('No continuation owner', 1, true))
+  -- Native notifications from several missing records/tabs must not block input.
+  local cockpit = require('agent_config_delegate')
+  local missing = {}
+  for number = 1, 12 do
+    local id = string.format('%032x', number)
+    local file = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. id .. '.json'
+    json(file, { id = id })
+    missing[id] = file
+  end
+  vim.cmd('tabnew')
+  api.nvim_win_set_buf(0, plan)
+  local other_chat = assert(cockpit.new())
+  wait(function() return other_chat.acp_connection:is_connected() end)
+  local active_tab, active_win = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  local active_cursor = api.nvim_win_get_cursor(active_win)
+  local notify, notifications = vim.notify, {}
+  vim.notify = function(message, ...)
+    table.insert(notifications, message)
+    native_notify(message, ...)
+  end
+  for _ = 1, 2 do
+    tick(); ticks[2](); settle()
+    assert(api.nvim_get_current_tabpage() == active_tab and api.nvim_get_current_win() == active_win)
+    assert(vim.deep_equal(active_cursor, api.nvim_win_get_cursor(active_win)), 'diagnostics moved cursor')
+    assert(vim.api.nvim_get_mode().mode ~= 'r', 'diagnostics blocked input')
+    for _, target in ipairs({ chat, other_chat }) do
+      assert(target._cockpit.continuation.state == 'blocked')
+      assert(#target._cockpit.queue == 0 and prompts() == 3, 'missing ownership executed work')
+      api.nvim_set_current_tabpage(target._cockpit.tab)
+      cockpit.queue()
+      local display = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+      for id in pairs(missing) do
+        assert(display:find(id .. ': Coordinator reconciliation required: No continuation owner', 1, true), display)
+      end
+      vim.cmd('close')
+    end
+    api.nvim_set_current_tabpage(active_tab)
+    api.nvim_set_current_win(active_win)
+  end
+  -- A failed background read remains inspectable through the same status UI.
+  vim.system = function(args, opts, callback)
+    if args[3] == 'continue' then
+      vim.schedule(function() callback({ code = 1, stderr = 'fixture continuation read failure' }) end)
+      return {}
+    end
+    return system(args, opts, callback)
+  end
+  tick(); settle()
+  vim.system = system
+  assert(chat._cockpit.continuation.state == 'blocked' and chat._cockpit.continuation.actor == 'coordinator')
+  api.nvim_set_current_tabpage(chat._cockpit.tab)
+  cockpit.queue()
+  local failure_display = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  assert(failure_display:find('fixture continuation read failure', 1, true), failure_display)
+  vim.cmd('close')
+  vim.notify = notify
+  assert(#notifications == 0, table.concat(notifications, '\n'))
+  other_chat:close()
+  for _, file in pairs(missing) do vim.fn.delete(file) end
+  -- The remaining headless checks intentionally unload a plan with dirty buffers.
+  if vim.g.agent_config_notification_ui then return end
   -- Register inspection through the supported editor-safe progress API.
   local server = vim.fn.serverstart(vim.env.TASK_BASE .. '/reconcile.sock')
   local source = vim.env.TASK_BASE .. '/reconcile-plan.md'

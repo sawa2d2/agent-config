@@ -66,7 +66,7 @@ end
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
-if run_continuation then run_continuation(chat); vim.cmd('qa!'); return end
+if run_continuation then run_continuation(chat, notify); vim.cmd('qa!'); return end
 if vim.env.HANDOFF_CASE then dofile(vim.env.TASK_ROOT .. '/tests/ocp_handoff.lua')(chat, messages); vim.cmd('qa!'); return end
 if scenario == 'recovery' then
   vim.cmd('tabnew')

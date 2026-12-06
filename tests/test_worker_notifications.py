@@ -348,6 +348,12 @@ class Notifications(unittest.TestCase):
         self.assertFalse(any(e.get('method') == 'session/prompt' for e in nvim('delivered', newer=True)))
 
     def test_continuation_queue(self):
+        self.continuation_queue('worker_notifications_nvim.lua')
+
+    def test_continuation_ui(self):
+        self.continuation_queue('worker_notifications_ui.lua')
+
+    def continuation_queue(self, script):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion is unavailable')
         self.prepare()
@@ -358,7 +364,7 @@ class Notifications(unittest.TestCase):
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
                    ACP_SCENARIO='notifications', NOTIFICATION_CASE='continuation')
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                 str(ROOT/'tests/worker_notifications_nvim.lua')],
+                                 str(ROOT/'tests'/script)],
                                 env=env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
