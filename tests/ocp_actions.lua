@@ -103,12 +103,12 @@ assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] ==
 assert(not first.current_request and not second.current_request)
 assert(text(buffer):find(heading(other, 'Decide'), 1, true))
 select(other_window, 'Before delegation')
-select(window, 'Before delegation', 'a') -- duplicate while pending/sent is a no-op
+assert(not text(buffer):find('Before delegation', 1, true), 'Sent reply must disappear immediately')
 wait(function() return not first.current_request end)
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
 assert(action({ op = 'list', origin = origin })[1].delivery == 'sent')
-wait(function() return text(buffer):find('Sent / awaiting handling', 1, true) end)
+assert(text(buffer):find('Other decision', 1, true), 'Keep unanswered actions visible')
 local prompts = {}
 for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
   local event = vim.json.decode(line)
@@ -116,6 +116,17 @@ for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
 end
 assert(#prompts == 1 and prompts[1].sessionId == first.acp_connection.session_id)
 assert(prompts[1].prompt[1].text == 'Implement CSV export.')
+-- Uncertain delivery stays visible and cannot be submitted a second time.
+local pending = action({ op = 'set', origin = origin, title = 'Uncertain permission',
+  category = 'permission', request = 'Inspect the uncertain reply',
+  reply = { target = origin, task = 'uncertain fixture', content = 'Implement uncertain fixture.' } })
+action({ op = 'claim', origin = origin, id = pending.id, reply = pending.reply })
+wait(function() return text(buffer):find('Pending / inspect owning conversation', 1, true) end)
+assert(not text(buffer):find('Before delegation', 1, true), 'Refresh resurrected a sent action')
+local before_pending = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+select(window, pending.title)
+assert(vim.deep_equal(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), before_pending))
+action({ op = 'resolve', origin = origin, id = pending.id, resolution = 'Withdraw isolated uncertain fixture' })
 other = action({ op = 'set', origin = other_origin, id = other.id, title = 'Other decision',
   category = 'decision', request = 'Describe your choice.' })
 wait(function() return text(buffer):find('(free text)', 1, true) end)
@@ -309,7 +320,7 @@ saved = action({ op = 'set', origin = saved_origin, id = saved.id, title = 'Rest
 wait(function() return text(buffer):find(merge_path, 1, true) end)
 api.nvim_buf_set_lines(restored.bufnr, restored.header_line, -1, false, { 'Unsent merge draft' })
 select(window, 'Restored discussion')
-select(window, 'Restored discussion', 'a')
+assert(not text(buffer):find('Restored discussion', 1, true), 'Sent merge reply must disappear immediately')
 wait(function() return not restored.current_request end)
 assert(action({ op = 'list', origin = saved_origin })[1].delivery == 'sent')
 assert(api.nvim_buf_get_lines(restored.bufnr, restored.header_line, -1, false)[1] == 'Unsent merge draft')

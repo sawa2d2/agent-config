@@ -26,6 +26,11 @@ submit only that selection to its subsection conversation without confirmation b
 `AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
 selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
 `n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
+Reselecting an already bound plan task checks its explicitly associated work in
+its owning conversation through the existing continuation queue. Stalled work
+requests reconciliation; active workers, explicit pauses, human waits and uncertain
+delivery retain the existing protections. A task marker alone does not establish
+a worker binding. Select bound work separately from new, unbound tasks.
 Normal-mode `<Space>aa` toggles the chat; `<Space>a` is only a key prefix.
 Native Neovim tabs show conversation names, a running `*`, and `+` for a fresh
 independent conversation (`:CockpitNew`). Default, subsection and manual tabs all
@@ -583,7 +588,10 @@ fallbacks to bypass editor ownership or socket/permission boundaries.
 Existing drafts are preserved. A loading conversation must be ready before
 retrying submission. Pending/sent replies cannot be sent again; sending and
 navigation never resolve actions. “Sent” means submitted or queued, not successful
-model handling. Uncertain failures remain pending for inspection.
+model handling. Successful registered replies disappear immediately from the
+pane, including after refresh or restart, while their open records remain available
+to the owning coordinator until it handles and resolves them. Opening a composer
+alone leaves the request visible. Uncertain failures remain pending for inspection.
 
 `x` on any line of an entry offers **Done**, **No longer needed**, and **Cancel**.
 Done accepts an optional result; No longer needed accepts an optional reason.

@@ -140,6 +140,13 @@ def routing(path):
 def send(task, completion=None):
     # The editor owns the persistent ACP chat. This command only revalidates
     # routing and returns content; it never launches an agent or delivers input.
+    import plan_completion
+    selected = completion if isinstance(completion, list) else ([completion] if completion else [])
+    existing = [plan_completion.continuation_owner(item) for item in selected]
+    if any(existing):
+        if not all(existing):
+            raise ValueError('Select existing bound work separately from unbound tasks; nothing sent')
+        return dict(continuations=existing)
     if isinstance(completion, list):
         association = ("\nSelected plan task identities (source line, 1-based):\n" +
                        "\n".join(f"- line {item['start'] + 1}: {item['id']}" for item in completion) +

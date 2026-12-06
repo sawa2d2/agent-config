@@ -401,6 +401,9 @@ class Notifications(unittest.TestCase):
     def test_continuation_queue(self):
         self.continuation_queue('worker_notifications_nvim.lua')
 
+    def test_bound_task_reselection(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'reselect')
+
     def test_continuation_ui(self):
         self.continuation_queue('worker_notifications_ui.lua')
 

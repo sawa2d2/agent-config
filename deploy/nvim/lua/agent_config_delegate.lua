@@ -693,6 +693,21 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
           end
         end
       end
+      if result.continuations then
+        remove_review()
+        for _, item in ipairs(result.continuations) do
+          local ok, owner = pcall(M.focus_origin, item.identity)
+          if not ok or not owner then
+            notify('Existing task ' .. item.plan .. ': owning conversation unavailable; ' .. tostring(owner))
+          elseif owner._cockpit.continuation_poll then
+            -- Reuse snapshot/claim/send-time checks, including pause, active
+            -- workers, human waits and uncertain delivery. Never launch again.
+            owner._cockpit.continuation_poll()
+            notify('Existing task ' .. item.plan .. ': checking continuation in its owning conversation')
+          end
+        end
+        return
+      end
       local ok, context = pcall(require('agent_config_worker_notifications').context, target)
       if not ok then failed(target, entry, context); return end
       local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)

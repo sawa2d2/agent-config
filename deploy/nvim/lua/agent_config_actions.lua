@@ -54,7 +54,8 @@ function M.watch(workspace, editor)
     end
     highlight()
   end
-  local refresh
+  local refresh, render
+  local current_items, delivered = {}, {}
   local function compose(target, candidates)
     -- Append at the end of Me, keeping every existing draft byte intact.
     local last = api.nvim_buf_line_count(target.bufnr)
@@ -110,6 +111,8 @@ function M.watch(workspace, editor)
       if not target.current_request and #target._cockpit.queue == 0 then error('Submission did not start') end
       record('sent')
       item.delivery = 'sent'
+      delivered[item.origin .. '/' .. item.id] = item.reply
+      render(current_items)
     end)
     if queued or not ok then
       target.ui:unlock_buf()
@@ -161,6 +164,41 @@ function M.watch(workspace, editor)
     shared = nil
   end
   api.nvim_create_autocmd('BufWipeout', { buffer = buffer, once = true, callback = stop })
+  render = function(items)
+    current_items = items
+    local lines, mapped = {}, {}
+    for _, item in ipairs(items) do
+      if item.delivery ~= 'sent' and not (delivered[item.origin .. '/' .. item.id] and
+          vim.deep_equal(delivered[item.origin .. '/' .. item.id], item.reply)) then
+        local first = #lines + 1
+        table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
+          string.format('[%-6s]', categories[item.category] or item.category) .. item.title)
+        vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
+        table.insert(lines, 'From: ' .. require('agent_config_delegate').origin_title(item.destination))
+        local operation_row = #lines + 1
+        if item.category == 'decision' then
+          table.insert(lines, 'Enter: answer in owning OCP Me composer' ..
+            (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (completion candidates)' or ' (free text)'))
+          if item.candidates and item.candidates ~= vim.NIL then
+            for _, candidate in ipairs(item.candidates) do table.insert(lines, 'Choice: ' .. candidate) end
+          end
+        elseif item.category == 'verification' then
+          table.insert(lines, 'Enter: report actual check results in owning OCP Me composer')
+        elseif item.category == 'manual' then
+          table.insert(lines, 'Enter: report manual operation results in owning OCP Me composer')
+        elseif item.reply and item.reply ~= vim.NIL then
+          table.insert(lines, item.delivery == 'pending' and 'Pending / inspect owning conversation (Enter)' or 'Enter: send registered reply to owning conversation')
+          vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
+        else
+          table.insert(lines, 'Enter: open owning conversation (no registered reply)')
+        end
+        lines[operation_row] = lines[operation_row] .. ' | x: Close request'
+        for row = first, #lines do mapped[row] = item end
+        table.insert(lines, '')
+      end
+    end
+    show(#lines > 0 and lines or { 'No action required.' }, mapped)
+  end
   refresh = function()
     if stopped or busy then return end
     busy = true
@@ -175,36 +213,7 @@ function M.watch(workspace, editor)
         if result.code ~= 0 or not decoded or type(items) ~= 'table' then
           show({ 'Actions unavailable: ' .. (result.stderr ~= '' and result.stderr or result.stdout or '') }); return
         end
-        local lines, mapped = {}, {}
-        for _, item in ipairs(items) do
-          local first = #lines + 1
-          table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
-            string.format('[%-6s]', categories[item.category] or item.category) .. item.title)
-          vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
-          table.insert(lines, 'From: ' .. require('agent_config_delegate').origin_title(item.destination))
-          local operation_row = #lines + 1
-          if item.category == 'decision' then
-            table.insert(lines, 'Enter: answer in owning OCP Me composer' ..
-              (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (completion candidates)' or ' (free text)'))
-            if item.candidates and item.candidates ~= vim.NIL then
-              for _, candidate in ipairs(item.candidates) do table.insert(lines, 'Choice: ' .. candidate) end
-            end
-          elseif item.category == 'verification' then
-            table.insert(lines, 'Enter: report actual check results in owning OCP Me composer')
-          elseif item.category == 'manual' then
-            table.insert(lines, 'Enter: report manual operation results in owning OCP Me composer')
-          elseif item.reply and item.reply ~= vim.NIL then
-            table.insert(lines, item.delivery == 'sent' and 'Sent / awaiting handling (Enter: owning conversation)' or
-              item.delivery == 'pending' and 'Pending / inspect owning conversation (Enter)' or 'Enter: send registered reply to owning conversation')
-            vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
-          else
-            table.insert(lines, 'Enter: open owning conversation (no registered reply)')
-          end
-          lines[operation_row] = lines[operation_row] .. ' | x: Close request'
-          for row = first, #lines do mapped[row] = item end
-          table.insert(lines, '')
-        end
-        show(#lines > 0 and lines or { 'No action required.' }, mapped)
+        render(items)
       end)
     end)
     if not ok then busy = false; show({ 'Actions unavailable: ' .. tostring(err) }) end

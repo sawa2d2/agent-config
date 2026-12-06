@@ -719,6 +719,22 @@ class Continuation(unittest.TestCase):
                   dict(id='e'*32, category='decision', request='Select the required output format', origin=str(self.origin), status='open', worker=self.worker['id']))
         self.assertTrue(self.call('continue-check', revisions=revisions))
 
+    def test_reselected_bound_owner_protects_active_worker_and_inspects_stall(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feat/task', str(self.root)], check=True)
+        task = self.task(state='running', actor='worker')
+        task['repo'] = str(self.root)
+        self.worker['report'] = dict(state='running')
+        self.worker['notifications'] = []
+        self.save(self.ledger, self.worker)
+        owner = plans.continuation_owner(task)
+        self.assertEqual(owner['origin'], str(self.origin))
+        self.assertEqual(owner['plan'], task['id'])
+        self.assertEqual(self.call()['items'], [], 'Reselection must not interrupt an active bound worker')
+        with patch.object(continuation, 'working_evidence', return_value=False):
+            result = self.call()
+        self.assertEqual(result['items'][0]['scope'], 'reconcile')
+        self.assertIn(task['id'], str(result))
+
     def test_active_worker_does_not_replay_old_review(self):
         self.worker['report']['state'] = 'running'
         self.save(self.ledger, self.worker)

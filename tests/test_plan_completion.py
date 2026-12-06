@@ -101,6 +101,61 @@ git('branch', '-D', branch)
         self.cli('bind', data['id'])
         return data
 
+    def test_reselect_bound_work_uses_explicit_owner_not_launch_instructions(self):
+        task = self.bound()
+        origin = self.base / 'origin.json'
+        identity = dict(workspace=str(self.workspace), adapter='codex', session='original')
+        origin.write_text(json.dumps(identity))
+        worker_path = self.worker(task['id'])
+        worker = json.loads(worker_path.read_text())
+        worker['ocp_origin'] = str(origin)
+        worker_path.write_text(json.dumps(worker))
+        references = Path(str(origin) + '.workers')
+        references.mkdir()
+        (references / (worker['id'] + '.json')).write_text(json.dumps(dict(id=worker['id'], repo=str(self.repo))))
+        request, _ = self.selected()
+        prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        result = json.loads(self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True)).stdout)
+        self.assertEqual(result['continuations'], [dict(plan=task['id'], origin=str(origin), identity=identity)])
+        self.assertNotIn('content', result)
+        self.assertEqual(json.loads(worker_path.read_text()), worker)
+        self.assertEqual(result['completion']['branch'], 'refs/heads/fix/fixture')
+        self.assertTrue(Path(result['completion']['binding']).is_file())
+        worker['branch'] = 'fix/other'
+        worker_path.write_text(json.dumps(worker))
+        failed = self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=False)
+        self.assertIn('Plan worker binding changed', failed.stdout)
+        worker['branch'] = 'fix/fixture'
+        worker_path.write_text(json.dumps(worker))
+        (references / (worker['id'] + '.json')).write_text(json.dumps(dict(id=worker['id'], repo='/another/repo')))
+        failed = self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=False)
+        self.assertIn('Worker origin association changed', failed.stdout)
+
+    def test_reselect_id_without_binding_remains_new_selection(self):
+        _, task = self.selected()
+        self.mark(task)
+        request, _ = self.selected()
+        prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        result = json.loads(self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True)).stdout)
+        self.assertNotIn('continuations', result)
+        self.assertIn('--plan-task ' + task['id'], result['content'])
+
+    def test_reselect_branch_binding_without_worker_requires_existing_owner(self):
+        task = self.bound()
+        request = dict(lines=self.plan.read_text().splitlines(), kind='line', start=[5, 0], end=[6, 0], source=str(self.plan))
+        prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        result = self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=False)
+        self.assertIn('no matching continuation owner', result.stdout)
+        record = self.base / 'state/agent-config/plan-tasks' / (task['id'] + '.json')
+        saved = json.loads(record.read_text())
+        origin = self.base / 'owner.json'
+        identity = dict(workspace=str(self.workspace), adapter='codex', session='coordinator')
+        origin.write_text(json.dumps(identity))
+        saved['continuation_origin'] = str(origin)
+        record.write_text(json.dumps(saved))
+        result = json.loads(self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True)).stdout)
+        self.assertEqual(result['continuations'][0]['identity'], identity)
+
     def worker(self, task_id=None):
         ledger = self.repo / '.codex-tasks'
         ledger.mkdir(exist_ok=True)
@@ -1082,6 +1137,13 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
 
     def test_reselection_retains_identity_after_unrelated_lines_move(self):
         data = self.bound()
+        # Reselection now checks the existing owner instead of requesting another worker.
+        record = self.base / 'state/agent-config/plan-tasks' / (data['id'] + '.json')
+        saved = json.loads(record.read_text())
+        origin = self.base / 'owner.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='original')))
+        saved['continuation_origin'] = str(origin)
+        record.write_text(json.dumps(saved))
         lines = self.plan.read_text().splitlines(keepends=True)
         lines.insert(4, '\n')
         self.plan.write_text(''.join(lines))

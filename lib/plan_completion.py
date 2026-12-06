@@ -188,6 +188,35 @@ def worker_plan_ids(worker):
     return worker.get('plan_tasks') or ([worker['plan_task']] if worker.get('plan_task') else [])
 
 
+def continuation_owner(task):
+    """Resolve existing work from explicit bindings, never from a selected ID alone."""
+    if not task.get('binding'):
+        return None
+    if task['id'] not in binding_ids(json.loads(Path(task['binding']).read_text())):
+        raise ValueError('Plan branch binding changed')
+    primary = git('worktree', 'list', '--porcelain', '-z', cwd=task['repo']).stdout.split('\0')[0]
+    if not primary.startswith('worktree '):
+        raise ValueError('Original repository root unavailable')
+    workers = []
+    for path in (Path(primary[len('worktree '):]) / '.codex-tasks').glob('*.json'):
+        worker = json.loads(path.read_text())
+        if task['id'] in worker_plan_ids(worker):
+            if worker.get('id') != path.stem or task['branch'] != 'refs/heads/' + worker['branch']:
+                raise ValueError('Plan worker binding changed')
+            workers.append(worker)
+    if len(workers) > 1:
+        raise ValueError('No unique explicit worker association; inspect existing work')
+    owner = workers[0].get('ocp_origin') if workers else task.get('continuation_origin')
+    if not owner or (task.get('continuation_origin') and task['continuation_origin'] != owner):
+        raise ValueError('Existing work has no matching continuation owner; inspect original ownership')
+    identity = json.loads(Path(owner).read_text())
+    if workers:
+        reference = json.loads(Path(owner + '.workers', workers[0]['id'] + '.json').read_text())
+        if reference != dict(id=workers[0]['id'], repo=primary[len('worktree '):]):
+            raise ValueError('Worker origin association changed')
+    return dict(plan=task['id'], origin=owner, identity=identity)
+
+
 def bound_tasks(task_id):
     data = json.loads(record(task_id).read_text())
     ids = data.get('bound_ids', [task_id])
