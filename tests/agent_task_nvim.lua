@@ -81,10 +81,10 @@ vim.api.nvim_set_current_win(plan_window)
 local expected = vim.env.AGENT_CONFIG_ACP_AGENT
 if expected == 'claude' then expected = 'claude_code' end
 assert(chat.adapter.name == expected, chat.adapter.name)
-if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failure' then
+if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failure' or vim.env.ACP_SCENARIO == 'model-failure' then
   wait_for(function()
     for _, message in ipairs(messages) do
-      if message:find('no fallback', 1, true) then return true end
+      if message:find('no fallback', 1, true) or message:find('Cannot configure Codex orchestrator', 1, true) then return true end
     end
     return false
   end)
@@ -95,6 +95,19 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario == 'model-resume' then
+  if chat.adapter.name == 'codex' then
+    assert(chat.acp_connection:get_models().currentModelId == 'gpt-6.2')
+    assert(chat.acp_connection:_find_config_option('thought_level').currentValue == 'medium')
+  end
+  local message = { role = 'user', content = 'Check resumed orchestrator configuration' }
+  chat:add_message(message)
+  chat:add_buf_message(message)
+  chat:submit({ auto_submit = true })
+  wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
+  vim.cmd('qa!')
+  return
+end
 local function tab_spinner(target)
   local number = vim.api.nvim_tabpage_get_number(target._cockpit.tab)
   local label = assert(module.tabline():match('%%' .. number .. 'T(.-)%%T'))

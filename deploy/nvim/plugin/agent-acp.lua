@@ -117,10 +117,15 @@ local function acp_action(chat, action)
         return
       end
       if action == "clear" then
+        connection:_apply_config_options(result.configOptions or {})
+        if connection._agent_config_configure_session and
+            not connection:_agent_config_configure_session(result.sessionId) then
+          notify("Cannot configure Codex orchestrator model gpt-6.2 with medium reasoning")
+          return
+        end
         -- Chat:clear() alone keeps the agent's context. Bypass workspace resume.
         if connection._agent_config_save_session then connection._agent_config_save_session(result.sessionId) end
         connection.session_id = result.sessionId
-        connection:_apply_config_options(result.configOptions or {})
         require("codecompanion.interactions.chat.acp.commands").link_buffer_to_session(chat.bufnr, result.sessionId)
         chat._acp_name_map_cache = nil
         chat:clear()

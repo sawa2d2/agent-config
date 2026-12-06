@@ -339,6 +339,9 @@ Cockpit no longer uses
 belongs to the ACP chat. Python 3.9+, Git, Neovim with `vim.system`/`getregion`/
 `getregionpos`, CodeCompanion and its dependencies, and the configured ACP agent
 are required. Codex uses `codex-acp`, not the interactive Codex CLI.
+The plan Codex orchestrator sets `model=gpt-6.2` and `reasoning_effort=medium`
+through ACP `session/set_config_option` after new, load, and explicit reset.
+Worker models, other agents, and personal Codex settings retain their configuration.
 
 The integration was verified against installed CodeCompanion **19.27.0**. It
 uses `chat`, chat message/submit APIs, and a per-connection establishment hook

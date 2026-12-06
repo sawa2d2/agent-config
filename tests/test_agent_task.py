@@ -177,6 +177,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_headless_nvim(self):
         self.headless_nvim()
 
+    def test_codex_orchestrator_model(self):
+        self.headless_nvim([('codex', case) for case in ('new', 'model-resume', 'reset', 'model-failure')] +
+                           [(agent, case) for agent in ('bob', 'claude') for case in ('new', 'model-resume')])
+
     def test_edit_opens_cockpit_after_session_restore(self):
         if not PLUGIN.is_dir():
             self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
@@ -364,6 +368,15 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
+                settings = [event['params'] for event in events if event['method'] == 'session/set_config_option']
+                if choice == 'codex' and scenario in ('new', 'model-resume', 'reset', 'model-failure'):
+                    sessions = [event['params'].get('sessionId', 'first' if scenario == 'new' else 'fresh')
+                                for event in events if event['method'] in ('session/new', 'session/load')]
+                    expected = [dict(sessionId=session, configId=key, value=value) for session in sessions
+                                for key, value in (('model', 'gpt-6.2'), ('reasoning_effort', 'medium'))]
+                    self.assertEqual(settings, expected[:1] if scenario == 'model-failure' else expected)
+                elif choice != 'codex':
+                    self.assertEqual(settings, [], 'Other orchestrators must retain their own model settings')
                 if scenario.startswith('steering-'):
                     self.assertNotIn('session/cancel', methods)
                     continue
@@ -385,6 +398,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     expected_prompts = 10
                 if scenario == 'next-message':
                     expected_prompts = 8
+                if scenario == 'model-resume':
+                    expected_prompts = 1
                 if scenario == 'selection-timer-ready':
                     expected_prompts = 1
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)

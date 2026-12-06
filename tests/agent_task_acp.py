@@ -19,6 +19,7 @@ if '--cli' in sys.argv:
     sys.exit(1 if scenario == 'login-failure' else 0)
 pending_prompt, cancellations, authentications = None, 0, 0
 session_id = 'previous'
+model, effort = 'gpt-6.1', 'high'
 sessions_file = os.environ['TASK_BASE'] + '/section-sessions'
 def section_sessions():
     return json.load(open(sessions_file)) if os.path.exists(sessions_file) else []
@@ -89,6 +90,7 @@ for line in sys.stdin:
         if params.get('cursor') == 'page-2':
             result['sessions'] = []
     elif method == 'session/new':
+        model, effort = 'gpt-6.1', 'high'
         scenario = os.environ.get('ACP_SCENARIO')
         assert scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions')
         if scenario == 'reset-failure' or os.environ.get('HANDOFF_CASE') == 'newfailure':
@@ -101,6 +103,7 @@ for line in sys.stdin:
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)
         result = dict(sessionId=session_id)
     elif method == 'session/load':
+        model, effort = 'gpt-6.1', 'high'
         if scenario == 'load-failure' or (scenario == 'restart-failure' and params['sessionId'] != 'previous'):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='load failed'))), flush=True)
             continue
@@ -124,7 +127,25 @@ for line in sys.stdin:
                 sessionId=session_id, update=dict(sessionUpdate='usage_update', used=123, size=1000,
                     cost=dict(amount=0.25, currency='USD'))))), flush=True)
         result = {}
+    elif method == 'session/set_config_option':
+        assert agent == 'codex'
+        assert params['sessionId'] == session_id
+        if scenario == 'model-failure':
+            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32602, message='Unsupported model'))), flush=True)
+            continue
+        if params['configId'] == 'model':
+            model = params['value']
+        else:
+            assert params['configId'] == 'reasoning_effort'
+            effort = params['value']
+        result = dict(configOptions=[
+            dict(id='model', category='model', type='select', name='Model', currentValue=model,
+                 options=[dict(value=model, name=model)]),
+            dict(id='reasoning_effort', category='thought_level', type='select', name='Reasoning effort',
+                 currentValue=effort, options=[dict(value=effort, name=effort)])])
     elif method == 'session/prompt':
+        if agent == 'codex':
+            assert (model, effort) == ('gpt-6.2', 'medium'), 'Pin both settings before the first prompt'
         if os.environ.get('CONTINUATION_CASE') == 'crash':
             marker = Path(os.environ['TASK_BASE']) / 'crashed-once'
             if not marker.exists():
