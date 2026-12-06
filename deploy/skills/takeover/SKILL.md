@@ -18,8 +18,11 @@ description: Resolve a selected shared task note, verify Git state, and continue
    switch blindly. Report discrepancies before acting and ask when they change
    the meaning of next steps. A moved/deleted worktree never invalidates the note.
 4. Summarize the full goal, current segment and next steps, then continue only the
-   requested work under the existing Git/verification rules. Use explicit IDs
-   thereafter so another session changing a selector cannot redirect a save.
+   authorized work under the existing Git/verification rules without requiring the
+   user to reauthorize its remaining steps. Resume actionable assigned pending
+   work, including coordinator review and scoped follow-ups to assigned workers
+   per delegation procedures; listing unrelated tasks grants no authority. Use
+   explicit IDs thereafter so another session changing a selector cannot redirect a save.
 5. Update the same note using handoff while work remains. A completed segment
    does not complete a broader task. When the full goal is achieved, mark it with
    `agent-backlog complete ID`; retain the note and decisions rather than delete.

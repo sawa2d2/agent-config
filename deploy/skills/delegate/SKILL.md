@@ -33,4 +33,8 @@ ambiguous launch failure, inspect retained state before retrying; never launch
 a duplicate blindly. Preserve runtime approvals and all existing safety rules.
 After branch delegation Claude and Bob stop working on that task; Codex stays
 in the original checkout as coordinator and reviews explicit worker reports
-and Git results. Launch success alone does not establish task completion.
+and Git results. At resume/work boundaries, continue authorized assigned work
+and send necessary scoped follow-ups to assigned workers through the procedure,
+without repeated permission. Keep actual state in existing task progress rather
+than append Next notes and stop. Launch success alone does not establish task
+completion; preserve origin ownership, explicit bindings and merge approval.

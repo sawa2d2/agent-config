@@ -6,6 +6,9 @@ description: Update a shared task note so another session can continue without t
 # Handoff
 
 Use the backlog skill's shared `.agent-tasks/` storage and `agent-backlog` CLI.
+A handoff records an actual pause or session boundary; it is not a substitute for
+continuing actionable authorized work. Keep routine next steps in existing task
+progress, not new plan TODOs. Preserve explicit bindings and archival boundaries.
 
 1. Resolve the intended task with `agent-backlog selected` or the user-provided
    full ID. If unbound, list summaries and clarify ambiguous intent. For a new

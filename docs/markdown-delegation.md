@@ -444,11 +444,11 @@ When authorized, orchestration uses `codex-delegate --repo ROOT
 with `--worktree-subdir`. Directory work uses `--cwd PATH`; explicit sessions
 use `--session ID`. Existing delegate prompt-argv limits still apply.
 
-Newly discovered TODOs or unresolved follow-ups must be appended to the user's
-`plan.md` with sufficient context, preserving live buffers and user edits and
-avoiding duplicates. Read only relevant items. The user decides whether to keep
-or delete them; recording does not authorize execution or change approved
-completion archival. Do not copy all task history into the plan.
+Record newly discovered, independently actionable ideas outside authorized scope
+with editor-safe `plan add TEXT`, explicitly labeled unapproved, after checking
+relevant duplicates. Recording does not authorize execution or change completion
+archival. Keep routine next steps and actual state in existing task progress;
+do not append Next notes or task history in place of continuing accepted work.
 
 After bound plan completion, the worker ledger is reconciled from the explicit
 plan association and verified squash receipt. Recover older stale workers with
@@ -819,6 +819,17 @@ No automatic service, origin transfer, resend, Action Required item, plan bindin
 archive or merge is introduced. Delivery success still does not attest review;
 only the coordinator's explicit evidence-based acknowledgement does.
 
+After review, execute the next authorized coordinator step or send a necessary
+scoped follow-up to the assigned worker using the delegation procedure. Resume
+actionable assigned pending work at these existing boundaries without repeated
+permission. Genuine external blockers, required user decisions/approval and
+explicit pauses stop affected work; unrelated backlog ideas remain unapproved.
+Exact merge approval, installation/settings permissions, origin ownership, task
+binding and finalization-only archival remain unchanged. Rules cannot wake an
+inactive model: user inputs and the existing terminal-report notification
+delivery trigger turns. Recovery snapshots and running reports alone do not.
+This adds no daemon, periodic model calls or scheduler.
+
 For a read-only incident integration check from this development worktree, run:
 
 ```bash
@@ -934,7 +945,8 @@ existing entries for semantic duplicates; exact unchecked entries (including
 existing task markers) are not appended again. A running cockpit receives the
 addition through its editor, preserving unsaved changes and existing identities.
 If editor recording fails, reconcile it before retrying; do not overwrite the
-file directly. Discovered real TODOs remain for the user to retain or delete.
+file directly. New out-of-scope ideas are labeled unapproved; routine remaining
+steps stay in existing task progress rather than new plan bullets.
 Recording does not bind a task or complete branch work. Existing authorized
 `agent-task finish` history/archival rules remain unchanged.
 

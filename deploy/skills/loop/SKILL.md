@@ -29,6 +29,10 @@ Ask about unclear requirements before planning. When a tool is not installed
 in this agent, carry out its idea inline: clarify, plan in verifiable units,
 execute, verify.
 
+Ordinary continuation of authorized assigned work does not require this skill
+or a fresh-session runner. Use existing resume/work boundaries, task progress
+and assigned-worker follow-ups; do not introduce periodic calls or a scheduler.
+
 ## Codex fresh-session loop
 
 For an authorized task with a mechanically checkable end state, reuse the
