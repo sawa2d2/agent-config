@@ -35,6 +35,7 @@ function M.context(target)
   return '\n\nOCP worker notification origin: ' .. origin ..
     '\nFor Codex branch workers launched for this request, pass --ocp-origin ' ..
     origin .. ' to codex-delegate. Keep this exact origin; do not infer it from panes.' ..
+    '\nAt coordinator resume and work boundaries, inspect pending_reviews in codex-delegate --repo REPO --list output for assigned repositories, even if no notification arrived. Review only explicitly assigned workers; other origins are not transferred. Use --ocp review after evidence review as documented in $HOME/.local/share/agent-config/operations/delegation.md; delivery is not review.' ..
     '\nUse this same origin for agent-task action JSON set/update/resolve. Track only explicit user actions; resolve only the ID whose response you handled.'
 end
 
@@ -92,6 +93,7 @@ function M.watch(target, watch_queue)
                 vim.fn.strcharpart(item.summary:gsub('%s+', ' '), 0, 1000) ..
                 '\nRepository: ' .. item.repo ..
                 '\nReview the explicit worker report/checks and Git evidence, then give a concrete next action. ' ..
+                'Record the reviewed report revision with codex-delegate --ocp review (see $HOME/.local/share/agent-config/operations/delegation.md); failed reports also require review. ' ..
                 'This notification does not authorize merge, archive, or cleanup; preserve exact user approval requirements.' ..
                 '\nIf user action is actually needed, register it with agent-task action using origin ' ..
                 vim.fn.shellescape(origin) .. '; do not infer an action from this report alone.'

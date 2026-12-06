@@ -140,6 +140,78 @@ class Notifications(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('codex-delegate:', result.stderr)
 
+    def test_review_independent_of_delivery_and_origin(self):
+        self.prepare()
+        owner, coordinator = self.base/'old.json', self.base/'active.json'
+        for path in (owner, coordinator):
+            path.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session=path.stem)))
+        worker = 'c' * 32
+        refs = Path(str(owner) + '.workers')
+        refs.mkdir()
+        (refs/(worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
+        ledger = self.repo/'.codex-tasks'
+        ledger.mkdir()
+        path = ledger/(worker + '.json')
+        # The observed incident: a pending completion on the old origin, then a
+        # delivered failure for an unrelated follow-up. Legacy reports have no review.
+        events = [dict(id=char * 32, state=state, summary=summary, reported_at=str(i), delivery=delivery)
+                  for i, (char, state, summary, delivery) in enumerate([
+                      ('a', 'completed', 'Heading deliverable complete', 'pending'),
+                      ('b', 'failed', 'Tab-gap follow-up failed; headings retained', 'delivered'),
+                      ('d', 'needs-input', 'Uncertain delivery', 'sending')])]
+        path.write_text(json.dumps(dict(id=worker, branch='feat/worker', worktree=str(self.repo),
+                                       ocp_origin=str(owner), notifications=events,
+                                       report={k: events[-1][k] for k in ('state', 'summary', 'reported_at')})))
+        def pending():
+            result = self.cli('--list')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)[0]['pending_reviews']
+        def command(action, **fields):
+            return self.cli('--ocp', action, request=dict(origin=str(owner), **fields))
+        self.assertEqual(json.loads(self.cli('--ocp', 'poll', request=dict(origin=str(coordinator))).stdout), [])
+        before = path.read_bytes()
+        self.assertEqual([r['report']['state'] for r in pending()], ['completed', 'failed', 'needs-input'])
+        self.assertEqual(path.read_bytes(), before)  # discovery is read-only
+        for item in pending():
+            request = dict(worker=worker, id=item['id'], reported_at=item['report']['reported_at'],
+                           reviewer=str(coordinator), summary='Inspected evidence; coordinator owns next step')
+            wrong = self.cli('--ocp', 'review', request=dict(request, origin=str(coordinator)))
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertNotEqual(command('review', **dict(request, reported_at='stale')).returncode, 0)
+            result = command('review', **request)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reviewed = path.read_bytes()
+            self.assertEqual(command('review', **request).returncode, 0)
+            self.assertEqual(path.read_bytes(), reviewed)
+        self.assertEqual(pending(), [])  # separate CLI process/restart sees acknowledgements
+        data = json.loads(path.read_text())
+        self.assertEqual([e['delivery'] for e in data['notifications']], ['pending', 'delivered', 'sending'])
+        self.assertEqual(data['ocp_origin'], str(owner))
+        self.assertNotIn('finalized', data)
+        self.assertNotIn('plan_task', data)
+        self.assertEqual(len(json.loads(command('poll').stdout)), 2)  # no delivery acknowledgement/replay
+        def report(summary):
+            result = self.cli('--report', worker, 'needs-input', '--summary', summary, '--checks', 'new evidence')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        report('Revised follow-up')
+        item = pending()[0]
+        self.assertEqual(item['report']['checks'], 'new evidence')
+        self.assertEqual(item['id'], 'd' * 32)
+        self.assertEqual(len(json.loads(path.read_text())['notifications']), 3)
+        request = dict(worker=worker, id=item['id'], reported_at=item['report']['reported_at'],
+                       reviewer=str(coordinator), summary='Reviewed revision; coordinator follows up')
+        self.assertEqual(command('review', **request).returncode, 0)
+        report('Revised follow-up')  # identical report content does not reopen review
+        self.assertEqual(pending(), [])
+        report('New facts')
+        self.assertNotEqual(command('review', **request).returncode, 0)
+        self.assertEqual(len(pending()), 1)
+        data = json.loads(path.read_text())
+        data['finalized'] = dict(kind='git-squash', commit='e' * 40)
+        path.write_text(json.dumps(data))
+        self.assertEqual(pending(), [])
+        self.assertEqual(json.loads(path.read_text())['notifications'], data['notifications'])
+
     def test_recovery_ui(self):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion 19.27.0 is unavailable')

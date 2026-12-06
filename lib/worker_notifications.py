@@ -1,4 +1,4 @@
-"""Explicit OCP origin bindings and delivery state in the existing worker ledger."""
+"""Explicit OCP origin bindings, delivery and coordinator review in the worker ledger."""
 import os
 from pathlib import Path
 import re
@@ -24,18 +24,50 @@ def register(api, name, root, task_id):
 
 
 def record(data, report):
+    # Preserve the last legacy report before a follow-up overwrites it.
+    if data.get('notifications'):
+        data['notifications'][-1].setdefault('report', review_reports(data)[-1]['report'])
     # Repeated reports in the same state are edits, not another transition.
     if (data.get('ocp_origin') and report['state'] in ('completed', 'needs-input', 'failed')
             and (data.get('report') or {}).get('state') != report['state']):
         data.setdefault('notifications', []).append(dict(
             id=uuid.uuid4().hex, state=report['state'], summary=report['summary'],
-            reported_at=report['reported_at'], delivery='pending'))
+            reported_at=report['reported_at'], delivery='pending', report=report))
+    elif (data.get('notifications') and report['state'] in ('completed', 'needs-input', 'failed')
+          and data['notifications'][-1]['state'] == report['state']):
+        # An edited report needs review again, but never another model delivery.
+        previous = review_reports(data)[-1]['report']
+        if {k: v for k, v in previous.items() if k != 'reported_at'} != {
+                k: v for k, v in report.items() if k != 'reported_at'}:
+            data['notifications'][-1]['report'] = report
 
 
 def current_report(data):
     if data.get('finalized'):
         return dict(state='finalized', summary='Verified finalization: ' + data['finalized']['commit'])
     return data.get('report')
+
+
+def review_reports(data):
+    """Legacy notifications retain only summaries; never invent historical checks."""
+    results = []
+    for item in data.get('notifications', []):
+        report = item.get('report')
+        if report is None:
+            latest = data.get('report') or {}
+            report = latest if (item is data['notifications'][-1]
+                                and latest.get('state') == item['state']) else {
+                key: item[key] for key in ('state', 'summary', 'reported_at')}
+        results.append(dict(id=item['id'], report=report, delivery=item['delivery'],
+                            review=item.get('review')))
+    return results
+
+
+def pending_reviews(data):
+    if data.get('finalized'):
+        return []
+    return [item for item in review_reports(data)
+            if (item['review'] or {}).get('reported_at') != item['report']['reported_at']]
 
 
 def command(api, action, request):
@@ -72,6 +104,20 @@ def command(api, action, request):
             item = next((n for n in data.get('notifications', []) if n['id'] == request['id']), None)
             if item is None:
                 raise ValueError('Unknown worker notification')
+            if action == 'review':
+                reviewer = origin(api, request.get('reviewer', ''))
+                summary = request.get('summary')
+                if not isinstance(summary, str) or not summary.strip():
+                    raise ValueError('Review requires a concrete outcome and next action')
+                report = next(r['report'] for r in review_reports(data) if r['id'] == item['id'])
+                if request.get('reported_at') != report['reported_at']:
+                    raise ValueError('Report changed; inspect it again before recording review')
+                review = dict(reviewer=reviewer, reported_at=report['reported_at'], summary=summary)
+                if item.get('review') != review:
+                    item['report'] = report
+                    item['review'] = review
+                    api.replace(path, data)
+                return {}
             expected = ('pending',) if action == 'claim' else ('pending', 'sending') if action == 'fail' else ('sending',)
             if item['delivery'] not in expected:
                 raise ValueError('Notification is already claimed or processed: ' + item['delivery'])

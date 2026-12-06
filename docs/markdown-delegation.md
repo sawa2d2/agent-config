@@ -789,6 +789,43 @@ the old session. The initial association cannot retroactively identify an older
 orchestrator if unrelated sessions were already newer before this version first
 saved its default route. These cases are not repaired by guessing worker owners.
 
+Review reconciliation is independent of that delivery path. At coordinator resume
+and work boundaries, inspect `pending_reviews` in
+`codex-delegate --repo /exact/assigned/repo --list` (also exposed by `--status ID`).
+This repository-scoped read includes workers with older origins, delivered reports,
+and failed follow-ups; it neither adopts their conversations nor submits prompts.
+Review only explicitly assigned workers. Record the exact report revision with
+`--ocp review` as specified in `deploy/operations/delegation.md`, using the original
+owner origin and the explicit reviewing coordinator origin. Review acknowledgements
+survive restart and are idempotent; changed reports need another review without
+another delivery. Future terminal reports retain checks and commits in the existing
+notification ledger. Legacy historical entries may have only summaries; missing
+checks are not reconstructed. Same-state edits retain the latest revision, not a
+full revision history. Unassociated workers have no notification review entries.
+No automatic service, origin transfer, resend, Action Required item, plan binding,
+archive or merge is introduced. Delivery success still does not attest review;
+only the coordinator's explicit evidence-based acknowledgement does.
+
+For a read-only incident integration check from this development worktree, run:
+
+```bash
+bin/codex-delegate --repo /home/dev/agent-config --status 227a5daef69e49eb9cb3e4bdc5070bd9
+bin/codex-delegate --repo /home/dev/dotfiles --status 9ae199704eaa45ab9d080d5e1a5c5620
+```
+
+For non-finalized workers before explicit reconciliation, expect pending reviews
+under each worker's original
+`5354...` origin regardless of the active `74ab...` coordinator origin: the first
+has a pending completed report; the second retains delivered and failed-delivery
+reports, including the latest failed follow-up. Both incident workers acquired
+authoritative finalization receipts during this investigation; they now correctly show empty pending reviews while retaining their
+notification history. No live review acknowledgements are written by this check.
+For still-unfinalized assigned workers, the coordinator must inspect the evidence
+and record each reviewed revision explicitly after integration; it must not infer
+heading failure from the unrelated tab-gap report. Automated fake ACP checks cover
+busy/restart routing and duplicate suppression, not a real model's review quality.
+The change is source-only until separately authorized integration/deployment.
+
 Integration with `fix/ocp-me-message-queue`: land queue first, then recovery.
 Recovery changes the `attach` call in `agent_config_delegate.lua` to identify
 the default route. Its existing queue timer callback also returns immediately
