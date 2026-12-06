@@ -22,14 +22,14 @@ function M.tabline()
       local name = (target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number))
       name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
       local selected = tab == vim.api.nvim_get_current_tabpage()
-      table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'TabLine') .. '# ' ..
+      table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'AgentCockpitTab') .. '# ' ..
         name .. (target.current_request and ' *' or '') ..
         ((target._cockpit.recovered_workers or 0) > 0 and (' Recovered ' .. target._cockpit.recovered_workers) or '') ..
         (pending(target) > 0 and (' Queued ' .. pending(target)) or '') ..
         (target._cockpit.queue[1] and target._cockpit.queue[1].error and ' Failed' or '') .. ' %T')
     end
   end
-  return table.concat(labels) .. '%#TabLineFill#%=%@v:lua.AgentCockpitNew@ + %X'
+  return table.concat(labels, '%#TabLineFill# ') .. '%#TabLineFill#%=%@v:lua.AgentCockpitNew@ + %X'
 end
 
 function M.new(section_key)
@@ -282,6 +282,14 @@ function M.open(fresh, section_key, resume_origin)
     end
   end
   vim.o.showtabline = 2
+  local function colors()
+    local inactive = vim.api.nvim_get_hl(0, { name = 'TabLine', link = false })
+    inactive.bg = 0xbcbcbc
+    vim.api.nvim_set_hl(0, 'AgentCockpitTab', inactive)
+  end
+  colors()
+  local group = vim.api.nvim_create_augroup('AgentCockpitTabs', { clear = true })
+  vim.api.nvim_create_autocmd('ColorScheme', { group = group, callback = colors })
   require('agent_config_progress').watch(chat)
   require('agent_config_actions').watch(workspace, editor)
   _G.AgentCockpitNew = M.new
