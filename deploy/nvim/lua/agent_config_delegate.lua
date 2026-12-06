@@ -148,6 +148,14 @@ local function watch_queue(target)
   end))
 end
 
+-- System/user-result messages use the same FIFO without consuming Me drafts or
+-- invoking the explicit editor approval hook.
+function M.enqueue(target, content, session)
+  table.insert(target._cockpit.queue, { prompt = content, content = content,
+    adapter = target.adapter, session = session, state = 'Queued' })
+  watch_queue(target)
+end
+
 -- Opening authenticates/resumes ACP, but never submits a user message.
 function M.open(fresh, section_key, resume_origin)
   if vim.env.AGENT_CONFIG_NO_LLM == '1' then notify('Model startup disabled by --no-llm'); return end

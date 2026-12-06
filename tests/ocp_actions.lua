@@ -188,7 +188,7 @@ wait(function() return text(restored_buffer):find('Restored discussion', 1, true
 assert(#listing() == 2, 'Navigation/restoration must not resolve actions')
 assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Navigation/Decide/Verify/Manual must not grant merge approval')
 -- Close fixture requests via x without executing any category's Enter operation.
-local ui_select, ui_input = vim.ui.select, vim.ui.input
+local confirm, ui_input = vim.fn.confirm, vim.ui.input
 local before_close = {}
 for _, entry in ipairs(listing()) do
   local path = entry.origin .. '.actions/' .. entry.id .. '.json'
@@ -206,17 +206,23 @@ for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification
   local fixture_reply = category == 'merge' and
     { target = origin, worktree = '/fixture/never-merge', content = '$a "/fixture/never-merge"' } or
     { target = origin, task = 'fixture', content = 'Approve fixture' }
-  local closing = action({ op = 'set', origin = origin, title = 'Close fixture ' .. category,
+  local owner = index == 2 and second or first
+  local closing_origin = index == 2 and other_origin or origin
+  fixture_reply.target = closing_origin
+  local closing = action({ op = 'set', origin = closing_origin, title = 'Close fixture ' .. category,
     category = category, request = 'First request line\nSecond request line', reply = fixture_reply,
     candidates = category == 'decision' and { 'One', 'Two' } or nil })
   wait(function() return text(buffer):find(closing.title, 1, true) end)
   assert(text(buffer):find(' | x: Close request', 1, true))
-  local path = origin .. '.actions/' .. closing.id .. '.json'
+  local path = closing_origin .. '.actions/' .. closing.id .. '.json'
   local original = vim.fn.readfile(path)
-  local choose
-  vim.ui.select = function(choices, _, callback)
-    assert(vim.deep_equal(choices, { 'Done', 'No longer needed', 'Cancel' }))
-    choose = callback
+  local selected, menus = 3, 0
+  vim.fn.confirm = function(prompt, choices, default)
+    menus = menus + 1
+    assert(prompt == 'Close request: ' .. closing.title)
+    assert(choices == '&Done\n&No longer needed\n&Cancel' and default == 3,
+      'Use horizontal confirm buttons with Cancel as the default')
+    return selected
   end
   vim.ui.input = function() error('Cancel must not prompt for a result') end
   -- Header, request, From, operation, reply/candidate lines all map to this item.
@@ -227,33 +233,52 @@ for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification
   local count = 0
   for n = row, api.nvim_buf_line_count(buffer) do
     if api.nvim_buf_get_lines(buffer, n - 1, n, false)[1] == '' then break end
-    choose = nil
+    selected = 3
+    local before_menu = menus
     select(window, closing.title, 'x', n - row)
-    assert(choose, 'Every mapped row must open the close menu')
-    choose('Cancel')
-    choose = nil
+    assert(menus == before_menu + 1, 'Every mapped row must open the close menu')
+    selected = 0 -- dismiss the menu
     select(window, closing.title, 'x', n - row)
-    assert(choose)
-    choose(nil) -- dismiss the menu
     count = count + 1
   end
   assert(count >= 5)
   assert(vim.deep_equal(vim.fn.readfile(path), original), 'Menu cancellation must not touch the record')
-  select(window, closing.title, 'x', 2)
+  selected = 1
   vim.ui.input = function(_, callback) callback(nil) end
-  choose('Done') -- dismiss optional input too
+  select(window, closing.title, 'x', 2) -- dismiss optional input too
   assert(vim.deep_equal(vim.fn.readfile(path), original))
-  select(window, closing.title, 'x', 2) -- second line of a multi-line request
-  -- While the menu is open, another row can become selected and polling can run.
-  api.nvim_win_set_cursor(window, { 1, 0 })
-  if index == 1 then vim.wait(3100, function() return false end, 20) end
   local choice = index % 2 == 1 and 'Done' or 'No longer needed'
-  local detail = index <= 2 and 'Fixture result/reason' or ''
+  local detail = index <= 2 and 'Fixture result/reason\nSecond detail line' or ''
+  selected = index % 2 == 1 and 1 or 2
+  local finish
   vim.ui.input = function(opts, callback)
     assert(opts.prompt == (choice == 'Done' and 'Result (optional): ' or 'Reason (optional): '))
-    callback(detail)
+    finish = callback
   end
-  choose(choice)
+  select(window, closing.title, 'x', 2) -- second line of a multi-line request
+  -- Selection/polling changes cannot redirect the captured action's result.
+  api.nvim_win_set_cursor(window, { 1, 0 })
+  if index == 1 then vim.wait(3100, function() return false end, 20) end
+  local before = #vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+  owner.current_request = {} -- result waits in the existing FIFO while busy
+  finish(detail)
+  assert(#owner._cockpit.queue == 1 and owner._cockpit.queue[1].state == 'Queued')
+  assert(#vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log') == before)
+  owner.current_request = nil
+  wait(function() return #owner._cockpit.queue == 0 and not owner.current_request end)
+  local delivered = {}
+  for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+    local event = vim.json.decode(line)
+    if event.method == 'session/prompt' then table.insert(delivered, event.params) end
+  end
+  local result = delivered[#delivered]
+  assert(result.sessionId == owner.acp_connection.session_id, 'Deliver to exact owning conversation')
+  local parts = {}
+  for _, part in ipairs(result.prompt) do table.insert(parts, part.text) end
+  local content = table.concat(parts, '\n')
+  assert(content:find('Origin: ' .. closing_origin, 1, true) and content:find('Action: ' .. closing.id, 1, true), vim.inspect(result))
+  assert(content:find('Result: ' .. choice .. (detail ~= '' and ': ' .. detail or ''), 1, true))
+  assert(not content:find('Approve fixture', 1, true) and not content:find('$a', 1, true), 'Never send registered approval')
   wait(function() return not text(buffer):find(closing.title, 1, true) end)
   local retained = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
   assert(retained.status == 'resolved' and retained.resolution == choice .. (detail ~= '' and ': ' .. detail or ''))
@@ -261,12 +286,18 @@ for index, category in ipairs({ 'merge', 'permission', 'decision', 'verification
   assert(vim.deep_equal(retained, closing), 'Retain the entire action record, including its registered reply')
   assert(#listing() == 2, 'Close exactly the selected ID')
 end
-vim.ui.select, vim.ui.input = ui_select, ui_input
+vim.fn.confirm, vim.ui.input = confirm, ui_input
 for path, record in pairs(before_close) do
   assert(vim.deep_equal(vim.fn.readfile(path), record), 'Other actions must stay byte-for-byte unchanged')
 end
 assert(vim.deep_equal(api.nvim_buf_get_lines(plan_buffer, 0, -1, false), plan), 'Closing must preserve plan entries')
-assert(vim.deep_equal(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), acp_log), 'Closing must never submit a reply or navigate')
+local result_count = 0
+local after_close = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
+for index = #acp_log + 1, #after_close do
+  local event = vim.json.decode(after_close[index])
+  if event.method == 'session/prompt' then result_count = result_count + 1 end
+end
+assert(result_count == 5, 'Each closure sends one result; cancellations send nothing')
 for target, draft in pairs(drafts) do
   assert(vim.deep_equal(api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false), draft), 'Keep composer drafts')
 end

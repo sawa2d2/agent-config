@@ -125,19 +125,31 @@ function M.watch(workspace, editor)
   vim.keymap.set('n', 'x', function()
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
-    vim.ui.select({ 'Done', 'No longer needed', 'Cancel' }, { prompt = 'Close request: ' .. item.title }, function(choice)
-      if not choice or choice == 'Cancel' then return end
-      vim.ui.input({ prompt = choice == 'Done' and 'Result (optional): ' or 'Reason (optional): ' }, function(detail)
-        if detail == nil then return end
-        local resolution = choice .. (vim.trim(detail) ~= '' and ': ' .. detail or '')
-        local result = vim.system({ 'agent-task', 'action' }, { text = true,
-          stdin = vim.json.encode({ op = 'resolve', origin = item.origin, id = item.id, resolution = resolution }),
-        }):wait()
-        if result.code ~= 0 then
-          vim.notify('Could not close request: ' .. (result.stderr ~= '' and result.stderr or result.stdout))
-        end
-        refresh()
-      end)
+    local selected = vim.fn.confirm('Close request: ' .. item.title, '&Done\n&No longer needed\n&Cancel', 3)
+    if selected ~= 1 and selected ~= 2 then return end
+    local choice = selected == 1 and 'Done' or 'No longer needed'
+    vim.ui.input({ prompt = selected == 1 and 'Result (optional): ' or 'Reason (optional): ' }, function(detail)
+      if detail == nil then return end
+      local delegate = require('agent_config_delegate')
+      local target = delegate.focus_origin(item.destination)
+      if not target then return end
+      local connection = target.acp_connection
+      if not connection or not connection:is_connected() or connection.session_id ~= item.destination.session then
+        vim.notify('Conversation is loading; press x again after it is ready'); return
+      end
+      local resolution = choice .. (vim.trim(detail) ~= '' and ': ' .. detail or '')
+      local result = vim.system({ 'agent-task', 'action' }, { text = true,
+        stdin = vim.json.encode({ op = 'resolve', origin = item.origin, id = item.id, resolution = resolution }),
+      }):wait()
+      if result.code ~= 0 then
+        vim.notify('Could not close request: ' .. (result.stderr ~= '' and result.stderr or result.stdout))
+      else
+        delegate.enqueue(target, 'Action Required user result\nOrigin: ' .. item.origin ..
+          '\nAction: ' .. item.id .. '\nTitle: ' .. item.title .. '\nResult: ' .. resolution ..
+          '\nThe user closed this request. This does not authorize merge or mark a plan task complete.',
+          connection.session_id)
+      end
+      refresh()
     end)
   end, { buffer = buffer, desc = 'Close request' })
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
