@@ -8,7 +8,7 @@ import subprocess
 import cockpit_actions
 import plan_completion as plans
 
-STATES = ('pending', 'running', 'needs-decision', 'needs-verification', 'blocked')
+STATES = ('pending', 'running', 'needs-decision', 'needs-verification', 'blocked', 'withdrawn')
 PROJECTION = re.compile(r'^(  Progress: .*?) <!-- agent-progress:(\{.*\}) -->$')
 
 
@@ -43,8 +43,10 @@ def set_progress(request):
         if data.get('merged') or data.get('completed'):
             raise ValueError('Finalization owns completed task state')
         value = {key: request[key] for key in ('state', 'actor', 'summary')}
-        if value['state'] not in STATES or value['actor'] not in ('coordinator', 'worker', 'user'):
+        if value['state'] not in STATES or value['actor'] not in ('coordinator', 'worker', 'user', 'none'):
             raise ValueError('Invalid progress state or next actor')
+        if (value['state'] == 'withdrawn') != (value['actor'] == 'none'):
+            raise ValueError('Withdrawal requires state withdrawn and actor none')
         summary = value['summary']
         if not isinstance(summary, str) or not summary.strip() or any(c in summary for c in '\r\n\0'):
             raise ValueError('Progress summary must be a nonempty single line')
@@ -74,6 +76,17 @@ def set_progress(request):
             data['continuation_origin'] = owner
             value['authorized'] = True
         previous = data.get('progress')
+        scope = request.get('scope', (previous or {}).get('scope'))
+        if 'scope' in request and request.get('authorized') is not True:
+            raise ValueError('Explicit continuation scope requires authorization')
+        if 'scope' in request and scope not in ('reconcile', 'execute'):
+            raise ValueError('Invalid continuation scope')
+        if scope is not None:
+            if scope == 'reconcile' and (previous or {}).get('state') == 'withdrawn' and request.get('authorized'):
+                raise ValueError('Reconciliation cannot revive a withdrawn task')
+            # Scope survives blocked/wait updates; omission never upgrades an
+            # inspection assignment into authority to execute the original task.
+            value['scope'] = scope
         data['progress'] = value
         progress(data)  # Validate against authoritative action records before saving.
         history = data.setdefault('progress_history', [])

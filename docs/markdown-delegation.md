@@ -1046,6 +1046,73 @@ alone does not imply a worker: its original repository ledger is checked for an
 explicit worker association. Worker-associated work keeps its report gates, and
 another origin’s worker is never adopted.
 
+Unfinished legacy records are also accounted for. Records with no continuation
+owner are visible in the workspace containing their recorded plan source; a truly
+ID-only record with no source is reported as unscoped reconciliation in any active
+checker. This visibility is not assignment: these records never enter the execution
+queue without an explicit reconciliation assignment. An explicitly different continuation owner is excluded. Missing ownership,
+missing next-step authorization, and stale/closed user-action references appear as
+coordinator reconciliation in `:CockpitQueue` and the existing warning, rather than
+an idle/no-work result. Independent authorized items can still run. No model is
+called merely because a field is missing. To assign already authorized inspection
+of an exact existing record to one coordinator, use the existing progress API.
+Use this registration only after the updated progress API, checker and queue prompt
+are active together: older versions do not enforce the reconciliation scope.
+Do not write scoped live records during a partial deployment.
+
+```bash
+printf '%s\n' '{"id":"EXPLICIT_PLAN_ID","state":"pending","actor":"coordinator","summary":"Reconciliation assigned","next":"Inspect original conversation ownership and authorization evidence","origin":"/exact/coordinator-origin.json","authorized":true,"scope":"reconcile"}' | agent-task progress
+```
+
+This explicitly assigns `continuation_origin` for inspection, not execution of the
+original task. The prior progress remains in `progress_history`. It creates no
+plan/branch association and cannot transfer an existing owner. Workspace/server
+co-location never supplies this assignment. Only the assigned origin's existing
+FIFO receives the `scope: reconcile` item, with the usual idle, reservation,
+send-time and uncertain-delivery gates. Reconciliation may run alongside unrelated
+user waits and independent authorized work. This command is an attestation of
+already granted inspection authority, not a way to manufacture that authority.
+
+The inspecting coordinator must then record the outcome through `agent-task
+progress`: an actual dependency reason and responsible actor in `blocked`, a genuine
+Action Required decision reference for missing user information, or verified
+original task authority with explicit `scope: execute`, `authorized: true`, and
+the same exact origin. Scope survives blocked/wait updates; omitting it never
+upgrades inspection into execution. If evidence establishes a different owner,
+record that concrete blocker; progress cannot transfer ownership. Explicitly
+withdrawn records cannot be reopened by reconciliation registration. Inspection
+completion is not task completion, merge approval, or archival. The queue prompts
+for this outcome; fake ACP tests verify transport and scope, not model compliance.
+
+Legacy repair uses the existing editor-owned API, one verified task at a time:
+
+1. Read the exact task JSON and its recorded conversation/worker evidence. Confirm
+   the user-authorized next operation and exact origin from that evidence. A plan
+   heading, shared workspace/server, or coordinator actor alone proves neither.
+   If evidence is absent, keep reconciliation visible and have the coordinator
+   establish ownership from the original conversation; do not bulk assign origins.
+   An explicitly authorized reconciliation assignment above can wake that exact
+   coordinator to inspect evidence without authorizing the original operation.
+2. In the owning live editor, select the existing task if its server registration
+   needs refreshing. Preserve unsaved plan edits and drafts. Use `agent-task progress`
+   with the existing ID, concrete summary/next action, verified origin, and literal
+   `authorized: true` as above only for already authorized runnable coordinator work.
+   This does not bind a branch. A projection conflict/unavailable editor must be
+   resolved through that editor; never overwrite plan.md or patch JSON as a fallback.
+3. For a dependency use `state: blocked`, the responsible `actor: coordinator` or
+   `worker`, and the actual dependency/release step in `next`. For a genuine user
+   wait reference the existing open Action Required IDs. Resolving those actions
+   does not end the task: update progress to the actual next state afterwards.
+4. For an explicit user withdrawal, record `state: withdrawn`, `actor: none`, a
+   summary of the withdrawal and its reason in `next`, with no authorization or
+   action IDs. This retains the record and plan item; it neither completes nor
+   archives anything. Legacy blocked withdrawal records remain blocked until this
+   explicit repair; the checker never interprets their prose as permission to resume.
+5. Read `codex-delegate --ocp continue` with JSON stdin `{"origin":"/exact/origin.json"}`
+   to verify classification. The next existing timer tick sees repaired authorized
+   work; queue reservation and send-time checks still apply. Completion/merge evidence
+   overrides stale progress, and only the existing finalization path archives work.
+
 Selected requests enter the existing FIFO with an exact-origin question ID.
 The origin-local `.actions/.questions` record retains the original selected text
 and answer/investigation-only scope, without creating a plan binding. Initial

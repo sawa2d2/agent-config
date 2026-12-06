@@ -57,6 +57,36 @@ class Progress(unittest.TestCase):
         self.assertNotIn('authorized', data['progress'])
         self.assertEqual(data['continuation_origin'], str(self.origin))
 
+    def test_reconciliation_scope_requires_explicit_authority_and_preserves_history(self):
+        original = self.set()
+        for values in (dict(scope='reconcile'), dict(scope='typo', authorized=True, origin=str(self.origin)),
+                       dict(scope=None, authorized=True, origin=str(self.origin))):
+            with self.assertRaises(ValueError):
+                self.set(**values)
+        data = self.set(scope='reconcile', authorized=True, origin=str(self.origin))
+        self.assertEqual(data['progress']['scope'], 'reconcile')
+        self.assertEqual(data['progress_history'][0]['progress'], original['progress'])
+        self.assertNotIn('binding', data)
+        data = self.set(state='blocked', next='Coordinator needs the original transcript')
+        self.assertEqual(data['progress']['scope'], 'reconcile')
+        self.assertNotIn('authorized', data['progress'])
+        data = self.set(authorized=True, origin=str(self.origin))
+        self.assertEqual(data['progress']['scope'], 'reconcile')
+        data = self.set(scope='execute', authorized=True, origin=str(self.origin))
+        self.assertEqual(data['progress']['scope'], 'execute')
+
+    def test_withdrawal_is_explicit_and_does_not_finalize_or_archive(self):
+        data = self.set(state='withdrawn', actor='none', summary='User withdrew investigation',
+                        next='Do not resume without a new request')
+        self.assertNotIn('completed', data)
+        self.assertNotIn('merged', data)
+        self.assertIn('Progress: withdrawn', self.project())
+        self.assertEqual(self.source.read_text(), self.original)
+        for values in (dict(state='withdrawn'), dict(actor='none'),
+                       dict(state='withdrawn', actor='none', authorized=True, origin=str(self.origin))):
+            with self.assertRaises(ValueError):
+                self.set(**values)
+
     def test_identity_roundtrip_and_neighbors(self):
         self.assertEqual(self.project(), self.original)
         self.set()

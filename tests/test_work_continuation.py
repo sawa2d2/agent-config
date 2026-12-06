@@ -184,6 +184,114 @@ class Continuation(unittest.TestCase):
         self.save(self.root / '.codex-tasks' / (other['id']+'.json'), other)
         self.assertEqual(self.call()['items'], [], 'must not adopt a different origin worker')
 
+    def test_legacy_reconciliation_is_visible_without_execution_or_adoption(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        identity = '1'*32
+        task = dict(id=identity, source=str(self.root/'plan.md'),
+                    progress=dict(state='pending', actor='coordinator', next='Investigate'))
+        self.save(plans.record(identity), task)
+        result = self.call()
+        self.assertEqual(result['items'], [])
+        self.assertIn(identity, ' '.join(result['missing']))
+        self.assertEqual(result['status'][-1]['state'], 'reconciliation')
+        foreign = self.root/'foreign.json'
+        self.save(foreign, dict(workspace=str(self.root/'unrelated'), adapter='codex', session='foreign'))
+        self.assertEqual(continuation.command(api, 'continue', dict(origin=str(foreign)))['status'], [])
+        # Even explicit legacy progress is not execution authorization.
+        task['continuation_origin'] = str(self.origin)
+        self.save(plans.record(identity), task)
+        self.assertEqual(self.call()['items'], [])
+        self.assertTrue(self.call()['missing'])
+        plan_progress.set_progress(dict(id=identity, state='pending', actor='coordinator',
+            summary='Verified authorization', next='Investigate', authorized=True, origin=str(self.origin)))
+        items = self.call()['items']
+        self.assertEqual([i['plan'] for i in items], [identity])
+        revisions = [i['revision'] for i in items]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        plan_progress.set_progress(dict(id=identity, state='blocked', actor='coordinator',
+            summary='Dependency unavailable', next='Coordinator must obtain dependency result'))
+        self.assertFalse(self.call('continue-start', revisions=revisions))
+        self.assertTrue(self.call('continue-release'))
+        other = self.root/'other.json'
+        self.save(other, dict(workspace=str(self.root), adapter='codex', session='other'))
+        result = continuation.command(api, 'continue', dict(origin=str(other)))
+        self.assertFalse(any(i.get('plan') == identity for i in result['status']))
+
+    def test_explicit_reconciliation_scope_delivery_repair_and_independent_work(self):
+        identity = '1'*32
+        self.save(plans.record(identity), dict(id=identity))
+        request = dict(id=identity, state='pending', actor='coordinator',
+            summary='Reconciliation assigned', next='Inspect original authorization evidence',
+            authorized=True, origin=str(self.origin), scope='reconcile')
+        plan_progress.set_progress(request)
+        self.save(Path(str(self.origin)+'.actions') / ('e'*32+'.json'),
+                  dict(origin=str(self.origin), status='open', worker='d'*32))
+        result = self.call()
+        item = next(i for i in result['items'] if i.get('plan') == identity)
+        self.assertEqual(item['scope'], 'reconcile')
+        self.assertEqual(len(result['items']), 2, 'independent worker review still runs')
+        other = self.root/'other.json'
+        self.save(other, dict(workspace=str(self.root), adapter='codex', session='other'))
+        self.assertEqual(continuation.command(api, 'continue', dict(origin=str(other)))['items'], [])
+        with self.assertRaisesRegex(ValueError, 'transferred'):
+            plan_progress.set_progress(dict(request, origin=str(other)))
+        revisions = [i['revision'] for i in result['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        self.assertEqual(self.call()['items'], [], 'uncertain inspection must not replay')
+        self.assertTrue(self.call('continue-release'))
+        plan_progress.set_progress(dict(id=identity, state='blocked', actor='coordinator',
+            summary='Original evidence unavailable', next='Coordinator must obtain original conversation'))
+        self.assertFalse(any(i.get('plan') == identity for i in self.call()['items']))
+        self.assertEqual(len(self.call()['items']), 1)
+        # A later authorized inspection update cannot silently become execution.
+        followup = dict(request)
+        del followup['scope']
+        plan_progress.set_progress(followup)
+        self.assertEqual(next(i for i in self.call()['items'] if i.get('plan') == identity)['scope'], 'reconcile')
+        plan_progress.set_progress(dict(request, scope='execute', summary='Original authority verified', next='Run checks'))
+        repaired = next(i for i in self.call()['items'] if i.get('plan') == identity)
+        self.assertEqual(repaired['scope'], 'execute')
+        self.assertNotEqual(repaired['revision'], item['revision'])
+        plan_progress.set_progress(dict(id=identity, state='withdrawn', actor='none',
+            summary='User withdrew task', next='Do not resume'))
+        with self.assertRaisesRegex(ValueError, 'withdrawn'):
+            plan_progress.set_progress(request)
+        self.assertFalse(any(i.get('plan') == identity for i in self.call()['items']))
+
+    def test_independent_work_legacy_user_wait_dependency_and_completion(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        def record(char, **values):
+            task = dict(id=char*32, source=str(self.root/'plan.md'), **values)
+            self.save(plans.record(task['id']), task)
+            return task['id']
+        legacy = record('1')
+        runnable = record('2', continuation_origin=str(self.origin), progress=dict(
+            state='pending', actor='coordinator', authorized=True, next='Run independent checks'))
+        action = api.command(dict(op='set', origin=str(self.origin), title='Choice',
+                                  category='decision', request='Choose output format'))
+        waiting = record('3', continuation_origin=str(self.origin), progress=dict(
+            state='needs-decision', actor='user', origin=str(self.origin), actions=[action['id']]))
+        dependency = record('4', progress=dict(state='blocked', actor='worker', next='Worker must restore service'))
+        ended = record('5', completed=True, progress=dict(state='pending', actor='coordinator'))
+        withdrawn = record('6', progress=dict(state='withdrawn', actor='none', next='User withdrew investigation'))
+        result = self.call()
+        states = {i['plan']: i for i in result['status'] if 'plan' in i}
+        self.assertEqual([i['plan'] for i in result['items']], [runnable])
+        self.assertEqual(states[legacy]['state'], 'reconciliation')
+        self.assertEqual(states[waiting]['actor'], 'user')
+        self.assertEqual(states[dependency]['actor'], 'worker')
+        self.assertIn('restore service', states[dependency]['reason'])
+        self.assertEqual(states[ended]['state'], 'done')
+        self.assertEqual(states[withdrawn]['state'], 'done')
+        api.command(dict(op='resolve', origin=str(self.origin), id=action['id'], resolution='Answered'))
+        result = self.call()
+        states = {i['plan']: i for i in result['status'] if 'plan' in i}
+        self.assertEqual(states[waiting]['state'], 'reconciliation', 'closing action is not Quit')
+        self.assertEqual([i['plan'] for i in result['items']], [runnable])
+
     def test_safe_release_expiry_and_no_progress_reevaluation(self):
         revisions = [i['revision'] for i in self.call()['items']]
         self.assertTrue(self.call('continue-claim', revisions=revisions))

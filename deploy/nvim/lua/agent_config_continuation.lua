@@ -128,6 +128,9 @@ function M.watch(target, plan, watch_queue)
             '\nReview reports and current state before acting. Continue independent executable work; ' ..
             'do not revive unrelated tasks or infer authorization from plan prose. Preserve exact merge ' ..
             'approval, user actions, dependencies, and installation/settings permissions. ' ..
+            'For scope=reconcile items, inspect ownership/authorization evidence only; do not execute the original task. ' ..
+            'Use agent-task progress for the exact plan ID: after verified original execution authority record scope=execute, authorized=true, and the exact origin. ' ..
+            'If evidence is missing, record blocked with the responsible actor and concrete evidence/release step in next, or reference a genuine Action Required decision; do not leave reconciliation pending after inspection. ' ..
             'For question items, answer/investigate only and explicitly mark the question done or blocked with continue-question; implementation requires separate user authorization. ' ..
             'For inherited question/progress updates and report reviews, keep the item origin and pass recipient=' .. origin .. '. ' ..
             'Record reviewed report revisions and the actual next actor/state. This request grants no new authority.'

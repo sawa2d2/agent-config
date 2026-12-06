@@ -185,11 +185,48 @@ return function(chat)
   -- Explicit coordinator work with no worker/binding also enters the real FIFO.
   local task = string.rep('c', 32)
   local record = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. task .. '.json'
-  json(record, { id = task, continuation_origin = origin,
-    progress = { actor = 'coordinator', state = 'pending', authorized = true,
-      summary = 'Checks authorized', next = 'Run checks' } })
-  tick()
+  json(record, { id = task })
+  tick(); settle()
+  assert(prompts() == 3 and #chat._cockpit.queue == 0, 'ownerless work executed')
+  assert(chat._cockpit.continuation.state == 'blocked', 'ownerless work silently idle')
+  assert(chat._cockpit.continuation.reason:find('No continuation owner', 1, true))
+  -- Register inspection through the supported editor-safe progress API.
+  local server = vim.fn.serverstart(vim.env.TASK_BASE .. '/reconcile.sock')
+  local source = vim.env.TASK_BASE .. '/reconcile-plan.md'
+  vim.fn.writefile({ '- Inspect legacy task <!-- agent-task:' .. task .. ' -->' }, source)
+  local task_buffer = vim.fn.bufadd(source)
+  vim.fn.bufload(task_buffer)
+  api.nvim_buf_set_lines(task_buffer, -1, -1, false, { '- Unsaved neighbor' })
+  json(record, { id = task, source = source, server = server })
+  local function progress(value)
+    value.id = task
+    local result
+    vim.system({ 'agent-task', 'progress' }, { text = true, stdin = vim.json.encode(value) },
+      function(r) result = r end)
+    wait(function() return result ~= nil end)
+    assert(result.code == 0, result.stdout .. result.stderr)
+    assert(vim.bo[task_buffer].modified, 'progress discarded unsaved edits')
+    assert(api.nvim_buf_get_lines(task_buffer, -2, -1, false)[1] == '- Unsaved neighbor')
+    assert(#vim.fn.readfile(source) == 1, 'progress wrote dirty editor buffer')
+  end
+  progress({ state = 'pending', actor = 'coordinator', summary = 'Reconciliation assigned',
+    next = 'Inspect original conversation authority', origin = origin, authorized = true, scope = 'reconcile' })
+  hold_enqueue = true
+  tick(); settle()
+  assert(#chat._cockpit.queue == 1 and prompts() == 3, 'authorized reconciliation did not reach FIFO')
+  assert(chat._cockpit.queue[1].content:find('"reconcile"', 1, true))
+  assert(chat._cockpit.queue[1].content:find('do not execute the original task', 1, true))
+  hold_enqueue = false
+  queues[chat](chat)
   wait(function() return prompts() == 4 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  progress({ state = 'blocked', actor = 'coordinator', summary = 'Evidence unavailable',
+    next = 'Coordinator must retrieve original authorization conversation' })
+  tick(); settle()
+  assert(prompts() == 4 and #chat._cockpit.queue == 0, 'blocked inspection replayed')
+  progress({ state = 'pending', actor = 'coordinator', summary = 'Original execution authority verified',
+    next = 'Run checks', origin = origin, authorized = true, scope = 'execute' })
+  tick()
+  wait(function() return prompts() == 5 and not chat.current_request and #chat._cockpit.queue == 0 end)
   -- Reproduce the transport boundary of skill-load distraction: the exact
   -- substantive question remains recorded even when the turn returns unrelated
   -- text. Fake ACP cannot establish a model-semantic fix.
@@ -200,7 +237,7 @@ return function(chat)
   entry.content = question .. '\n<skill>\n' .. skill .. '\n</skill>\n' .. continuation.selection(chat, entry, question)
   table.insert(chat._cockpit.queue, entry)
   queues[chat](chat)
-  wait(function() return prompts() == 5 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  wait(function() return prompts() == 6 and not chat.current_request and #chat._cockpit.queue == 0 end)
   local questions = vim.json.decode(table.concat(vim.fn.readfile(origin .. '.actions/.questions'), '\n'))
   local id, selected = next(questions)
   assert(selected.text == question and selected.state == 'pending')
@@ -214,7 +251,7 @@ return function(chat)
   local tab, window = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
   local cursor = api.nvim_win_get_cursor(window)
   tick()
-  wait(function() return prompts() == 6 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  wait(function() return prompts() == 7 and not chat.current_request and #chat._cockpit.queue == 0 end)
   assert(api.nvim_get_current_tabpage() == tab and api.nvim_get_current_win() == window)
   assert(vim.deep_equal(cursor, api.nvim_win_get_cursor(window)), 'hidden checker moved cursor')
   assert(chat._cockpit.continuation.checked and chat._cockpit.continuation.actor:find('coordinator', 1, true))
@@ -225,7 +262,7 @@ return function(chat)
   end
   question_update('blocked', 'user', 'Awaiting requested details')
   tick(); settle()
-  assert(prompts() == 6 and chat._cockpit.continuation.state == 'blocked')
+  assert(prompts() == 7 and chat._cockpit.continuation.state == 'blocked')
   local cockpit = require('agent_config_delegate')
   assert(cockpit.tabline():find('Continue blocked', 1, true))
   api.nvim_set_current_tabpage(chat._cockpit.tab)
@@ -237,7 +274,7 @@ return function(chat)
   api.nvim_set_current_tabpage(tab)
   question_update('done', 'none', 'Substantive answer supplied')
   tick(); settle()
-  assert(prompts() == 6, 'answered question replayed')
+  assert(prompts() == 7, 'answered question replayed')
   json(record, { id = task, continuation_origin = origin,
     progress = { actor = 'coordinator', state = 'pending', authorized = true,
       summary = 'Checks authorized', next = 'Run checks' } })
@@ -246,12 +283,12 @@ return function(chat)
   chat.submit = function() error('fixture uncertain submit') end
   tick(); settle()
   chat.submit = submit
-  assert(chat._cockpit.queue[1].state == 'Failed' and prompts() == 6)
+  assert(chat._cockpit.queue[1].state == 'Failed' and prompts() == 7)
   chat._cockpit.queue = {}
   tick(); settle()
-  assert(prompts() == 6 and #chat._cockpit.queue == 0, 'uncertain submission replayed')
+  assert(prompts() == 7 and #chat._cockpit.queue == 0, 'uncertain submission replayed')
   api.nvim_buf_delete(plan, { force = true })
   assert(stops[1], 'timer survived plan unload')
   tick(); settle()
-  assert(prompts() == 6)
+  assert(prompts() == 7)
 end

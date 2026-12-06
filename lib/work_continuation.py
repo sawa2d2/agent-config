@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cockpit_actions
 import plan_completion as plans
+import plan_progress
 import worker_notifications as notifications
 
 
@@ -22,6 +23,38 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
     items, missing, status = [], [], []
     def observe(actor, state, reason, **identity):
         status.append(dict(actor=actor, state=state, reason=reason, **identity))
+    def reconcile(task, reason, **identity):
+        reason = 'Coordinator reconciliation required: ' + reason
+        observe('coordinator', 'reconciliation', reason, plan=task['id'], **identity)
+        missing.append(task['id'] + ': ' + reason)
+
+    def task_wait(task, **identity):
+        """Account for terminal/wait states without turning missing evidence into authority."""
+        progress = task.get('progress') or {}
+        if task.get('merged') or task.get('completed') or progress.get('state') == 'withdrawn':
+            reason = ('Task completed or merged' if task.get('merged') or task.get('completed')
+                      else progress.get('next', 'Explicitly withdrawn'))
+            observe('none', 'done', reason, plan=task['id'], **identity)
+            return True
+        if progress.get('actor') == 'user':
+            if not progress.get('actions') or not progress.get('origin'):
+                reconcile(task, 'User wait lacks explicit action references', **identity)
+            else:
+                try:
+                    value = plan_progress.progress(task)
+                except ValueError as error:
+                    reconcile(task, str(error), **identity)
+                else:
+                    observe('user', 'waiting', value['next'], plan=task['id'], **identity)
+            return True
+        if progress.get('state') == 'blocked' or progress.get('actor') == 'worker':
+            if progress.get('actor') not in ('coordinator', 'worker') or not progress.get('next'):
+                reconcile(task, 'Dependency wait needs a reason and responsible next actor', **identity)
+            else:
+                observe(progress['actor'], progress['state'], progress['next'], plan=task['id'], **identity)
+            return True
+        return False
+
     questions = Path(name + ".actions") / ".questions"
     for question in (api.read(questions) if questions.exists() else {}).values():
         if selected_questions is not None and question['id'] not in selected_questions:
@@ -68,12 +101,10 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
             progress = task.get('progress') or {}
             return (task.get('completed') or task.get('merged') or
                     task.get('continuation_origin', name) != name or
-                    progress.get('actor') == 'user' or progress.get('state') == 'blocked')
+                    progress.get('actor') == 'user' or progress.get('state') in ('blocked', 'withdrawn'))
         for task in tasks:
             progress = task.get('progress') or {}
-            if task.get('merged') or task.get('completed'):
-                observe('none', 'done', 'Task completed or merged', plan=task['id'], worker=identity)
-            else:
+            if not task_wait(task, worker=identity):
                 observe(progress.get('actor', 'unknown'), progress.get('state', 'unknown'),
                         progress.get('next', progress.get('summary', 'No progress recorded')), plan=task['id'], worker=identity)
         if tasks and all(waiting_task(task) for task in tasks):
@@ -123,10 +154,19 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
         if selected_plans is not None and task['id'] not in selected_plans:
             continue
         progress = task.get('progress') or {}
-        if task.get('continuation_origin') != name or task['id'] in assigned:
+        if task['id'] in assigned:
             continue
-        if task.get('merged') or task.get('completed'):
-            observe('none', 'done', 'Task completed or merged', plan=task['id'])
+        owner = task.get('continuation_origin')
+        if owner and owner != name:
+            continue
+        if not owner:
+            # Workspace is a visibility boundary, never evidence of ownership.
+            # Truly ID-only records have no routable scope; expose only their ID.
+            workspace = Path(api.read(Path(name))['workspace']).resolve()
+            source = task.get('source')
+            if source and Path(source).resolve().parent != workspace:
+                continue
+        if task_wait(task):
             continue
         if task.get('binding'):
             if task['id'] not in plans.binding_ids(api.read(Path(task['binding']))):
@@ -139,15 +179,21 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                 raise ValueError('Original repository root unavailable')
             ledger = Path(first[len('worktree '):]) / '.codex-tasks'
             if any(task['id'] in plans.worker_plan_ids(api.read(ref)) for ref in ledger.glob('*.json')):
+                observe('worker', 'waiting', 'Explicit worker association owns continuation; inspect its recorded origin', plan=task['id'])
                 continue
-        observe(progress.get('actor', 'unknown'), progress.get('state', 'unknown'),
-                progress.get('next', progress.get('summary', 'No progress recorded')), plan=task['id'])
+        if not owner:
+            reconcile(task, 'No continuation owner; verify exact ownership and authorization before recording progress')
+            continue
         if (progress.get('authorized') is not True or progress.get('actor') != 'coordinator' or
                 progress.get('state') not in ('pending', 'running')):
+            reconcile(task, 'No explicit authorized coordinator next step')
             continue
+        observe('coordinator', 'actionable', ('Reconcile only: ' if progress.get('scope') == 'reconcile' else '') + progress['next'], plan=task['id'])
         items.append(dict(plan=task['id'], progress=progress,
                           updated=(task.get('progress_history') or [None])[-1]))
     for item in items:
+        if 'scope' in item.get('progress', {}):
+            item['scope'] = item['progress']['scope']
         item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
     return dict(items=items, missing=missing, status=status)
 
