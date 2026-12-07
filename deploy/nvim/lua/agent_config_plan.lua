@@ -33,6 +33,29 @@ end
 
 -- Match the selection protocol's top-level items and trailing task identities.
 function M.has_assigned_tasks(buffer)
+  local owned = {}
+  local workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
+  if workspace then
+    local ok, result = pcall(function()
+      local response = vim.system({ 'codex-delegate', '--ocp', 'worker-tick' }, { text = true,
+        stdin = vim.json.encode({ scan_only = true, workspace = workspace,
+          directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins' }),
+      }):wait(10000)
+      assert(response.code == 0, response.stderr)
+      return vim.json.decode(response.stdout)
+    end)
+    if not ok then
+      vim.notify('Worker ownership could not be read; Planner not restored: ' .. tostring(result), vim.log.levels.ERROR)
+      return false
+    end
+    for _, worker in ipairs(result) do
+      if worker.state == 'blocked' then
+        vim.notify('Worker ownership needs recovery; Planner not restored: ' .. worker.reason, vim.log.levels.ERROR)
+        return false
+      end
+      if worker.state == 'transferred' then for _, id in ipairs(worker.plans) do owned[id] = true end end
+    end
+  end
   local fence, width
   for _, line in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
     local indent, marks, tail = line:match('^( *)(`+)(.*)$')
@@ -46,7 +69,7 @@ function M.has_assigned_tasks(buffer)
       fence, width = marks:sub(1, 1), #marks
     elseif line:match('^%- ') and not line:match('^%- %[[xX]%] ') then
       local id = line:match(' <!%-%- agent%-task:([0-9a-f]+) %-%->$')
-      if id and #id == 32 then return true end
+      if id and #id == 32 and not owned[id] then return true end
     end
   end
   return false

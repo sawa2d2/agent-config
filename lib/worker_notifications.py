@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+import worker_execution
 
 
 def origin(api, name):
@@ -91,7 +92,7 @@ def _command(api, action, request, selected=None):
             results.append(dict(worker=data['id'], repo=binding['repo'], report=current_report(data), finalized=data.get('finalized')))
             continue
         if action == 'poll':
-            if data.get('finalized'):
+            if data.get('finalized') or worker_execution.transferred(data):
                 continue
             for item in data.get('notifications', []):
                 if item['delivery'] != 'delivered':
@@ -103,6 +104,8 @@ def _command(api, action, request, selected=None):
         with api.writing(*api.repository()) as state:
             path = state / (data['id'] + '.json')
             data = api.read(path)
+            if action in ('claim', 'complete', 'fail', 'progress') and worker_execution.transferred(data):
+                raise ValueError('Execution belongs to the exact Worker; Planner delivery is disabled')
             if action == 'claim' and data.get('finalized'):
                 raise ValueError('Worker finalized; notification is historical')
             if action == 'progress':
@@ -116,6 +119,8 @@ def _command(api, action, request, selected=None):
             if item is None:
                 raise ValueError('Unknown worker notification')
             if action == 'review':
+                if worker_execution.transferred(data):
+                    raise ValueError('Transferred workers require independent commit-bound --ocp worker-review')
                 reviewer = origin(api, request.get('reviewer', ''))
                 summary = request.get('summary')
                 if not isinstance(summary, str) or not summary.strip():

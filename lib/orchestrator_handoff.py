@@ -93,7 +93,9 @@ def workers(api, scope):
         worker = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
         if worker['id'] != binding['id'] or worker.get('ocp_origin') != scope['origin']:
             raise ValueError('Worker origin association changed')
-        result.append((binding, worker))
+        import worker_execution
+        if not worker_execution.transferred(worker):
+            result.append((binding, worker))
     return result
 
 
@@ -104,14 +106,26 @@ def open_actions(api, scope):
         if action['origin'] != scope['origin']:
             raise ValueError('Action origin association changed')
         if action['status'] == 'open':
+            if action.get('worker'):
+                import cockpit_actions
+                import worker_execution
+                if worker_execution.transferred(cockpit_actions.worker(scope['origin'], action['worker'])):
+                    continue
             result.append(action)
     return result
 
 
 def coordinator_tasks(api, scope):
+    import cockpit_actions
+    import worker_execution
+    transferred = set()
+    for ref in Path(scope['origin'] + '.workers').glob('*.json'):
+        worker = cockpit_actions.worker(scope['origin'], ref.stem)
+        if worker_execution.transferred(worker):
+            transferred.update(plans.worker_plan_ids(worker))
     return [task for path in sorted(plans.state(create=False).glob('*.json'))
             for task in [api.read(path)]
-            if task.get('continuation_origin') == scope['origin'] and
+            if task.get('id') not in transferred and task.get('continuation_origin') == scope['origin'] and
             (scope.get('coordinator_plans') is None or task['id'] in scope['coordinator_plans'])]
 
 

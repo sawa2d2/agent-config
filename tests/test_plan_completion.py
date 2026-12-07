@@ -555,7 +555,8 @@ git('branch', '-D', branch)
         # Run the CLI from tracked source that gfinish actually removes.
         for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
                      'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py'):
+                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py',
+                     'lib/worker_execution.py'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -600,7 +601,8 @@ git('branch', '-D', branch)
         task = self.bound()
         for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
                      'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py'):
+                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py',
+                     'lib/worker_execution.py'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)

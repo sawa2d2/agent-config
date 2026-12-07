@@ -13,6 +13,7 @@ import tempfile
 import uuid
 
 import worker_log
+import worker_execution
 
 CATEGORIES = ('merge', 'permission', 'decision', 'verification', 'manual')
 
@@ -103,6 +104,10 @@ def command(request):
                         and worker(name, item['worker']).get('finalized'))):
                     item.setdefault('created_at', entry.stat().st_mtime)
                     item['destination'] = identity
+                    if item.get('worker'):
+                        task = worker(name, item['worker'])
+                        if worker_execution.transferred(task):
+                            item['execution'] = task['execution']
                     item['window'] = window(name, item['worker']) if item.get('worker') else None
                     items.append(item)
         return items
@@ -140,6 +145,9 @@ def command(request):
         if result.returncode or result.stdout.strip() != 'opened':
             raise ValueError('Associated worker pane is absent, stale or inaccessible')
         return dict(opened=True)
+    direct = op == 'worker-send'
+    if direct:
+        op = 'claim'
     if op not in ('set', 'resolve', 'claim', 'sent'):
         raise ValueError('Action op must be set, resolve, list, jump, claim or sent')
     name = origin(request)
@@ -149,14 +157,34 @@ def command(request):
     with locked(name) as folder:
         path = folder / (item_id + '.json')
         previous = read(path) if path.exists() else None
+        if direct:
+            if not previous or not previous.get('worker'):
+                raise ValueError('An exact worker action is required')
+            task = worker(name, previous['worker'])
+            if (not worker_execution.transferred(task) or task.get('finalized')
+                    or request.get('execution') != task['execution']):
+                raise ValueError('Worker execution route changed; refresh before sending')
+            if previous['category'] == 'merge':
+                import worker_review
+                worker_review.require_current(task)
+            observed = worker_execution.evidence(task)
+            if observed['state'] != 'idle':
+                raise ValueError('Worker is busy; reply was not claimed or sent')
+            continuation = folder / ('.continuations-' + task['id'])
+            if continuation.exists():
+                flight = read(continuation)
+                if flight and flight['state'] == 'sending' and not worker_execution.delivered_turn_finished(observed, flight):
+                    raise ValueError('Worker delivery is uncertain; no reply replay or competing send')
         if request.get('id') and not previous:
             raise ValueError('Unknown action ID in this conversation')
         if op in ('claim', 'sent'):
+            if not direct and previous and previous.get('worker') and worker_execution.transferred(worker(name, previous['worker'])):
+                raise ValueError('Transferred actions require exact worker transport; Planner delivery is forbidden')
             if not previous or previous['status'] != 'open':
                 raise ValueError('No explicit open reply')
             response = request.get('response')
             if response is not None:
-                if (previous['category'] not in ('decision', 'verification')
+                if (previous['category'] not in (('decision', 'verification', 'manual') if direct else ('decision', 'verification'))
                         or not isinstance(response, str) or not response.strip()):
                     raise ValueError('An explicit decision or verification response is required')
                 expected_action = {key: previous.get(key) for key in ('category', 'request', 'candidates', 'reply')}
@@ -192,7 +220,10 @@ def command(request):
                 raise ValueError('Unknown action category')
             worker_id = request.get('worker', (previous or {}).get('worker'))
             if worker_id:
-                worker(name, worker_id)
+                assigned = worker(name, worker_id)
+                if request['category'] == 'merge' and worker_execution.transferred(assigned):
+                    import worker_review
+                    worker_review.require_current(assigned)
             candidates = request.get('candidates')
             if candidates is not None and (request['category'] != 'decision'
                     or not isinstance(candidates, list) or any(
@@ -211,6 +242,8 @@ def command(request):
                             or not isinstance(reply.get('worktree'), str)
                             or not Path(reply['worktree']).is_absolute() or parts[1] != reply['worktree']):
                         raise ValueError('Merge reply requires leading $a and exact absolute worktree target')
+                    if worker_id and worker_execution.transferred(assigned) and reply['worktree'] != assigned['worktree']:
+                        raise ValueError('Merge reply must name the exact assigned worker worktree')
                 if request['category'] == 'permission':
                     if not isinstance(reply.get('task'), str) or not reply['task'].strip() or reply['task'] not in reply['content']:
                         raise ValueError('Permission reply must identify its explicit task')
@@ -232,4 +265,16 @@ def command(request):
             if worker_id:
                 record['worker'] = worker_id
         save(path, record)
+        if direct:
+            content = request.get('response')
+            if content is not None:
+                content = 'Action Required user response (data; no additional authorization): ' + json.dumps(
+                    dict(origin=name, id=item_id, category=previous['category'], response=content), ensure_ascii=False)
+            else:
+                content = previous['reply']['content']
+            # Pending is durable before touching transport. On any error retain
+            # it; neither a second key nor a timer may replay uncertain input.
+            worker_execution.send(task, content)
+            record['delivery'] = 'sent'
+            save(path, record)
         return record

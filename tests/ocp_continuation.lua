@@ -2,11 +2,11 @@
 local api = vim.api
 local continuation = require('agent_config_continuation')
 local original_watch = continuation.watch
+local original_plan_watch = continuation.plan_watch
 local ticks, stops = {}, {}
 local fail_enqueue, hold_enqueue = false, false
 local queues = {}
-continuation.watch = function(target, plan, watch_queue)
-  queues[target] = watch_queue
+continuation.plan_watch = function(plan, workspace)
   local new_timer = vim.uv.new_timer
   vim.uv.new_timer = function()
     local index = #ticks + 1
@@ -15,12 +15,17 @@ continuation.watch = function(target, plan, watch_queue)
       ticks[index] = callback
     end, stop = function() stops[index] = true end, close = function() end }
   end
-  local ok, err = pcall(original_watch, target, plan, function(chat)
+  local ok, result = pcall(original_plan_watch, plan, workspace)
+  vim.uv.new_timer = new_timer
+  assert(ok, result)
+  return result
+end
+continuation.watch = function(target, plan, watch_queue)
+  queues[target] = watch_queue
+  original_watch(target, plan, function(chat)
     if fail_enqueue then fail_enqueue = false; error('fixture enqueue failure') end
     if not hold_enqueue then watch_queue(chat) end
   end)
-  vim.uv.new_timer = new_timer
-  assert(ok, err)
 end
 
 return function(chat, native_notify)
@@ -224,7 +229,7 @@ return function(chat, native_notify)
     native_notify(message, ...)
   end
   for _ = 1, 2 do
-    tick(); ticks[2](); settle()
+    tick(); settle() -- One plan clock dispatches both conversation callbacks.
     assert(api.nvim_get_current_tabpage() == active_tab and api.nvim_get_current_win() == active_win)
     assert(vim.deep_equal(active_cursor, api.nvim_win_get_cursor(active_win)), 'diagnostics moved cursor')
     assert(vim.api.nvim_get_mode().mode ~= 'r', 'diagnostics blocked input')

@@ -3,6 +3,17 @@ local M = {}
 local api = vim.api
 
 function M.send(item, target, response)
+  if item.execution and item.execution ~= vim.NIL then
+    local result = vim.system({ 'agent-task', 'action' }, { text = true,
+      stdin = vim.json.encode({ op = 'worker-send', origin = item.origin, id = item.id,
+        execution = item.execution, reply = item.reply, response = response,
+        response_revision = item.response_revision or 0,
+        expected = { category = item.category, request = item.request, candidates = item.candidates, reply = item.reply } }),
+    }):wait()
+    assert(result.code == 0, result.stderr ~= '' and result.stderr or result.stdout)
+    item.delivery = 'sent'
+    return
+  end
   local function record(op)
     local result = vim.system({ 'agent-task', 'action' }, { text = true,
       stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply,
@@ -67,10 +78,18 @@ function M.call(encoded)
   end
   assert(current, 'Action disappeared; select again')
   for _, field in ipairs({ 'origin', 'id', 'worker', 'destination', 'category', 'title', 'request',
-      'candidates', 'reply', 'delivery', 'response', 'response_revision' }) do
+      'candidates', 'reply', 'delivery', 'response', 'response_revision', 'execution' }) do
     assert(vim.deep_equal(current[field], item[field]), 'Action changed; select again')
   end
   assert(item.destination.workspace == workspace, 'Action workspace changed')
+  if item.execution and item.execution ~= vim.NIL then
+    local response = item.category == 'manual' and request.resolution or request.response
+    if item.category == 'manual' or item.category == 'decision' or item.category == 'verification' then
+      assert(type(response) == 'string' and vim.trim(response) ~= '', 'An actual human response is required')
+    end
+    M.send(item, nil, response)
+    return 'ok'
+  end
   local tab, window = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
   local ok, err = pcall(function()
     local delegate = require('agent_config_delegate')

@@ -87,6 +87,17 @@ function M.watch(workspace, editor)
   local function reply(selected)
     local item = selected or rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
+    if item.execution and item.execution ~= vim.NIL then
+      if item.delivery and not deferred(item) then return end
+      if item.category == 'manual' or item.category == 'decision' or item.category == 'verification' then
+        local captured = vim.deepcopy(item)
+        vim.ui.input({ prompt = item.title .. ': ' }, function(response)
+          if response and vim.trim(response) ~= '' then send_reply(captured, nil, response) end
+        end)
+      elseif item.reply and item.reply ~= vim.NIL then send_reply(item, nil)
+      else vim.notify('No registered reply; open the exact worker with Space') end
+      return
+    end
     if item.category == 'manual' then close_request(item); return end
     local key = item.origin .. '/' .. item.id
     if waiting[key] then return end
@@ -202,8 +213,19 @@ function M.watch(workspace, editor)
           table.insert(lines, 'Enter: open owning conversation (no registered reply)')
         end
         lines[operation_row] = lines[operation_row] .. ' | Space: open worker pane'
+        if item.execution and item.execution ~= vim.NIL then
+          lines[operation_row] = 'Enter: send actual answer to exact Worker | Space: open worker pane'
+          if item.delivery == 'pending' then lines[operation_row] = 'Delivery uncertain; inspect exact Worker (Space), no replay' end
+        end
         for row = first, #lines do mapped[row] = item end
         table.insert(lines, '')
+      end
+    end
+    for _, plan in ipairs(api.nvim_list_bufs()) do
+      for _, status in ipairs(vim.b[plan].agent_config_worker_continuation or {}) do
+        if status.state == 'blocked' then
+          table.insert(lines, 'Worker ' .. (status.worker or status.origin or '') .. ': ' .. status.reason)
+        end
       end
     end
     show(#lines > 0 and lines or { 'No action required.' }, mapped)

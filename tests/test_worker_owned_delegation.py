@@ -1,0 +1,368 @@
+"""Isolated watcher-to-tmux delivery; a dummy is not a real Codex validation."""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = Path(os.environ.get('WORKER_TEST_ROOT', Path(__file__).resolve().parents[1]))
+
+
+class WorkerOwned(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-qb', 'feat/worker', str(self.repo)], check=True)
+        self.socket = str(self.base / 'tmux.sock')
+        self.env = dict(os.environ, TMUX=self.socket + ',0,0',
+                        XDG_STATE_HOME=str(self.base / 'state'))
+        self.thread = '11111111-2222-3333-4444-555555555555'
+        self.rollout = self.base / 'codex-home/sessions/2026/12/07' / ('rollout-test-' + self.thread + '.jsonl')
+        self.rollout.parent.mkdir(parents=True)
+        self.rollout.write_text(json.dumps(dict(type='session_meta', timestamp='2026-12-07T11:00:00Z', payload=dict(
+            id=self.thread, cwd=str(self.repo)))) + '\n')
+        self.event('task_complete', 'initial')
+        dummy = self.base / 'codex'
+        dummy.write_text('import sys, json, os\n'
+            'from pathlib import Path\n'
+            'path = Path(sys.argv[1])\n'
+            'Path(sys.argv[2]).write_text(str(os.getpid()))\n'
+            'for number, line in enumerate(sys.stdin):\n'
+            ' with path.open("a") as stream:\n'
+            '  stream.write(json.dumps({"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":line}]}})+"\\n")\n'
+            '  for kind in ("task_started", "task_complete"):\n'
+            '   stream.write(json.dumps({"type":"event_msg","payload":{"type":kind,"turn_id":str(number)}})+"\\n")\n'
+            ' with open(sys.argv[3], "a") as stream: stream.write(line)\n')
+        cmd = shlex.join(['python3', str(dummy), str(self.rollout), str(self.base / 'pid'), str(self.base / 'received')])
+        result = subprocess.run(['tmux', '-S', self.socket, 'new-session', '-d', '-s', 'isolated',
+                                 '-c', str(self.repo), '-P', '-F', '#{pane_id}', cmd], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.addCleanup(lambda: subprocess.run(['tmux', '-S', self.socket, 'kill-server'], capture_output=True))
+        self.pane = result.stdout.strip()
+        self.wait(lambda: (self.base / 'pid').exists())
+        pid = int((self.base / 'pid').read_text())
+        started = subprocess.check_output(['ps', '-p', str(pid), '-o', 'lstart='], text=True).strip()
+        self.origin = self.base / 'state/nvim/agent-config/cockpit/origins/planner.json'
+        self.save(self.origin, dict(workspace=str(self.base), adapter='codex', session='planner'))
+        self.identity = 'a' * 32
+        self.tmux('set-option', '-p', '-t', self.pane, '@codex_delegate_task', self.identity)
+        self.worker = dict(id=self.identity, ocp_origin=str(self.origin), branch='feat/worker',
+            worktree=str(self.repo), plan_tasks=[], prompt='Perform the authorized isolated task.',
+            launch='verified', codex_session=dict(id=self.thread, home=str(self.base / 'codex-home')),
+            pane=self.pane, pane_pid=self.tmux('display-message', '-p', '-t', self.pane, '#{pane_pid}'),
+            tmux_server=self.tmux('display-message', '-p', '-t', self.pane, '#{pid}'),
+            report=dict(state='running', reported_at='initial', summary='Working'), notifications=[])
+        route = {key: self.worker[key] for key in ('branch', 'worktree', 'plan_tasks', 'codex_session', 'pane', 'pane_pid', 'tmux_server')}
+        route.update(repo=str(self.repo), process=dict(pid=pid, started=started))
+        self.worker['execution'] = dict(owner='worker', acknowledged_at='initial', route=route)
+        self.ledger = self.repo / '.codex-tasks' / (self.identity + '.json')
+        self.save(self.ledger, self.worker)
+        self.save(Path(str(self.origin) + '.workers') / (self.identity + '.json'), dict(repo=str(self.repo), id=self.identity))
+
+    def save(self, path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+
+    def tmux(self, *args):
+        return subprocess.check_output(['tmux', '-S', self.socket, *args], text=True).strip()
+
+    def event(self, kind, turn):
+        with self.rollout.open('a') as stream:
+            stream.write(json.dumps(dict(type='event_msg', payload=dict(type=kind, turn_id=turn))) + '\n')
+
+    def wait(self, predicate):
+        until = time.monotonic() + 5
+        while not predicate() and time.monotonic() < until:
+            time.sleep(.01)
+        self.assertTrue(predicate(), 'Isolated dummy did not produce expected evidence')
+
+    def tick(self, **extra):
+        result = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--ocp', 'worker-tick'],
+            input=json.dumps(dict(directory=str(self.origin.parent), workspace=str(self.base),
+                                 editor_pid=os.getpid(), **extra)), env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def received(self):
+        path = self.base / 'received'
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def bind_todo(self):
+        import hashlib
+        identity = 'c' * 32
+        branch = 'refs/heads/feat/worker'
+        binding = self.repo / '.git' / ('plan-task-' + hashlib.sha256(branch.encode()).hexdigest() + '.json')
+        self.save(binding, dict(id=identity))
+        self.worker['plan_tasks'] = [identity]
+        self.worker['execution']['route']['plan_tasks'] = [identity]
+        self.save(self.ledger, self.worker)
+        task_path = self.base / 'state/agent-config/plan-tasks' / (identity + '.json')
+        task = dict(id=identity, repo=str(self.repo), binding=str(binding), branch=branch,
+                    continuation_origin=str(self.origin), progress=dict(state='pending', actor='worker', next='Perform authorized work'))
+        self.save(task_path, task)
+        return task_path, task
+
+    def test_closed_planner_100_retriggers_and_wait_fences(self):
+        task_path, task = self.bind_todo()
+        # No Planner process or ACP exists. Only the plan watcher invokes ticks.
+        for number in range(100):
+            self.tick()
+            self.wait(lambda: self.received() == number + 1)
+        self.tick(paused=True)
+        self.assertEqual(self.received(), 100)
+        self.event('task_started', 'busy')
+        self.tick()
+        self.assertEqual(self.received(), 100)
+        self.event('task_complete', 'busy')
+        action = Path(str(self.origin) + '.actions') / ('b' * 32 + '.json')
+        self.save(action, dict(id='b' * 32, origin=str(self.origin), worker=self.identity,
+                              status='open', category='merge', request='Exact human approval needed'))
+        self.tick()
+        self.assertEqual(self.received(), 100)
+
+    def test_changed_endpoint_is_not_idle(self):
+        self.tmux('set-option', '-p', '-t', self.pane, '@codex_delegate_task', 'different')
+        state = self.tick()
+        self.assertEqual(self.received(), 0)
+        self.assertIn('identity', json.dumps(state).lower())
+
+    def action(self, request):
+        result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
+            input=json.dumps(dict(origin=str(self.origin), **request)), env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_manual_response_uses_exact_worker_and_remains_open(self):
+        item = self.action(dict(op='set', worker=self.identity, title='Inspect result',
+                                category='manual', request='Report the actual result'))
+        listed = self.action(dict(op='list'))[0]
+        self.action(dict(op='worker-send', id=item['id'], execution=listed['execution'],
+                         response='Observed expected result', response_revision=0,
+                         expected=dict(category='manual', request=item['request'])))
+        self.wait(lambda: self.received() == 1)
+        self.assertEqual(self.action(dict(op='list'))[0]['status'], 'open')
+        self.tick()
+        self.assertEqual(self.received(), 1)
+
+    def test_expired_reservation_recovers_and_process_loss_blocks(self):
+        self.bind_todo()
+        path = Path(str(self.origin) + '.actions/.continuations-' + self.identity)
+        self.save(path, dict(state='queued', expires=time.time() + 120, token='reserved'))
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.save(path, dict(state='queued', expires=0, token='expired'))
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 1)
+        self.tmux('kill-pane', '-t', self.pane)
+        self.assertEqual(self.tick()[0]['state'], 'blocked')
+        self.assertEqual(self.received(), 1)
+
+    def test_action_resolution_unblocks_same_worker(self):
+        self.bind_todo()
+        item = self.action(dict(op='set', worker=self.identity, title='Fixture choice',
+                                category='decision', request='Choose fixture option'))
+        # A null released reservation must not block the ordinary human route.
+        self.save(Path(str(self.origin) + '.actions/.continuations-' + self.identity), None)
+        self.action(dict(op='worker-send', id=item['id'], execution=self.worker['execution'],
+                         response='Option one', expected=dict(category='decision', request=item['request'])))
+        self.wait(lambda: self.received() == 1)
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.action(dict(op='resolve', id=item['id'], resolution='Fixture worker handled the supplied choice'))
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 2)
+
+    def test_incomplete_lifecycle_never_becomes_idle(self):
+        with self.rollout.open('a') as stream:
+            stream.write('{"type":')
+        self.assertEqual(self.tick()[0]['state'], 'blocked')
+        self.assertEqual(self.received(), 0)
+
+    def test_uncertain_send_is_not_replayed(self):
+        self.save(Path(str(self.origin) + '.actions/.continuations-' + self.identity),
+                  dict(state='sending', token='unobserved-input', offset=self.rollout.stat().st_size))
+        for _ in range(3):
+            self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.assertEqual(self.received(), 0)
+
+    def test_pause_survives_new_poll_process_and_resume(self):
+        self.tick(set_paused=True)
+        self.assertIn('paused', self.tick()[0]['reason'])
+        self.assertEqual(self.received(), 0)
+        self.tick(set_paused=False)
+        self.tick()
+        self.wait(lambda: self.received() == 1)
+
+    def test_transferred_report_never_enters_planner_delivery(self):
+        self.worker['report'] = dict(state='completed', reported_at='one', summary='Finished turn')
+        self.worker['notifications'] = [dict(id='b' * 32, report=self.worker['report'],
+            state='completed', reported_at='one', delivery='pending')]
+        self.save(self.ledger, self.worker)
+        result = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--ocp', 'poll'],
+            input=json.dumps(dict(origin=str(self.origin))), env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+        self.tick()
+        self.wait(lambda: self.received() == 1)
+        self.assertEqual(json.loads(self.ledger.read_text())['notifications'][0]['delivery'], 'pending')
+
+    def test_transferred_action_rejects_planner_claim(self):
+        item = self.action(dict(op='set', worker=self.identity, title='Choose',
+                                category='decision', request='Choose the next authorized option'))
+        result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
+            input=json.dumps(dict(origin=str(self.origin), op='claim', id=item['id'],
+                response='Option one', expected=dict(category='decision', request=item['request']))),
+            env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Planner delivery is forbidden', result.stdout + result.stderr)
+        self.assertEqual(self.received(), 0)
+
+    def test_bound_todo_withdrawal_completion_and_reconciliation(self):
+        task_path, task = self.bind_todo()
+        task['progress'] = dict(state='withdrawn', actor='none', next='Withdrawn')
+        self.save(task_path, task)
+        self.assertEqual(self.tick()[0]['state'], 'done')
+        task['progress'] = dict(state='blocked', actor='user')
+        self.save(task_path, task)
+        self.tick()
+        self.wait(lambda: self.received() == 1)
+        self.assertIn('reconcile only', (self.base / 'received').read_text())
+        task['completed'] = True
+        self.save(task_path, task)
+        self.assertEqual(self.tick()[0]['state'], 'done')
+        self.assertEqual(self.received(), 1)
+
+    def review_fixture(self):
+        for key, value in [('user.name', 'Fixture'), ('user.email', 'fixture@example.invalid')]:
+            subprocess.run(['git', '-C', str(self.repo), 'config', key, value], check=True)
+        (self.repo / '.git/info/exclude').write_text('/.codex-tasks/\n')
+        (self.repo / 'result.txt').write_text('Verified result\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', 'result.txt'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-qm', 'Fixture result'], check=True)
+        commit = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], text=True).strip()
+        report = dict(state='completed', reported_at='one', summary='Result', checks='Verified result', commits=[commit])
+        review = dict(commit=commit, reported_at='one', notification='b' * 32, verdict='approved',
+                      session=dict(id='22222222-2222-3333-4444-555555555555', home=str(self.base / 'reviewer')))
+        self.worker.update(report=report, notifications=[dict(id='b' * 32, state='completed',
+            report=report, reported_at='one', delivery='pending', review=review)])
+        self.save(self.ledger, self.worker)
+
+    def test_merge_rechecks_independent_review_at_send(self):
+        self.review_fixture()
+        reply = dict(target=str(self.origin), content='$a "' + str(self.repo) + '"', worktree=str(self.repo))
+        item = self.action(dict(op='set', worker=self.identity, title='Exact merge', category='merge',
+                                request='Approve this exact reviewed change', reply=reply))
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '--allow-empty', '-qm', 'Changed commit'], check=True)
+        result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
+            input=json.dumps(dict(op='worker-send', origin=str(self.origin), id=item['id'],
+                execution=self.worker['execution'], reply=reply)), env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exact HEAD commit', result.stdout + result.stderr)
+        self.assertEqual(self.received(), 0)
+        self.assertNotIn('delivery', self.action(dict(op='list'))[0])
+
+    def test_reviewer_crash_recovery_and_running_fence(self):
+        self.review_fixture()
+        executable = self.base / 'reviewer'
+        events = [dict(type='thread.started', thread_id='33333333-2222-3333-4444-555555555555'),
+                  dict(type='item.completed', item=dict(type='agent_message', text=json.dumps(
+                      dict(verdict='approved', summary='Independent fixture judgment'))))]
+        executable.write_text('#!/usr/bin/env python3\nprint(' + repr('\n'.join(json.dumps(e) for e in events)) + ')\n')
+        executable.chmod(0o755)
+        script = ('import sys, runpy, types; sys.path.insert(0, ' + repr(str(ROOT / 'lib')) + '); '
+            'import worker_review; api=types.SimpleNamespace(**runpy.run_path(' + repr(str(ROOT / 'bin/codex-delegate')) + ')); '
+            'api.launcher=lambda name: ' + repr(str(executable)) + '; print(worker_review.run(api, ' +
+            repr(dict(origin=str(self.origin), worker=self.identity)) + '))')
+        current = subprocess.check_output(['ps', '-p', str(os.getpid()), '-o', 'lstart='], text=True).strip()
+        for run, expected in [(dict(state='running', processes={str(os.getpid()): current}, launched=True), 'still running'),
+                              (dict(state='running'), 'uncertain'),
+                              (dict(state='running', processes={'99999999': 'dead'}, launched=True), None)]:
+            self.worker['notifications'][0]['review_run'] = run
+            self.save(self.ledger, self.worker)
+            result = subprocess.run(['python3', '-c', script], env=self.env, cwd=self.repo, text=True, capture_output=True)
+            if expected:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = json.loads(self.ledger.read_text())
+                self.assertEqual(saved['notifications'][0]['review_run']['state'], 'finished')
+                self.assertEqual(saved['role_sessions']['reviewers'][0]['id'], events[0]['thread_id'])
+        failed_thread = '44444444-2222-3333-4444-555555555555'
+        executable.write_text('#!/usr/bin/env python3\nimport sys\nprint(' + repr(json.dumps(
+            dict(type='thread.started', thread_id=failed_thread))) + ')\nsys.exit(1)\n')
+        result = subprocess.run(['python3', '-c', script], env=self.env, cwd=self.repo, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        saved = json.loads(self.ledger.read_text())
+        self.assertEqual(saved['notifications'][0]['review_run']['state'], 'failed')
+        self.assertEqual(saved['role_sessions']['review_attempts'][-1]['session']['id'], failed_thread)
+        self.assertIn(failed_thread, [row['id'] for row in saved['role_sessions']['reviewers']])
+
+    def test_repository_route_mismatch_blocks_delivery(self):
+        self.worker['execution']['route']['repo'] = str(self.base)
+        self.save(self.ledger, self.worker)
+        self.assertIn('repository registry changed', self.tick()[0]['reason'])
+        self.assertEqual(self.received(), 0)
+
+    def test_usage_keeps_unknown_and_incomplete_visible(self):
+        def usage():
+            result = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--ocp', 'worker-usage'],
+                input=json.dumps(dict(origin=str(self.origin), worker=self.identity)),
+                env=self.env, cwd=self.repo, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        result = usage()
+        self.assertFalse(result['completed'])
+
+        self.worker['role_sessions'] = dict(review_attempts=[dict(attempt='unknown-startup')])
+        self.save(self.ledger, self.worker)
+        result = usage()
+        self.assertEqual(result['roles']['reviewer']['unknown_attempts'], 1)
+        self.assertIsNone(result['roles']['reviewer']['requests'])
+        self.assertIsNone(result['requests'])
+        self.assertEqual(result['attribution'], 'unknown: missing role records')
+        self.worker['role_sessions'] = dict(worker=self.worker['codex_session'])
+        self.save(self.ledger, self.worker)
+        with self.rollout.open('a') as stream:
+            stream.write(json.dumps(dict(timestamp='2026-12-07T12:00:00Z', type='token_usage_record',
+                payload=dict(response_id='one', thread_id=self.thread,
+                    usage=dict(input_tokens=100, cached_input_tokens=20, output_tokens=5)))) + '\n')
+        result = usage()
+        self.assertEqual(result['roles']['worker']['requests'], 1)
+        self.assertEqual(result['roles']['worker']['weighted'], 122)
+        self.assertIsNone(result['requests'])
+        self.assertFalse(result['completed'])
+
+    def test_plan_timer_survives_without_planner(self):
+        task_path, task = self.bind_todo()
+        # Real Neovim timer and CLI/tmux transport, shortened only in this test.
+        script = self.base / 'timer.lua'
+        script.write_text('package.path = ' + json.dumps(str(ROOT / 'deploy/nvim/lua/?.lua')) + ' .. ";" .. package.path\n' +
+            'local new_timer = vim.uv.new_timer\n' +
+            'vim.uv.new_timer = function() vim.uv.new_timer=new_timer; local timer = new_timer(); return {\n' +
+            'start=function(_, delay, repeat_ms, cb) if delay==30000 and repeat_ms==30000 then delay, repeat_ms=1,20 end; timer:start(delay, repeat_ms, cb) end,\n' +
+            'stop=function() timer:stop() end, close=function() timer:close() end } end\n' +
+            'local m = require("agent_config_continuation")\n' +
+            'local state = m.plan_watch(vim.api.nvim_get_current_buf(), ' + json.dumps(str(self.base)) + ')\n' +
+            'assert(vim.wait(90000, function()\n' +
+            ' local path = ' + json.dumps(str(self.base / 'received')) + '\n' +
+            ' return vim.fn.filereadable(path)==1 and #vim.fn.readfile(path)>=100 end, 20), "100 automatic sends not observed: " .. vim.inspect(state.status))\n' +
+            'm.pause(vim.api.nvim_get_current_buf(), true)\n' +
+            'assert(vim.wait(3000, function() return not state.polling end, 20))\n' +
+            'local count = #vim.fn.readfile(' + json.dumps(str(self.base / 'received')) + ')\n' +
+            'vim.wait(200); assert(#vim.fn.readfile(' + json.dumps(str(self.base / 'received')) + ')==count)\n' +
+            'vim.cmd("qa!")\n')
+        env = dict(self.env, PATH=str(ROOT / 'bin') + ':' + os.environ['PATH'])
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-l', str(script)],
+                                env=env, capture_output=True, text=True, timeout=100)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(self.received(), 100)
+        self.assertEqual(json.loads(task_path.read_text()), task)
+
+
+if __name__ == '__main__':
+    unittest.main()

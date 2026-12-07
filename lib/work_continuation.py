@@ -5,6 +5,7 @@ import time
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import cockpit_actions
@@ -12,6 +13,145 @@ import plan_completion as plans
 import plan_progress
 import worker_notifications as notifications
 import work_recovery as recovery
+import worker_execution
+
+
+def continuation_path(folder, owner=None):
+    return folder / ('.continuations' + ('-' + owner if owner else ''))
+
+
+def reserve(record_path, token, **evidence):
+    flight = dict(token=token, state='queued', expires=time.time() + 120, **evidence)
+    cockpit_actions.save(record_path, flight)
+    return flight
+
+
+def start_reserved(path, flight):
+    flight['state'] = 'sending'
+    cockpit_actions.save(path, flight)
+
+
+def release_reserved(path, **evidence):
+    cockpit_actions.save(path, dict(state='idle', **evidence) if evidence else None)
+
+
+def worker_tick(api, request):
+    """Plan-open polling, independent of a Planner conversation's lifetime."""
+    results = []
+    if request.get('paused'):
+        return results
+    for origin_path in sorted(Path(request['directory']).glob('*.json')):
+        try:
+            identity = api.read(origin_path)
+            if identity.get('workspace') != request['workspace']:
+                continue
+            name = notifications.origin(api, str(origin_path))
+            for ref in sorted(Path(name + '.workers').glob('*.json')):
+                worker_id = ref.stem
+                try:
+                    worker = cockpit_actions.worker(name, worker_id)
+                    if not worker_execution.transferred(worker):
+                        continue
+                    if request.get('scan_only'):
+                        results.append(dict(worker=worker_id, plans=plans.worker_plan_ids(worker), state='transferred'))
+                        continue
+                    with cockpit_actions.locked(name) as folder:
+                        worker = cockpit_actions.worker(name, worker_id)
+                        path = continuation_path(folder, worker_id)
+                        flight = api.read(path) if path.exists() else None
+                        if 'set_paused' in request:
+                            if not isinstance(request['set_paused'], bool):
+                                raise ValueError('Pause requires an explicit boolean')
+                            flight = dict(flight or dict(state='idle'), paused=request['set_paused'])
+                            cockpit_actions.save(path, flight)
+                            results.append(dict(worker=worker_id, state='paused' if flight['paused'] else 'resumed'))
+                            continue
+                        if flight and flight.get('paused'):
+                            results.append(dict(worker=worker_id, state='waiting', reason='Explicitly paused; :CockpitResume'))
+                            continue
+                        if worker.get('finalized'):
+                            plans.verify_worker_receipt(worker['finalized'], cwd=worker['execution']['route']['repo'])
+                            ids = plans.worker_plan_ids(worker)
+                            if ids:
+                                archived = all(api.read(plans.record(i, create=False)).get('completed') for i in ids)
+                                recovery = 'agent-task complete ' + ids[0]
+                            else:
+                                done = plans.done_path()
+                                archived = done.exists() and any(line.endswith(' <!-- agent-worker:' + worker_id + ' -->')
+                                    for line in done.read_text().splitlines())
+                                recovery = 'agent-task complete-worker ' + worker_id
+                            results.append(dict(worker=worker_id, state='done' if archived else 'blocked',
+                                reason='Receipt and archive verified' if archived else
+                                    'Merge succeeded; receipt-only archive recovery in ' + worker['execution']['route']['repo'] + ': ' + recovery))
+                            continue
+                        actions = [api.read(p) for p in folder.glob('*.json')]
+                        if any(a.get('status') == 'open' and a.get('worker') == worker_id for a in actions):
+                            results.append(dict(worker=worker_id, state='waiting', reason='Open Action Required'))
+                            continue
+                        tasks, reconcile, task_revisions = [], [], {}
+                        for task_id in plans.worker_plan_ids(worker):
+                            task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)
+                            task_revisions[task_id] = task
+                            if (task.get('id') != task_id or task.get('branch') != 'refs/heads/' + worker['branch'] or not task.get('binding')):
+                                raise ValueError('Worker plan binding changed')
+                            if not task.get('completed'):
+                                owner = plans.continuation_owner(task)
+                                if not owner or owner['origin'] != name:
+                                    raise ValueError('Worker branch binding changed')
+                            try:
+                                progress = checked_progress(task)
+                            except ValueError as error:
+                                progress = {}
+                                reconcile.append(task_id + ': ' + str(error))
+                            if progress.get('state') == 'withdrawn':
+                                continue
+                            if progress.get('actor') == 'user':
+                                if any(a.get('status') == 'open' and a.get('id') in progress.get('actions', []) for a in actions):
+                                    continue
+                                reconcile.append(task_id + ': Human wait has no matching open action; reconcile only')
+                            if not task.get('completed'):
+                                tasks.append(task_id)
+                        if plans.worker_plan_ids(worker) and not tasks:
+                            results.append(dict(worker=worker_id, state='done', reason='No unfinished assigned TODO'))
+                            continue
+                        observed = worker_execution.evidence(worker)
+                        if flight and flight['state'] == 'sending':
+                            if worker_execution.delivered_turn_finished(observed, flight):
+                                release_reserved(path, previous=flight['token'])
+                                flight = None
+                            else:
+                                results.append(dict(worker=worker_id, state='waiting', reason='Send in flight or uncertain; no replay'))
+                                continue
+                        if observed['state'] == 'busy':
+                            results.append(dict(worker=worker_id, state='waiting', reason='Exact worker turn active'))
+                            continue
+                        if flight and flight['state'] == 'queued' and flight['expires'] > time.time():
+                            results.append(dict(worker=worker_id, state='waiting', reason='Continuation reserved'))
+                            continue
+                        token = uuid.uuid4().hex
+                        # Same durable queued/start/release lifecycle as Planner
+                        # continuations, indexed by the distinct execution owner.
+                        flight = reserve(path, token, editor_pid=request['editor_pid'],
+                                         **{k: v for k, v in observed.items() if k != 'state'})
+                        worker_execution.evidence(worker)
+                        if any(api.read(plans.record(i, create=False)) != revision for i, revision in task_revisions.items()):
+                            release_reserved(path)
+                            results.append(dict(worker=worker_id, state='waiting', reason='TODO changed before send; recheck next poll'))
+                            continue
+                        start_reserved(path, flight)
+                        worker_execution.send(worker,
+                            'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
+                            worker_id + '. Recheck current TODO, report revision, independent review and Git evidence. ' +
+                            'Preserve exact human approval, runtime permissions and receipt-only completion. ' +
+                            'Never infer completion from a finished turn or replay uncertain operations. ' +
+                            'Use the existing worker Action Required route for genuine human input. No new authority is granted.' +
+                            (' Inspect and reconcile these inconsistent records before executing their tasks: ' + json.dumps(reconcile) if reconcile else ''))
+                        results.append(dict(worker=worker_id, state='sent', reason='Awaiting exact thread delivery/lifecycle evidence'))
+                except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+                    results.append(dict(worker=worker_id, state='blocked', reason=str(error)))
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            results.append(dict(origin=str(origin_path), state='blocked', reason=str(error)))
+    return results
 
 
 def process_evidence():
@@ -279,6 +419,10 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                 raise ValueError('Worker origin association changed')
             assigned.update(plans.worker_plan_ids(worker))
             assigned_owners.update({task_id: identity for task_id in plans.worker_plan_ids(worker)})
+            if worker_execution.transferred(worker):
+                owned_plans.update(plans.worker_plan_ids(worker))
+                observe('worker', 'waiting', 'Execution transferred; plan watcher routes directly to Worker', worker=identity)
+                continue
             if any((item['review'] or {}).get('reported_at') != item['report']['reported_at']
                    for item in notifications.review_reports(worker)):
                 closure_pending = True
@@ -532,7 +676,7 @@ def recipient_command(api, action, request, name, handoff):
             questions[identity] = value
             cockpit_actions.save(path, questions)
             return value
-        path = folder / '.continuations'
+        path = continuation_path(folder)
         flight = api.read(path) if path.exists() else None
         # Missing historical process evidence is uncertainty, not proof of an
         # unsent operation. Permit a separately fenced inspection, retaining it.
@@ -576,7 +720,7 @@ def recipient_command(api, action, request, name, handoff):
         if action == 'continue-release':
             if owns:
                 optional_recovery(recovery.released, api, folder, flight, request.get('completed') is True)
-                cockpit_actions.save(path, dict(state='idle', history=history, uncertain=uncertain) if history or uncertain else None)
+                release_reserved(path, **(dict(history=history, uncertain=uncertain) if history or uncertain else {}))
             return owns or resolution is not None
         result = dict(items=[], missing=[], status=[])
         actions = []
@@ -630,17 +774,16 @@ def recipient_command(api, action, request, name, handoff):
             if not owns or flight['state'] != 'queued' or not valid:
                 return False
             optional_recovery(recovery.started, api, folder, flight.get('recovery', result['recovery']))
-            flight['state'] = 'sending'
-            cockpit_actions.save(path, flight)
+            start_reserved(path, flight)
             return True
         if action == 'continue-claim':
             current = [i['revision'] for i in result['items']]
             if flight or not token or not expected or current != expected or (inspection and not execution_processes(request)):
                 return False
-            cockpit_actions.save(path, dict(token=token, state='queued', revisions=current, expires=now + 120,
+            reserve(path, token, revisions=current,
                                            processes=execution_processes(request), editor_pid=request.get('editor_pid'),
                                            acp_pid=request.get('acp_pid'), history=history, uncertain=uncertain, inspection=inspection,
-                                           recovery=result['recovery']))
+                                           recovery=result['recovery'])
             return True
         if flight:
             result['status'].append(dict(origin=name, actor='coordinator', state='waiting', reason='Continuation ' + flight['state']))

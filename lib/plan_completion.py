@@ -414,6 +414,15 @@ def complete(task_id, delegate=None):
 def finish_binding():
     # An absent binding is ordinary non-plan work, not an error.
     _, branch, binding = context()
+    import worker_execution
+    primary = Path(git('worktree', 'list', '--porcelain').stdout.splitlines()[0][9:])
+    worktree = git('rev-parse', '--show-toplevel').stdout.strip()
+    for path in (primary / '.codex-tasks').glob('*.json'):
+        worker = json.loads(path.read_text())
+        if (worker_execution.transferred(worker) and worker.get('worktree') == worktree
+                and worker.get('branch') == branch.removeprefix('refs/heads/')):
+            import worker_review
+            worker_review.require_current(worker)
     if not binding.exists():
         return None
     with locked():
@@ -559,19 +568,19 @@ def worker_description(data):
     return 'description unavailable; branch: ' + data['branch']
 
 
-def verify_worker_receipt(receipt):
+def verify_worker_receipt(receipt, cwd=None):
     commit, feature, default_ref = (receipt[k] for k in ('commit', 'feature', 'default_ref'))
     if (not re.fullmatch('[0-9a-f]{40,64}', commit)
             or not re.fullmatch('[0-9a-f]{40,64}', feature)
             or not re.fullmatch(r'refs/heads/.+', default_ref)
-            or git('merge-base', '--is-ancestor', commit, default_ref, check=False).returncode):
+            or git('merge-base', '--is-ancestor', commit, default_ref, cwd=cwd, check=False).returncode):
         raise ValueError('worker receipt is not on the recorded default branch')
-    parents = git('rev-list', '--parents', '-n', '1', commit).stdout.split()
+    parents = git('rev-list', '--parents', '-n', '1', commit, cwd=cwd).stdout.split()
     if len(parents) != 2:
         raise ValueError('worker receipt requires a single-parent squash')
-    expected = git('merge-tree', '--write-tree', parents[1], feature).stdout.splitlines()[0]
-    actual = git('rev-parse', commit + '^{tree}').stdout.strip()
-    if actual != expected or actual == git('rev-parse', parents[1] + '^{tree}').stdout.strip():
+    expected = git('merge-tree', '--write-tree', parents[1], feature, cwd=cwd).stdout.splitlines()[0]
+    actual = git('rev-parse', commit + '^{tree}', cwd=cwd).stdout.strip()
+    if actual != expected or actual == git('rev-parse', parents[1] + '^{tree}', cwd=cwd).stdout.strip():
         raise ValueError('worker receipt does not integrate the recorded feature')
 
 
@@ -677,6 +686,12 @@ def finish(args):
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
     worker = worker_association(primary, branch, task_id)
+    if worker:
+        import worker_execution
+        data = worker[0]['read'](Path(primary) / '.codex-tasks' / (worker[2] + '.json'))
+        if worker_execution.transferred(data):
+            import worker_review
+            worker_review.require_current(data)
     # Retain executable helpers before gfinish can delete this source worktree.
     delegate = worker[0] if worker else (runpy.run_path(
         str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)

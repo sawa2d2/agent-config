@@ -315,6 +315,7 @@ local function setup_plan()
   if not plan_buffer then
     plan_buffer = vim.api.nvim_get_current_buf()
     require('agent_config_plan').setup(plan_buffer)
+    require('agent_config_continuation').plan_watch(plan_buffer, workspace)
     vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufWritePost' }, {
       buffer = plan_buffer,
       callback = function()
@@ -525,10 +526,12 @@ function M.open(fresh, section_key, resume_origin)
       { nargs = '?', complete = function() return { 'chat' } end })
     vim.api.nvim_create_user_command('CockpitQueueSendNow', function() M.queue_send_now() end, {})
     vim.api.nvim_create_user_command('CockpitPause', function()
+      require('agent_config_continuation').pause(plan_buffer, true)
       local selected = active()
       if selected then selected._cockpit.continuation_paused = true; vim.cmd('redrawtabline') end
     end, {})
     vim.api.nvim_create_user_command('CockpitResume', function()
+      require('agent_config_continuation').pause(plan_buffer, false)
       local selected = active()
       if not selected then return end
       selected._cockpit.continuation_paused = false
@@ -660,6 +663,14 @@ function M.start()
     end
     local editor = vim.api.nvim_get_current_win()
     require('agent_config_actions').watch(workspace, editor)
+    if vim.fn.exists(':CockpitPause') == 0 then
+      vim.api.nvim_create_user_command('CockpitPause', function()
+        require('agent_config_continuation').pause(plan_buffer, true)
+      end, {})
+      vim.api.nvim_create_user_command('CockpitResume', function()
+        require('agent_config_continuation').pause(plan_buffer, false)
+      end, {})
+    end
     vim.api.nvim_set_current_win(editor)
     return
   end

@@ -1,5 +1,55 @@
 -- State-only polling; stalled evidence may enqueue one content analysis per episode.
 local M = {}
+local plans = {}
+
+-- The plan owns the existing 30-second clock. Closing a conversation removes
+-- its callback, not the clock or the explicitly transferred workers.
+function M.plan_watch(plan, workspace)
+  if plans[plan] then return plans[plan] end
+  local state = { callbacks = {}, paused = false, workspace = workspace }
+  plans[plan] = state
+  local timer = vim.uv.new_timer()
+  function state.tick()
+    if state.paused then return end
+    for _, callback in pairs(state.callbacks) do callback() end
+    if state.polling or state.paused or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
+    state.polling = true
+    local started, failure = pcall(vim.system, { 'codex-delegate', '--ocp', 'worker-tick' }, { text = true, timeout = 25000,
+      stdin = vim.json.encode({ directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins',
+        workspace = workspace, editor_pid = vim.fn.getpid() }),
+    }, function(result)
+      vim.schedule(function()
+        state.polling = false
+        if not plans[plan] then return end
+        local ok, status = pcall(vim.json.decode, result.stdout or '')
+        state.status = result.code == 0 and ok and status or
+          { { state = 'blocked', reason = result.stderr or 'Worker poll failed' } }
+        vim.b[plan].agent_config_worker_continuation = state.status
+      end)
+    end)
+    if not started then
+      state.polling = false
+      state.status = { { state = 'blocked', reason = tostring(failure) } }
+      vim.b[plan].agent_config_worker_continuation = state.status
+    end
+  end
+  timer:start(30000, 30000, vim.schedule_wrap(state.tick))
+  vim.api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, { buffer = plan, once = true, callback = function()
+    timer:stop(); timer:close(); plans[plan] = nil
+  end })
+  return state
+end
+
+function M.pause(plan, paused)
+  local state = plans[plan]
+  if not state then return end
+  local response = vim.system({ 'codex-delegate', '--ocp', 'worker-tick' }, { text = true,
+    stdin = vim.json.encode({ directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins',
+      workspace = state.workspace, set_paused = paused }),
+  }):wait(10000)
+  if response.code ~= 0 then error(response.stderr or 'Cannot persist worker pause') end
+  state.paused = paused
+end
 local function call(action, request)
   local result = vim.system({ 'codex-delegate', '--ocp', action }, {
     text = true, stdin = vim.json.encode(request),
@@ -37,7 +87,7 @@ function M.selection(target, entry, text)
 end
 
 function M.watch(target, plan, watch_queue)
-  local timer = vim.uv.new_timer()
+  local clock = M.plan_watch(plan, target.acp_connection._agent_config_workspace)
   local stopped, polling = false, false
   local reserved, queued, sending
   local function release(completed)
@@ -49,7 +99,7 @@ function M.watch(target, plan, watch_queue)
   local function stop()
     if stopped then return end
     stopped = true
-    timer:stop(); timer:close()
+    clock.callbacks[target] = nil
     if not sending then release() end
   end
   target:add_callback('on_closed', stop)
@@ -262,6 +312,6 @@ function M.watch(target, plan, watch_queue)
     if not ok then failed(tostring(err)) end
   end
   target._cockpit.continuation_poll = tick
-  timer:start(30000, 30000, vim.schedule_wrap(tick))
+  clock.callbacks[target] = tick
 end
 return M

@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import plan_completion
 import worker_notifications
 import worker_log
+import worker_execution
 from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory
 
 
@@ -329,6 +330,8 @@ def launch(args, context):
             raise ValueError("no task selected; select one or pass a prompt")
         prompt = f"Use the takeover skill for task {selected}; verify Git state before continuing."
     ocp_origin = worker_log.origin(sys.modules[__name__], args.ocp_origin) if args.ocp_origin else worker_log.inherited_origin(sys.modules[__name__], os.environ)
+    if args.worker_owned and (not ocp_origin or read(Path(ocp_origin))['adapter'] != 'codex'):
+        raise ValueError('--worker-owned requires an exact Codex OCP origin')
     worker_log.validate_plan_kickoff(ocp_origin, args.plan_task)
     if args.plan_task:
         for identity in args.plan_task:
@@ -339,6 +342,15 @@ def launch(args, context):
     if args.model:
         command += ["--model", args.model]
     command.append(worker_prompt(prompt, task_id))
+    if args.worker_owned:
+        command[-1] += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
+            'Acknowledge responsibility in your first running report with --ack-worker-ownership. '
+            'The verified acknowledgment transfers execution, not provenance or additional authority. '
+            'Use worker-associated Action Required records for genuine human answers. '
+            'After the completed report run codex-delegate --ocp worker-review with JSON stdin '
+            '{"origin":' + json.dumps(ocp_origin) + ',"worker":' + json.dumps(task_id) + '}. '
+            'This invokes an independent read-only Reviewer; obtain its commit-bound approval before requesting exact human merge approval. '
+            'Finalize only through existing agent-task/gfinish receipt and archival procedures.')
     # Reject an oversized prompt before any task state, worktree or window.
     check_length(command)
     validate_session(args)
@@ -347,6 +359,11 @@ def launch(args, context):
                 user_request=args.user_request, task_description=args.task_description, worktree=None,
                 session=None, pane=None, tmux_server=None, launch="starting", report=None,
                 created_at=now(), updated_at=now())
+    if args.worker_owned:
+        data['execution_policy'] = 'worker'
+        data['permissions'] = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
+        planner = worker_log.binding(os.environ)
+        data['role_sessions'] = dict(planner=planner if planner and planner['id'] == read(Path(ocp_origin))['session'] else None)
     with writing(*context) as state:
         replace(state / f"{task_id}.json", data)
     if ocp_origin:
@@ -381,7 +398,25 @@ def launch(args, context):
             return bool(report and report["state"] in ("running", "completed"))
 
         wait_for(acknowledged, 90, "the worker's explicit running/completed report")
-        update(context, task_id, launch="verified")
+        if args.worker_owned:
+            import orchestrator_handoff
+            import cockpit_actions
+            with orchestrator_handoff.locked(ocp_origin), cockpit_actions.locked(ocp_origin), writing(*context) as state:
+                handoff = orchestrator_handoff.record(ocp_origin)
+                if handoff and handoff['phase'] not in ('cancelled', 'recovered'):
+                    raise ValueError('Planner handoff began during startup; execution transfer is not confirmed')
+                path = state / f'{task_id}.json'
+                current = read(path)
+                ack = current.get('execution_ack')
+                if not ack:
+                    raise ValueError('Worker startup lacks explicit execution ownership acknowledgment')
+                candidate = dict(current, execution=dict(owner='worker', acknowledged_at=ack['at'], route=ack['route']))
+                candidate['role_sessions']['worker'] = ack['route']['codex_session']
+                worker_execution.evidence(candidate)
+                candidate.update(launch='verified', updated_at=now())
+                replace(path, candidate)
+        else:
+            update(context, task_id, launch="verified")
         print(f"codex-delegate: verified worker startup for {args.branch} (pane {pane}) at {launch_dir}; review --status for progress/results")
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         detail = str(error)
@@ -435,6 +470,8 @@ def main():
     parser.add_argument("--cwd", metavar="DIRECTORY", help="launch directly in an existing directory with a required prompt; no branch or task registry")
     parser.add_argument("--worktree-subdir", default=".", help="start in this relative directory inside the new worktree")
     parser.add_argument("--ocp-origin", help="explicit OCP conversation identity file")
+    parser.add_argument('--worker-owned', action='store_true', help='opt in a NEW OCP branch worker to execution ownership after explicit acknowledgment')
+    parser.add_argument('--ack-worker-ownership', action='store_true', help='acknowledge execution responsibility from the assigned worker process with its first running report')
     parser.add_argument("--plan-task", metavar="ID", action="append", help="bind an explicit saved plan item; repeat for a shared implementation branch")
     description = parser.add_mutually_exclusive_group()
     description.add_argument("--user-request", help="original user wording for history, only when actually available")
@@ -443,7 +480,7 @@ def main():
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
-    mode.add_argument("--ocp", choices=("poll", "snapshot", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check", "continue-start", "continue-release", "continue-question", "continue-conversation", "progress", "handoff"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
+    mode.add_argument("--ocp", choices=("poll", "snapshot", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check", "continue-start", "continue-release", "continue-question", "continue-conversation", "progress", "handoff", "worker-tick", "worker-review", "worker-usage"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
     mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
@@ -468,7 +505,7 @@ def main():
         elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--ocp-origin=", "--user-request=", "--task-description=")):
             prefix.append(argv[0])
             argv = argv[1:]
-        elif argv[0] == "--pane":
+        elif argv[0] in ("--pane", "--worker-owned"):
             prefix.append(argv[0])
             argv = argv[1:]
         else:
@@ -478,6 +515,10 @@ def main():
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
+    if args.worker_owned and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):
+        parser.error('--worker-owned applies only to NEW branch launches')
+    if args.ack_worker_ownership and (not args.report or args.branch != 'running'):
+        parser.error('--ack-worker-ownership requires a running report')
     for value in (args.user_request, args.task_description):
         if value is not None:
             if not value.strip() or args.cwd is not None or args.list or args.log or args.logs or args.ocp or args.status or args.report or args.cleanup_completed:
@@ -486,7 +527,16 @@ def main():
         if any((args.branch, args.prompt, args.repo, args.cwd, args.model, args.ocp_origin, args.plan_task,
                 args.session, args.pane, args.summary, args.checks, args.commit)) or args.worktree_subdir != '.':
             parser.error('--ocp accepts only a JSON request on stdin')
-        if args.ocp == "handoff":
+        if args.ocp == 'worker-usage':
+            import worker_usage
+            result = worker_usage.usage(sys.modules[__name__], json.load(sys.stdin))
+        elif args.ocp == 'worker-review':
+            import worker_review
+            result = worker_review.run(sys.modules[__name__], json.load(sys.stdin))
+        elif args.ocp == "worker-tick":
+            import work_continuation
+            result = work_continuation.worker_tick(sys.modules[__name__], json.load(sys.stdin))
+        elif args.ocp == "handoff":
             import orchestrator_handoff
             result = orchestrator_handoff.command(sys.modules[__name__], json.load(sys.stdin))
         elif args.ocp.startswith("continue"):
@@ -567,6 +617,13 @@ def main():
                     raise ValueError("--commit requires a full commit SHA")
                 git("cat-file", "-e", commit + "^{commit}")
             session = worker_log.binding(os.environ)
+            if data.get('execution_policy') == 'worker' and session != data.get('codex_session', session):
+                raise ValueError('Worker Codex thread changed; no inferred responsibility transfer')
+            if args.ack_worker_ownership:
+                if data.get('execution_policy') != 'worker' or data.get('execution'):
+                    raise ValueError('Only a newly opted-in worker may acknowledge responsibility')
+                route = worker_execution.acknowledgment(data, root, session)
+                update(context, task_id, execution_ack=dict(at=now(), route=route))
             if session and not data.get("codex_session"):
                 update(context, task_id, codex_session=session)
             update(context, task_id, report=dict(state=args.branch, summary=args.summary,

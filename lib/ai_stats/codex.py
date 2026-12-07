@@ -98,8 +98,8 @@ def read_session(path):
     return row
 
 
-def read_sessions():
-    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+def read_sessions(home=None):
+    home = Path(home or os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     rows = [read_session(path) for directory in ("sessions", "archived_sessions")
             for path in sorted((home / directory).glob("**/*.jsonl"))]
     sessions = {}
