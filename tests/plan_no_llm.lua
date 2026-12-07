@@ -17,13 +17,17 @@ for _, win in ipairs(api.nvim_list_wins()) do
   end
 end
 assert(actions)
-assert(require('agent_config_plan').add == nil, 'No task-add RPC')
+assert(type(require('agent_config_plan').add) == 'function')
 local initial = vim.fn.readfile(api.nvim_buf_get_name(notes))
 api.nvim_buf_set_lines(notes, 0, -1, false, { 'Unsaved draft', '## Tasks', '- [ ] keep' })
 local before = api.nvim_buf_get_lines(notes, 0, -1, false)
-local result = vim.system({vim.env.TASK_ROOT .. '/bin/plan', 'add', '--section', 'Tasks', 'new task'}, {text=true}):wait()
-assert(result.code == 2 and result.stderr:find("invalid choice: 'add'", 1, true), result.stdout .. result.stderr)
-assert(vim.deep_equal(api.nvim_buf_get_lines(notes, 0, -1, false), before))
+local result
+vim.system({vim.env.TASK_ROOT .. '/bin/plan', 'add', 'new task'}, {text=true}, function(value) result = value end)
+assert(vim.wait(5000, function() return result ~= nil end), 'plan add did not finish')
+assert(result.code == 0, result.stdout .. result.stderr)
+local after = api.nvim_buf_get_lines(notes, 0, -1, false)
+for i, line in ipairs(before) do assert(after[i] == line, 'Preserve unsaved edits') end
+assert(after[#after - 1] == '# Uncategorized' and after[#after] == '- new task')
 assert(vim.bo[notes].modified)
 assert(vim.deep_equal(vim.fn.readfile(api.nvim_buf_get_name(notes)), initial), 'Do not save unrelated edits')
 vim.cmd('tabnew')
@@ -34,5 +38,5 @@ assert(api.nvim_buf_is_valid(actions))
 delegate.new()
 delegate.focus_origin({workspace=vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,adapter='codex',session='saved'})
 assert(not package.loaded.codecompanion and not package.loaded.agent_config_cockpit)
-print('PASS: no-model startup, shared watcher and unavailable task addition')
+print('PASS: no-model startup, shared watcher and editor-owned task addition')
 vim.cmd('qa!')

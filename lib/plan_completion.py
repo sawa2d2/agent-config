@@ -150,6 +150,8 @@ def register(task):
                 raise ValueError('task identity already belongs to a different source, done file or repository')
             # Keep the merge receipt/binding on repeated selection.
             previous.update({key: data[key] for key in ('server', 'start', 'end')})
+            if data.get('default_push') == 'deny':
+                previous['default_push'] = 'deny'
             data = previous
         write(path, data)
     return data
@@ -422,6 +424,8 @@ def finish_binding():
                 task.get('binding') != str(binding) or task.get('branch') != branch or task.get('merged')
                 for task in tasks):
             raise ValueError('plan task/branch association disagrees; refusing finalization')
+        if any(task.get('default_push') == 'deny' for task in tasks):
+            raise ValueError('push: deny forbids default-branch squash/merge/push, including offline finalization; verified feature-branch pushes remain allowed')
     return task_id
 
 

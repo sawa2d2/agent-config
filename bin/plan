@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from agent_target import read_view, path_inventory
+from agent_cockpit import plan_text, plan_add
 
 
 def read_text(path):
@@ -21,7 +27,7 @@ def main():
         epilog="""Paths:
   The cockpit plan is $AGENT_CONFIG_DELEGATE_WORKSPACE/plan.md;
   the workspace defaults to $HOME/cockpit-workspace.
-  PLAN_FILE overrides the plan for show and path.
+  PLAN_FILE overrides the plan for show, path, read, inventory and add.
   Launching always uses the cockpit plan: a different PLAN_FILE is rejected,
   unless both paths resolve to the same symlink target. Unset PLAN_FILE
   or point it at the cockpit plan before editing.
@@ -45,6 +51,10 @@ Cockpit setup (run these yourself; plan does not perform setup):
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("show", help="Print PLAN_FILE.")
     commands.add_parser("path", help="Print the PLAN_FILE path.")
+    commands.add_parser("read", help="Print the plan excluding subtrees marked by agent-target ignore and the Uncategorized section.")
+    commands.add_parser("inventory", help="Report visible agent-target paths, original source lines and existence as JSON.")
+    add = commands.add_parser("add", help="Append an item under Uncategorized through the owning editor.")
+    add.add_argument("text")
     args = parser.parse_args()
     if args.no_llm and args.command is not None:
         parser.error("--no-llm requires launching plan without a subcommand")
@@ -58,6 +68,12 @@ Cockpit setup (run these yourself; plan does not perform setup):
     try:
         if args.command == "show":
             sys.stdout.write(read_text(plan))
+        elif args.command == "read":
+            sys.stdout.write(read_view(plan_text(plan)))
+        elif args.command == "inventory":
+            print(json.dumps(path_inventory(plan_text(plan)), ensure_ascii=False))
+        elif args.command == "add":
+            plan_add(plan, args.text)
         elif args.command == "path":
             print(plan)
         else:

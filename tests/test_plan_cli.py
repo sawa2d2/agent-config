@@ -57,9 +57,103 @@ class PlanCLI(unittest.TestCase):
         self.assertEqual((self.base / 'invoked').read_text(), 'edit\n--no-llm\n')
         self.assertNotEqual(self.call('--no-llm', 'show').returncode, 0)
 
+    def test_read_filters_heading_subtrees_without_writes(self):
+        original = ('# Plan\n```agent-target\n  path : /missing/path  \n\n```\n'
+                    '- keep\n## Private\n```agent-target\nignore\n```\n- hidden\n### Nested\n- hidden too\n'
+                    '## Visible\n```text\n# ignore\n```\n- visible\n'
+                    '# Uncategorized\n- later\n# More private\n```agent-target\nignore\n```\n- hidden again\n# End\n- end\n')
+        self.plan.write_text(original)
+        result = self.call('read')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('hidden', result.stdout)
+        self.assertNotIn('later', result.stdout)
+        self.assertIn('# ignore\n```', result.stdout)
+        self.assertIn('- end', result.stdout)
+        self.assertEqual(self.plan.read_text(), original)
+
+    def test_inventory_reports_missing_paths(self):
+        self.plan.write_text(f'# Exists\n```agent-target\n path : {self.workspace} \n\n```\n'
+                             '# Missing\n```agent-target\npath: /absent-plan-fixture\n```\n')
+        result = self.call('inventory')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        import json
+        paths = json.loads(result.stdout)['paths']
+        self.assertEqual([p['exists'] for p in paths], [True, False])
+        self.assertEqual(paths[1]['path'], '/absent-plan-fixture')
+        self.assertEqual(paths[1]['line'], 8)
+
+    def test_ignore_heading_without_directive_stays_visible(self):
+        import json
+        original = '# ignore\n```agent-target\npath: /visible-ignore-heading\n```\n- keep\n## Child\n- keep child\n'
+        self.plan.write_text(original)
+        view = self.call('read')
+        self.assertEqual(view.returncode, 0, view.stderr)
+        self.assertEqual(view.stdout, original)
+        audit = self.call('inventory')
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+        self.assertEqual(json.loads(audit.stdout)['paths'], [dict(
+            field='path', path='/visible-ignore-heading', line=3, exists=False, directory=False)])
+        self.assertEqual(self.plan.read_text(), original)
+
+    def test_ignore_directive_filters_read_and_inventory(self):
+        import json
+        fixtures = [
+            '# Private\n```agent-target\nignore\n```\n- concealed\n# Public\n- visible\n',
+            '# Private\n```agent-target\n  ignore  \n\npath: /hidden-parent\n```\n- concealed\n'
+            '## Child\n```agent-target\npath: /hidden-child\n```\n- child secret\n'
+            '# Public\n```agent-target\n path : /visible-missing-target \n```\n- visible\n'
+            '# Uncategorized\n```agent-target\npath: /hidden-later\n```\n- later\n'
+            '# More private\n```agent-target\nignore\npath: /hidden-heading\n```\n- hidden\n',
+        ]
+        for original in fixtures:
+            with self.subTest(original=original):
+                source = original.replace('\n', '\r\n').encode()
+                self.plan.write_bytes(source)
+                view = self.call('read')
+                self.assertEqual(view.returncode, 0, view.stderr)
+                self.assertEqual(view.stdout, '# Public' + original.split('# Public', 1)[1].split('# Uncategorized', 1)[0])
+                audit = self.call('inventory')
+                self.assertEqual(audit.returncode, 0, audit.stderr)
+                paths = json.loads(audit.stdout)['paths']
+                expected = [] if '/visible-missing-target' not in original else [dict(
+                    field='path', path='/visible-missing-target', line=15, exists=False, directory=False)]
+                self.assertEqual(paths, expected)
+                self.assertNotIn('/hidden', audit.stdout)
+                self.assertEqual(self.plan.read_bytes(), source)
+
+    def test_add_appends_in_literal_uncategorized_section(self):
+        self.plan.write_text('# Plan\n- keep\n## Uncategorized\n- old\n## Other\n- other\n')
+        result = self.call('add', 'new task')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plan.read_text(), '# Plan\n- keep\n## Uncategorized\n- old\n- new task\n## Other\n- other\n')
+
+    def test_add_creates_section_and_rejects_ambiguous_or_empty_input(self):
+        self.plan.write_text('# Plan')
+        self.assertEqual(self.call('add', 'first').returncode, 0)
+        self.assertEqual(self.plan.read_text(), '# Plan\n\n# Uncategorized\n- first\n')
+        for original, item in [('# Uncategorized\n# Uncategorized\n', 'task'), ('# Plan\n', '  '), ('# Plan\n', 'one\ntwo')]:
+            self.plan.write_text(original)
+            self.assertNotEqual(self.call('add', item).returncode, 0)
+            self.assertEqual(self.plan.read_text(), original)
+
+    def test_unavailable_owner_never_falls_back_to_disk(self):
+        import fcntl
+        import json
+        self.plan.write_text('# Plan\n')
+        state = self.base / 'state/agent-config/cockpit'
+        state.mkdir(parents=True)
+        with (state / 'owner.lock').open('w+') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            json.dump(dict(source=str(self.plan), server=str(self.base / 'missing.sock')), owner)
+            owner.flush()
+            for args in [('add', 'task'), ('read',), ('inventory',)]:
+                result = self.call(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Owning plan editor', result.stderr)
+                self.assertEqual(self.plan.read_text(), '# Plan\n')
+
     def test_removed_commands_are_rejected_without_writes(self):
-        commands = (('add', 'new task'), ('add', '--section', 'Tasks', 'new task'),
-                    ('done', 'keep'), ('edit',), ('edit', '--no-llm'), ('--no-llm', 'edit'))
+        commands = (('done', 'keep'), ('edit',), ('edit', '--no-llm'), ('--no-llm', 'edit'))
         for original in (None, '', '# Plan\n', '## Tasks\n- [ ] keep\n'):
             if original is not None:
                 self.plan.write_text(original)
@@ -79,7 +173,7 @@ class PlanCLI(unittest.TestCase):
                     self.done.unlink()
         help_result = self.call('--help')
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
-        self.assertIn('{show,path}', help_result.stdout)
+        self.assertIn('{show,path,read,inventory,add}', help_result.stdout)
 
 
 if __name__ == '__main__':

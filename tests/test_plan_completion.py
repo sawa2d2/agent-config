@@ -101,6 +101,77 @@ git('branch', '-D', branch)
         self.cli('bind', data['id'])
         return data
 
+    def test_default_push_deny_refuses_finish_and_allows_feature_push(self):
+        self.plan.write_text(f'# Repository\n```agent-target\npath: {self.repo}\npush: deny\n```\n- task\n')
+        lines = self.plan.read_text().splitlines()
+        request = dict(lines=lines, kind='line', start=[5, 0], end=[5, 0], source=str(self.plan))
+        task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        sent = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
+        data = sent['completion']
+        self.mark(data)
+        self.cli('bind', data['id'])
+        remote = self.base / 'remote.git'
+        self.git('init', '--bare', '-q', str(remote))
+        self.git('symbolic-ref', 'HEAD', 'refs/heads/main', cwd=remote)
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-q', 'origin', 'main')
+        before = self.git('rev-parse', 'main')
+        for args in [('finish-binding',), ('finish', '-y'), ('finish', '--offline', '-y')]:
+            result = self.cli(*args, ok=False)
+            self.assertIn('push: deny', result.stdout + result.stderr)
+            self.assertEqual(self.git('rev-parse', 'main'), before)
+            self.assertEqual(self.git('branch', '--show-current'), 'fix/fixture')
+            self.assertEqual(self.git('rev-parse', 'refs/heads/main', cwd=remote), before)
+        self.git('push', '-q', 'origin', 'fix/fixture')
+        self.assertEqual(self.git('rev-parse', 'refs/heads/fix/fixture', cwd=remote), self.git('rev-parse', 'HEAD'))
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=remote), before)
+
+    def test_finish_binding_rejects_persisted_deny_before_gfinish(self):
+        data = self.bound()
+        path = self.base / 'state/agent-config/plan-tasks' / (data['id'] + '.json')
+        record = json.loads(path.read_text())
+        record['default_push'] = 'deny'
+        path.write_text(json.dumps(record))
+        before = self.git('show-ref')
+        for args in [('finish-binding',), ('finish', '-y'), ('finish', '--offline', '-y')]:
+            result = self.cli(*args, ok=False)
+            self.assertIn('push: deny', result.stdout + result.stderr)
+            self.assertEqual(self.git('show-ref'), before)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_plan_add_read_inventory_use_dirty_owning_editor(self):
+        import fcntl
+        self.start_editor()
+        self.lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
+        self.lua("vim.cmd.edit(" + json.dumps(str(self.plan)) + ")")
+        self.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, {'# Dirty', '```agent-target', ' path : /missing-dirty-target ', '', '```', '- unsaved', '# Uncategorized', '- old'})")
+        original = self.plan.read_bytes()
+        state = self.base / 'state/agent-config/cockpit'
+        state.mkdir(parents=True)
+        with (state / 'fixture.lock').open('w+') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            json.dump(dict(source=str(self.plan), server=str(self.base / 'nvim.sock')), owner)
+            owner.flush()
+            def plan(*args):
+                result = subprocess.run([str(ROOT / 'bin/plan'), *args], env=self.env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout
+            plan('add', 'new task')
+            live = self.lua("table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')")
+            self.assertIn('- unsaved', live)
+            self.assertIn('- old\n- new task', live)
+            self.assertEqual(self.lua('vim.bo.modified'), 'true')
+            self.assertEqual(self.plan.read_bytes(), original)
+            self.assertIn('- unsaved', plan('read'))
+            self.assertNotIn('- new task', plan('read'))
+            self.assertFalse(json.loads(plan('inventory'))['paths'][0]['exists'])
+            self.assertEqual(self.plan.read_bytes(), original)
+            # A clean owning buffer is saved, following the existing marker/progress policy.
+            self.lua("vim.cmd('write')")
+            plan('add', 'saved task')
+            self.assertIn('- saved task', self.plan.read_text())
+            self.assertEqual(self.lua('vim.bo.modified'), 'false')
+
     def test_reselect_bound_work_uses_explicit_owner_not_launch_instructions(self):
         task = self.bound()
         origin = self.base / 'origin.json'
@@ -139,6 +210,26 @@ git('branch', '-D', branch)
         (references / (worker['id'] + '.json')).write_text(json.dumps(dict(id=worker['id'], repo='/another/repo')))
         failed = self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=False)
         self.assertIn('Worker origin association changed', failed.stdout)
+
+    def test_bound_reselection_retains_default_push_restriction(self):
+        task = self.bound()
+        origin = self.base / 'owner.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='owner')))
+        path = self.base / 'state/agent-config/plan-tasks' / (task['id'] + '.json')
+        saved = json.loads(path.read_text())
+        saved['continuation_origin'] = str(origin)
+        path.write_text(json.dumps(saved))
+        lines = self.plan.read_text().splitlines()
+        lines.insert(3, ' push : deny ')
+        request = dict(lines=lines, kind='line', start=[saved['start'] + 1, 0], end=[saved['end'], 0], source=str(self.plan))
+        result = json.loads(self.route_selection(request).stdout)
+        self.assertIn('"default_push": "deny"', result['continuations'][0]['content'])
+        self.assertEqual(json.loads(path.read_text())['default_push'], 'deny')
+        lines.pop(3)
+        request.update(lines=lines, start=[saved['start'], 0], end=[saved['end'] - 1, 0])
+        result = json.loads(self.route_selection(request).stdout)
+        self.assertIn('"default_push": "deny"', result['continuations'][0]['content'])
+        self.cli('finish-binding', ok=False)
 
     def test_shifted_bound_reselection_uses_current_coordinates_without_rewriting_owner(self):
         task = self.bound()
@@ -463,7 +554,7 @@ git('branch', '-D', branch)
     def test_unbound_worker_finish_after_source_worktree_removal(self):
         # Run the CLI from tracked source that gfinish actually removes.
         for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/delegate_startup.py',
+                     'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
                      'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
@@ -508,7 +599,7 @@ git('branch', '-D', branch)
     def test_bound_worker_finish_after_source_worktree_removal(self):
         task = self.bound()
         for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/delegate_startup.py',
+                     'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
                      'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)

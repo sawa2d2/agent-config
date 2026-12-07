@@ -17,20 +17,35 @@ update progress/actions, or start/pause watchers. Report discrepancies only.
   context and existing editor/origin/task metadata. Do not choose a different
   plan from a global task list. If ambiguous, report that limit and ask which
   cockpit to inspect.
-- Prefer the owning Neovim server's loaded plan buffer, including unsaved edits.
-  Existing task records have `source` and `server`; the current editor context
-  may also identify the server. Use read-only RPC (`nvim --server SERVER
-  --remote-expr`) to enumerate loaded buffers by exact path and read their lines
-  with `nvim_buf_get_lines`. Do not load, save or replace buffers. If no owning
-  live buffer can be read, label the disk fallback explicitly, including the
-  failed/unavailable live observation. Never silently treat disk as current.
-- Build the complete task set from actual `<!-- agent-task:ID -->` markers on
+- Read plan content only with `PLAN_FILE=/exact/plan.md plan read`. It prefers
+  the held owning editor's buffer, including unsaved edits, and otherwise reads
+  disk. An inaccessible owner fails; do not bypass that failure with raw reads.
+  The view omits heading subtrees marked by bare `ignore` inside `agent-target`
+  and the literal `Uncategorized` section before content reaches
+  the AI. A heading named `ignore` alone remains visible. Never use `plan show`, raw file reads or `nvim_buf_get_lines` to obtain
+  plan content for inventory. Read-only RPC may inspect exact buffer identity
+  and its modified flag, but must not return excluded content. Do not load,
+  save or replace buffers. Label the observed live/disk source explicitly.
+- Build the visible task set from actual `<!-- agent-task:ID -->` markers on
   plan task entries, where ID is 32 lowercase hexadecimal characters. Include
   marked terminal, checked, withdrawn and pending entries still in this plan;
   their state is an audit result, not a scope filter. Ignore examples in fenced
   code, ID-less ideas, `agent-progress` comments without task markers, history,
   other plans and workers without an explicit binding to these IDs. Deduplicate
   repeated IDs and flag duplicate placement. An ID-less idea creates no task.
+
+## Check configured paths mechanically
+
+Run `PLAN_FILE=/exact/plan.md plan inventory` for a machine-readable path audit.
+It uses the shared agent-target parser, tolerates surrounding field whitespace and
+blank lines, and applies the same exclusions as `plan read` programmatically
+before returning findings to the AI. It reports visible explicit `path`/`lead`
+with its original source line (not the filtered view's line number),
+`exists` and `directory` flags, including nonexistent paths. It prefers the held
+owning-editor buffer; an inaccessible owner fails rather than silently using disk.
+Report missing paths and non-directory targets explicitly, even when no marked
+IDs exist. Do not create paths or repair configuration. This path audit supplements
+the task/owner audit below; it does not select tasks or grant execution authority.
 
 ## Resolve exact ownership and evidence
 
@@ -89,4 +104,5 @@ Report observation time and plan source (live buffer with modified flag, or disk
 fallback). Present each owning orchestrator's live state followed by its exact
 task IDs, recorded states/next actors and evidenced mismatches. Separate observed
 facts from stale records, unavailable checks and uncertainty. State explicitly
-when no marked IDs exist. Do not broaden the audit to suggest unrelated work.
+when no visible marked IDs exist. Do not broaden the audit to excluded scopes
+or suggest unrelated work.

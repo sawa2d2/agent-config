@@ -77,6 +77,21 @@ print('$42')
         self.assertEqual(self.good(r)['session'], '$42')
         self.assertEqual(self.good(r)['path'], str(self.workspace))
 
+    def test_target_whitespace_and_default_push_deny(self):
+        request = self.request(['', f'  path : {self.repo}  ', ' \t', ' push : deny ', ''])
+        task = self.good(request)
+        self.assertEqual(task['default_push'], 'deny')
+        code, sent = self.call(request, 'send', reviewed=task, confirmed=True)
+        self.assertEqual(code, 0, sent)
+        self.assertIn('push: deny', sent['content'])
+        self.assertIn('feature', sent['content'])
+        request['lines'] += ['## Child', '```agent-target', f'path: {self.repo}/docs', '```', 'child task']
+        row = len(request['lines']) - 1
+        request.update(start=[row, 0], end=[row, 0])
+        self.assertEqual(self.good(request)['default_push'], 'deny')
+        for fields in (['push: maybe'], ['default-push: deny'], ['path:  '], ['path: /tmp', ' path : /tmp'], ['  ']):
+            self.assertNotEqual(self.call(self.request(fields))[0], 0, fields)
+
     def test_config_validation(self):
         for config in (['repo: /tmp'], ['mode: directory'], ['cwd: /tmp'], ['path: relative'],
                        ['path: /tmp/$HOME'], ['unknown: nope'], ['path: /tmp', 'path: /tmp'],
@@ -91,6 +106,16 @@ print('$42')
         r = self.request()
         r['lines'] += ['# New', '```agent-target']
         self.bad(r, 'Unclosed')
+
+    def test_ignore_directive_uses_shared_selection_parser(self):
+        request = self.request([f'path: {self.repo}', '  ignore  ', ''])
+        self.assertEqual(self.good(request)['path'], str(self.repo))
+        request['lines'] += ['# Public', 'visible task']
+        row = len(request['lines']) - 1
+        request.update(start=[row, 0], end=[row, 0])
+        self.assertEqual(self.good(request)['path'], str(self.workspace))
+        for fields in (['ignore', 'ignore'], ['ignore: yes'], ['ignore', 'unknown: value'], ['ignore', 'path: ']):
+            self.assertNotEqual(self.call(self.request(fields))[0], 0, fields)
 
     def test_routing_preserves_subdirectory_and_ignored_paths(self):
         for path, mode, subdir in ((self.repo, 'worktree', '.'), (self.repo/'docs', 'worktree', 'docs'),

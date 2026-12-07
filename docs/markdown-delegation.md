@@ -127,7 +127,19 @@ Run the symlink command only when `plan.md` does not already exist. Existing
 notes are preserved; a broken symlink fails explicitly. Without a note,
 `agent-task edit` creates a minimal `plan.md`. The `plan` CLI now belongs to
 agent-config, alongside editor/chat startup and selection delivery. `plan show` and `plan path` keep their existing behavior.
-`PLAN_FILE` overrides those operations;
+`plan read` prints a view excluding each heading subtree whose `agent-target`
+block contains a bare `ignore` directive and the literal
+`Uncategorized` section, without editing the source. `plan inventory` emits JSON
+with each visible explicit target `path`/`lead`, original source line, existence and directory status;
+missing paths remain visible. Both use the shared selection parser and prefer the
+owning editor's current buffer. Inventory applies the same subtree exclusions
+before emitting findings; the inventory skill consumes `plan read` instead of
+raw plan text so excluded scopes do not reach the AI. Retained headings and source
+content are unchanged. `plan show` still prints the exact saved file.
+`plan add "task text"` appends a plain bullet under `Uncategorized` (creates that
+heading if absent). With an owning editor it preserves dirty buffers without
+saving; clean buffers save through that editor. An inaccessible owner is an error,
+never permission to overwrite its file. `PLAN_FILE` overrides these operations;
 editing rejects an override pointing at a different note.
 
 Git selections touching a top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
@@ -348,9 +360,22 @@ or end of line) and backtick/tilde fences with up to three leading spaces.
 Fences have at least three identical characters; closing fences use the same
 character and at least the opening length. Headings inside fences are ignored.
 The complete trimmed info string must be `agent-target`; the body contains
-only unquoted `key: value` lines. Blank lines, comments, empty values, blocks
+unquoted `key: value` lines, allowing surrounding field whitespace and blank lines.
+The bare directive `ignore` (also allowing surrounding whitespace) excludes the
+owning heading subtree from read/inventory views. It can appear alone or alongside
+target fields; repeated directives are errors. A heading named `ignore` has no
+special meaning. The directive does not change execution authority.
+Unknown/duplicate fields, comments, empty values, empty blocks, blocks
 before a heading and unclosed target blocks are errors. Setext headings,
 list/blockquote nesting, HTML and indented-code semantics are not interpreted.
+
+`push: deny` is an optional inherited restriction: Planner routing retains
+it and selected task records persist it. It forbids default-branch squash/merge/push,
+including offline finalization, while allowing authorized verified feature-branch
+pushes. `agent-task finish` checks the existing `finish-binding` hook before invoking
+external `gfinish`; direct `gfinish` protection depends on that implementation's
+hook placement (older versions may synchronize the default ref before the hook).
+The restriction does not replace Git server permissions or protect arbitrary Git commands.
 
 ## Settings, installation and development testing
 

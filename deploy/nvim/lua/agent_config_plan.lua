@@ -49,12 +49,13 @@ function M.has_assigned_tasks(buffer)
   return false
 end
 
-local function buffer(path)
+local function buffer(path, loaded_only)
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(b) and vim.uv.fs_realpath(vim.api.nvim_buf_get_name(b)) == path then
       return b
     end
   end
+  if loaded_only then error("Plan is not loaded in owning editor: " .. path) end
   local b = vim.fn.bufadd(path)
   vim.fn.bufload(b)
   return b
@@ -171,6 +172,37 @@ local function snapshot(task, plan, done)
     error('Cannot preserve editor completion snapshot: ' .. path)
   end
   return path
+end
+
+function M.read(encoded)
+  local ok, result = pcall(function()
+    local task = vim.json.decode(encoded)
+    local b = buffer(task.source, true)
+    return vim.json.encode({ content = content(b), modified = vim.bo[b].modified })
+  end)
+  return ok and result or ('error: ' .. tostring(result))
+end
+
+function M.add(encoded)
+  local ok, result = pcall(function()
+    local task = vim.json.decode(encoded)
+    local b = buffer(task.source)
+    check_disk(b)
+    local original, dirty = content(b), vim.bo[b].modified
+    local process = vim.system({ 'agent-task', 'add-text' }, {
+      text = true, stdin = vim.json.encode({ plan = original, item = task.item }),
+    }):wait()
+    local changed = vim.json.decode(process.stdout)
+    if process.code ~= 0 then error(changed.error or process.stderr) end
+    check_disk(b)
+    if content(b) ~= original then error('Plan buffer changed; retry add') end
+    replace(b, changed.plan)
+    if not dirty then
+      vim.api.nvim_buf_call(b, function() vim.cmd('silent update') end)
+    end
+    return 'ok'
+  end)
+  return ok and result or ('error: ' .. tostring(result))
 end
 
 function M.progress(encoded)
