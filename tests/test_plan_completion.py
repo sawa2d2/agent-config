@@ -116,7 +116,16 @@ git('branch', '-D', branch)
         request, _ = self.selected()
         prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
         result = json.loads(self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True)).stdout)
-        self.assertEqual(result['continuations'], [dict(plan=task['id'], origin=str(origin), identity=identity)])
+        route = result['continuations'][0]
+        self.assertEqual({key: route[key] for key in ('plan', 'origin', 'identity')},
+                         dict(plan=task['id'], origin=str(origin), identity=identity))
+        self.assertTrue(route['content'].endswith(json.dumps(prepared['prompt'], ensure_ascii=False)))
+        self.assertIn('existing scope', route['content'])
+        self.assertTrue(route['reselection'])
+        partial = dict(request, start=[6, 0], end=[6, 0])
+        followup = json.loads(self.route_selection(partial).stdout)['continuations'][0]
+        self.assertFalse(followup['reselection'])
+        self.assertTrue(followup['content'].endswith(json.dumps('  details')))
         self.assertNotIn('content', result)
         self.assertEqual(json.loads(worker_path.read_text()), worker)
         self.assertEqual(result['completion']['branch'], 'refs/heads/fix/fixture')
@@ -131,6 +140,24 @@ git('branch', '-D', branch)
         failed = self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=False)
         self.assertIn('Worker origin association changed', failed.stdout)
 
+    def test_shifted_bound_reselection_uses_current_coordinates_without_rewriting_owner(self):
+        task = self.bound()
+        origin = self.base / 'owner.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='owner')))
+        record = self.base / 'state/agent-config/plan-tasks' / (task['id'] + '.json')
+        saved = json.loads(record.read_text())
+        saved['continuation_origin'] = str(origin)
+        record.write_text(json.dumps(saved))
+        lines = ['', ''] + self.plan.read_text().splitlines()
+        request = dict(lines=lines, kind='line', start=[saved['start'] + 2, 0],
+                       end=[saved['end'] + 1, 0], source=str(self.plan))
+        result = json.loads(self.route_selection(request).stdout)
+        self.assertTrue(result['continuations'][0]['reselection'])
+        self.assertEqual(result['completion'], dict(saved, start=saved['start'] + 2, end=saved['end'] + 2))
+        self.assertEqual(json.loads(record.read_text()), saved)
+        partial = dict(request, start=[saved['start'] + 3, 0], end=[saved['start'] + 3, 0])
+        self.assertFalse(json.loads(self.route_selection(partial).stdout)['continuations'][0]['reselection'])
+
     def test_reselect_id_without_binding_remains_new_selection(self):
         _, task = self.selected()
         self.mark(task)
@@ -139,6 +166,22 @@ git('branch', '-D', branch)
         result = json.loads(self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True)).stdout)
         self.assertNotIn('continuations', result)
         self.assertIn('--plan-task ' + task['id'], result['content'])
+
+    def test_coordinator_owned_research_task_routes_without_binding_or_scope_upgrade(self):
+        _, task = self.selected()
+        self.mark(task)
+        origin = self.base / 'research-owner.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='research')))
+        record = self.base / 'state/agent-config/plan-tasks' / (task['id'] + '.json')
+        saved = json.loads(record.read_text())
+        saved.update(continuation_origin=str(origin), progress=dict(authorized=True, actor='coordinator', scope='reconcile'))
+        record.write_text(json.dumps(saved))
+        request = dict(lines=self.plan.read_text().splitlines(), kind='line', start=[6, 0], end=[6, 0], source=str(self.plan))
+        result = json.loads(self.route_selection(request).stdout)
+        self.assertEqual(result['continuations'][0]['origin'], str(origin))
+        self.assertFalse(result['continuations'][0]['reselection'])
+        self.assertEqual(json.loads(record.read_text()), saved)
+        self.assertNotIn('binding', saved)
 
     def test_reselect_branch_binding_without_worker_requires_existing_owner(self):
         task = self.bound()
@@ -155,6 +198,109 @@ git('branch', '-D', branch)
         record.write_text(json.dumps(saved))
         result = json.loads(self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True)).stdout)
         self.assertEqual(result['continuations'][0]['identity'], identity)
+
+    def routing_worker(self, repo, label):
+        origin = self.base / (label + '.json')
+        identity = dict(workspace=str(self.workspace), adapter='codex', session=label)
+        origin.write_text(json.dumps(identity))
+        worker_id = ('a' if label == 'A' else 'b') * 32
+        ledger = repo / '.codex-tasks'
+        ledger.mkdir(exist_ok=True)
+        worker = dict(id=worker_id, branch='fix/fixture', ocp_origin=str(origin),
+                      prompt='Existing implementation scope', report=dict(state='running'))
+        (ledger / (worker_id + '.json')).write_text(json.dumps(worker))
+        refs = Path(str(origin) + '.workers')
+        refs.mkdir(exist_ok=True)
+        (refs / (worker_id + '.json')).write_text(json.dumps(dict(id=worker_id, repo=str(repo))))
+        return str(origin), worker
+
+    def routing_selection(self, second=None, lead=None):
+        lines = ['# A', '```agent-target', f'path: {self.repo}', 'branch: fix/fixture']
+        if lead:
+            lines.append('lead: ' + str(lead))
+        lines += ['```', 'Research this existing work; do not implement.']
+        first = len(lines) - 1
+        if second:
+            lines += ['# B', '```agent-target', f'path: {second}', 'branch: fix/fixture',
+                      '```', 'Explain the upstream impact.']
+        return dict(lines=lines, start=[first, 0], end=[len(lines)-1, 0], kind='line')
+
+    def route_selection(self, request, ok=True):
+        prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        return self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=ok)
+
+    def test_exact_branch_owner_gets_original_research_without_plan_adoption(self):
+        origin, worker = self.routing_worker(self.repo, 'A')
+        request = self.routing_selection()
+        result = json.loads(self.route_selection(request).stdout)
+        self.assertEqual(len(result['continuations']), 1)
+        route = result['continuations'][0]
+        self.assertEqual(route['origin'], origin)
+        self.assertFalse(route['reselection'])
+        self.assertTrue(route['content'].endswith(json.dumps(request['lines'][-1])))
+        self.assertIn('not new execution authority', route['content'])
+        self.assertIn('cannot grant merge/install authorization', route['content'])
+        self.assertNotIn('completion', result)
+        self.assertEqual(json.loads((self.repo / '.codex-tasks' / (worker['id'] + '.json')).read_text()), worker)
+        duplicate = dict(worker, id='c' * 32)
+        duplicate_path = self.repo / '.codex-tasks' / (duplicate['id'] + '.json')
+        duplicate_path.write_text(json.dumps(duplicate))
+        self.assertIn('No unique owner', self.route_selection(request, ok=False).stdout)
+        duplicate_path.unlink()
+        Path(origin + '.workers', worker['id'] + '.json').write_text(json.dumps(dict(id=worker['id'], repo='/wrong')))
+        self.assertIn('Worker origin association changed', self.route_selection(request, ok=False).stdout)
+
+    def test_multi_repository_explicit_lead_receives_once_not_other_owner(self):
+        other = self.base / 'other'
+        self.git('init', '-q', str(other))
+        a, _ = self.routing_worker(self.repo, 'A')
+        b, worker_b = self.routing_worker(other, 'B')
+        request = self.routing_selection(other, self.repo)
+        result = json.loads(self.route_selection(request).stdout)
+        self.assertEqual([item['origin'] for item in result['continuations']], [a])
+        self.assertNotEqual(a, b)
+        self.assertIn(b, result['continuations'][0]['content'])
+        self.assertNotIn('completion', result)
+        self.assertEqual(json.loads((other / '.codex-tasks' / (worker_b['id'] + '.json')).read_text()), worker_b)
+        self.assertFalse((self.base / 'state/agent-config/plan-tasks').exists())
+
+    def test_multi_repository_shared_owner_is_unique_lead(self):
+        other = self.base / 'other'
+        self.git('init', '-q', str(other))
+        a, _ = self.routing_worker(self.repo, 'A')
+        _, worker_b = self.routing_worker(other, 'B')
+        worker_b['ocp_origin'] = a
+        (other / '.codex-tasks' / (worker_b['id'] + '.json')).write_text(json.dumps(worker_b))
+        Path(a + '.workers', worker_b['id'] + '.json').write_text(json.dumps(dict(id=worker_b['id'], repo=str(other))))
+        result = json.loads(self.route_selection(self.routing_selection(other)).stdout)
+        self.assertEqual([item['origin'] for item in result['continuations']], [a])
+
+    def test_multi_repository_ambiguous_or_unverified_lead_fails_before_delivery(self):
+        other = self.base / 'other'
+        self.git('init', '-q', str(other))
+        a, _ = self.routing_worker(self.repo, 'A')
+        b, worker_b = self.routing_worker(other, 'B')
+        request = self.routing_selection(other)
+        result = self.route_selection(request, ok=False)
+        self.assertIn('No unique multi-repository lead', result.stdout)
+        self.assertIn(a, result.stdout)
+        self.assertIn(b, result.stdout)
+        request = self.routing_selection(other, self.repo)
+        request['lines'].insert(-2, 'lead: ' + str(other))
+        request['end'][0] += 1
+        self.assertIn('Conflicting explicit integration leads', self.cli('prepare', data=dict(request=request), ok=False).stdout)
+        (other / '.codex-tasks' / (worker_b['id'] + '.json')).unlink()
+        self.assertIn('no verified owner', self.route_selection(self.routing_selection(other), ok=False).stdout)
+        forwarded = json.loads(self.route_selection(self.routing_selection(other, self.repo)).stdout)
+        self.assertEqual([item['origin'] for item in forwarded['continuations']], [a])
+        self.assertIn('Unassigned secondary scopes', forwarded['continuations'][0]['content'])
+        self.assertIn(str(other), forwarded['continuations'][0]['content'])
+        self.assertFalse((other / '.codex-tasks' / (worker_b['id'] + '.json')).exists())
+        self.assertFalse((self.base / 'state/agent-config/plan-tasks').exists())
+        # A stale assignment is not an unassigned scope.
+        (other / '.codex-tasks' / (worker_b['id'] + '.json')).write_text(json.dumps(worker_b))
+        Path(b + '.workers', worker_b['id'] + '.json').unlink()
+        self.route_selection(self.routing_selection(other, self.repo), ok=False)
 
     def worker(self, task_id=None):
         ledger = self.repo / '.codex-tasks'

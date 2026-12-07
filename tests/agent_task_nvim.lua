@@ -799,6 +799,11 @@ if scenario:find('selection-timer-', 1, true) == 1 then
   vim.cmd('qa!')
   return
 end
+if scenario == 'owner-routing' then
+  dofile(vim.env.TASK_ROOT .. '/tests/owner_routing_nvim.lua')(module, chat)
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'plan-scope' then
   dofile(vim.env.TASK_ROOT .. '/tests/plan_scope_nvim.lua')(module, chat, keys, wait_for, editor)
   vim.cmd('qa!')

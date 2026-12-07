@@ -273,9 +273,13 @@ end
 
 -- System/user-result messages use the same FIFO without consuming Me drafts or
 -- invoking the explicit editor approval hook.
-function M.enqueue(target, content, session)
-  table.insert(target._cockpit.queue, { prompt = content, content = content,
-    adapter = target.adapter, session = session, state = 'Queued' })
+function M.enqueue(target, content, session, selection)
+  local entry = { prompt = content, content = content,
+    adapter = target.adapter, session = session, state = 'Queued' }
+  if selection then
+    entry.content = content .. require('agent_config_continuation').selection(target, entry, selection)
+  end
+  table.insert(target._cockpit.queue, entry)
   watch_queue(target)
 end
 
@@ -712,6 +716,21 @@ local function available(target, adapter, session, reviewing)
   return true
 end
 
+-- Use the same FIFO as action results; never consume either conversation's draft.
+function M.route_existing(target, result)
+  assert(#result.continuations == 1, 'Expected one verified lead')
+  local item = result.continuations[1]
+  local route = require('agent_config_handoff').call({ op = 'route', origin = item.origin })
+  local owner = assert(M.focus_origin(route.identity), 'Owning conversation unavailable')
+  if owner == target and item.reselection and owner._cockpit.continuation_poll then
+    owner._cockpit.continuation_poll()
+    notify('Checking existing work in its owning conversation')
+  else
+    M.enqueue(owner, item.content, owner.acp_connection and owner.acp_connection.session_id, item.request)
+    notify('Original request queued once in the owning conversation')
+  end
+end
+
 local function confirm_or_send(request, task, target, adapter, session, ticket, entry)
   local buffer
   local consumed = false
@@ -749,18 +768,9 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
         end
       end
       if result.continuations then
+        local ok, err = pcall(M.route_existing, target, result)
+        if not ok then failed(target, entry, err); return end
         remove_review()
-        for _, item in ipairs(result.continuations) do
-          local ok, owner = pcall(M.focus_origin, item.identity)
-          if not ok or not owner then
-            notify('Existing task ' .. item.plan .. ': owning conversation unavailable; ' .. tostring(owner))
-          elseif owner._cockpit.continuation_poll then
-            -- Reuse snapshot/claim/send-time checks, including pause, active
-            -- workers, human waits and uncertain delivery. Never launch again.
-            owner._cockpit.continuation_poll()
-            notify('Existing task ' .. item.plan .. ': checking continuation in its owning conversation')
-          end
-        end
         return
       end
       local ok, context = pcall(require('agent_config_worker_notifications').context, target)

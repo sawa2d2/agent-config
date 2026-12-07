@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from agent_cockpit import directory, edit, routing, send, workspace
+from agent_cockpit import directory, edit, route_existing, routing, send, workspace
 import plan_completion
 import cockpit_actions
 
@@ -39,7 +39,7 @@ def scopes(lines):
             if fields is not None:
                 config_lines.add(index)
                 if not closing:
-                    match = re.fullmatch(r"(path|branch|session):[ \t]*(\S(?:.*\S)?)[ \t]*", line)
+                    match = re.fullmatch(r"(path|branch|session|lead):[ \t]*(\S(?:.*\S)?)[ \t]*", line)
                     require(match, f"Malformed agent-target field at line {index + 1}")
                     key, value = match.groups()
                     require(key not in fields, f"Duplicate field {key} at line {index + 1}")
@@ -106,10 +106,14 @@ def prepare(request):
     touched = set(range(start[0], end[0] + 1))
     if kind == "character" and end[1] == 0 and end[0] > start[0]:
         touched.remove(end[0])
-    require(not touched.intersection(config_lines), "Selection includes agent-target configuration")
-    targets = {owners[i] for i in touched}
-    require(len(targets) == 1, "Selection spans different target scopes")
-    config = nodes[targets.pop()]["config"] or {}
+    target_ids = {owners[i] for i in touched if i not in config_lines}
+    multi = len(target_ids) > 1
+    require(multi or not touched.intersection(config_lines), "Selection includes agent-target configuration")
+    require(not multi or all(nodes[i]['config'] and 'path' in nodes[i]['config'] for i in target_ids),
+            "Selection spans different target scopes without explicit repository paths")
+    require(target_ids, 'Selection includes agent-target configuration')
+    configs = [nodes[i]['config'] or {} for i in sorted(target_ids)]
+    config = configs[0]
     path = directory(config["path"]) if "path" in config else workspace()
     route = routing(path)
     session = config.get("session")
@@ -121,12 +125,36 @@ def prepare(request):
     if branch is not None:
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
         require(not branch.startswith(("-", "@")) and branch != "HEAD" and git(path, "check-ref-format", "--branch", branch).returncode == 0, "Invalid branch name")
-    return dict(prompt=prompt, path=str(path), branch=branch, session=session,
+    task = dict(prompt=prompt, path=str(path), branch=branch, session=session,
                 completion=plan_completion.selection(request, workspace(), fenced_lines),
                 **route, source=request.get("source", "[unsaved buffer]"),
                 start=start, end=end, kind=kind,
                 git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"
                 if route["mode"] == "worktree" else "No delegated commit or push")
+
+    if multi:
+        targets = []
+        for fields in configs:
+            target_path = directory(fields['path'])
+            target_route = routing(target_path)
+            require(target_route['mode'] == 'worktree', 'Multi-repository work requires explicit Git repositories')
+            target_branch = fields.get('branch')
+            require(not target_branch or (not target_branch.startswith(('-', '@')) and target_branch != 'HEAD'
+                    and git(target_path, 'check-ref-format', '--branch', target_branch).returncode == 0), 'Invalid branch name')
+            require(fields.get('session') == session, 'Multi-repository selection has conflicting sessions')
+            targets.append(dict(path=str(target_path), branch=target_branch, **target_route))
+        require(len({target['repo'] for target in targets}) == len(targets),
+                'Select different branch scopes in one repository separately')
+        task['targets'] = targets
+        leads = {str(directory(fields['lead'])) for fields in configs if 'lead' in fields}
+        require(len(leads) <= 1, 'Conflicting explicit integration leads: ' + ', '.join(sorted(leads)))
+        if leads:
+            task['lead'] = leads.pop()
+            require(task['lead'] in {target['repo'] for target in targets}, 'Explicit lead must be a selected repository root')
+        completions = task['completion'] if isinstance(task['completion'], list) else ([task['completion']] if task['completion'] else [])
+        for item in completions:
+            item['repo'] = targets[sorted(target_ids).index(owners[item['start']])]['repo']
+    return task
 
 
 def main():
@@ -170,6 +198,24 @@ def main():
             print(json.dumps(task, ensure_ascii=False))
             return 0
         require(task == data["reviewed"], "Reviewed task changed; prepare and review again")
+        selected = task['completion'] if isinstance(task['completion'], list) else ([task['completion']] if task['completion'] else [])
+        saved = [json.loads(plan_completion.record(item['id']).read_text())
+                 if item.get('id') and plan_completion.record(item['id']).exists() else item for item in selected]
+        for original, stored in zip(selected, saved):
+            if stored.get('binding') or stored.get('continuation_origin'):
+                require(stored['source'] == original['source'] and stored['repo'] == original.get('repo', task['repo']),
+                        'task identity belongs to a different source or repository')
+                target = next((item for item in task.get('targets', [task]) if item['repo'] == stored['repo']), task)
+                require(not target.get('branch') or not stored.get('binding') or stored['branch'] == 'refs/heads/' + target['branch'],
+                        'Selected task belongs to a different branch')
+        # Selection coordinates belong to the current buffer, not the ownership record.
+        metadata = [dict(old, start=new['start'], end=new['end']) for old, new in zip(saved, selected)]
+        routed = route_existing(task, metadata)
+        if routed:
+            if selected and all(item.get('binding') for item in saved):
+                routed['completion'] = metadata if isinstance(task['completion'], list) else metadata[0]
+            print(json.dumps(routed, ensure_ascii=False))
+            return 0
         completion = None
         if task["completion"] and task["mode"] == "worktree":
             completion = plan_completion.register(task)

@@ -307,10 +307,36 @@ without fallback. IDs last only for that session's lifetime.
   inherit the nearest configured ancestor. Siblings do not inherit each other's
   settings. A child block replaces the whole parent block; fields do not merge.
   With no configured ancestor, use the cockpit defaults.
-- Selections cannot cross target scopes or include configuration lines.
+- Single-target selections cannot include configuration lines. Explicit multi-repository
+  selections may cross configured target scopes (including their intervening blocks),
+  within one cockpit section. Every scope must name a Git path; session settings must agree.
   Duplicate blocks in one scope, unknown/duplicate fields and malformed blocks
   are errors. The full selection and configuration are frozen before review;
   edits made afterward cannot redirect the send.
+
+Existing plan bindings and exact `branch` targets route to their verified orchestrator,
+not directly to a worker. The branch ledger, worker record and origin back-reference
+must agree. Delivery reuses the exact-origin handoff route and cockpit FIFO, preserving
+both conversations' drafts and all bindings. The original selection is included as
+quoted data with its existing scope; selection alone grants no execution, merge or
+installation authority. A full bound-task reselection in its owning conversation
+retains the existing continuation checks. A selection from another conversation or
+a partial research/follow-up selection delivers the original request once.
+
+For explicit multi-repository work, `lead: /absolute/repository/root` in an
+`agent-target` block records an explicitly established integration lead. For example,
+inside one `## Integration` section, `#### A` can name A's `path`, assigned `branch`,
+and `lead: /repo/A`; `#### B` names B's `path` and assigned `branch`. Selecting both
+scopes sends one request only to A's verified orchestrator, even when B has a different
+owner. This declaration records the user's known upstream/dependency or integration
+ownership decision; paths and prose never infer that decision. Conflicting lead fields,
+an unselected/unverified lead, stale assignments or differing owners without a lead stop
+before delivery and expose the exact ambiguity. If all targets already share one
+verified owner, that owner is the unique lead without an extra field. With an explicit
+verified lead, genuinely unassigned secondary scopes are reported as unassigned and
+included in the one request. Without such a lead they remain ambiguous. This bridge does not
+launch workers, reassign bindings or schedule work. The lead starts already-authorized
+implementation once through existing routing, without forwarding merge/install rights.
 
 This small line parser supports ATX headings (`#`–`######` followed by whitespace
 or end of line) and backtick/tilde fences with up to three leading spaces.

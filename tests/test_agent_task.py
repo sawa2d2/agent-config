@@ -300,6 +300,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             'injected', 'unsupported', 'old-version', 'idle', 'completion', 'error', 'barriers',
             'unexpected', 'timeout')] + [('claude', 'steering-injected')])
 
+    def test_owner_routing_queue(self):
+        self.headless_nvim([('codex', 'owner-routing')])
+        self.assertEqual((self.base / 'owner-routing-verified').read_text(), 'verified\n')
+
     def test_multi_plan_queue(self):
         self.headless_nvim([('bob', case) for case in ('multi-plan', 'multi-plan-dirty')])
 

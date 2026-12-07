@@ -723,6 +723,11 @@ class Continuation(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', '-b', 'feat/task', str(self.root)], check=True)
         task = self.task(state='running', actor='worker')
         task['repo'] = str(self.root)
+        # Owner routing validates the real branch ledger, not an arbitrary fixture path.
+        binding = self.root / '.git' / ('plan-task-' + hashlib.sha256(task['branch'].encode()).hexdigest() + '.json')
+        self.save(binding, dict(id=task['id']))
+        task['binding'] = str(binding)
+        self.save(plans.record(task['id']), task)
         self.worker['report'] = dict(state='running')
         self.worker['notifications'] = []
         self.save(self.ledger, self.worker)
