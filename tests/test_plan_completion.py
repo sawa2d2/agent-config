@@ -229,12 +229,20 @@ git('branch', '-D', branch)
         prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
         return self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=ok)
 
+    def assert_receiving_scope(self, content):
+        self.assertIn('Handle your own assigned work.', content)
+        self.assertIn('Forward only the necessary portion you have verified is outside your responsibility '
+                      'once to the verified responsible orchestrator in dependency order.', content)
+        self.assertIn('Hold work with unknown ownership until ownership is verified.', content)
+        self.assertNotIn('The verified lead coordinates once', content)
+
     def test_exact_branch_owner_gets_original_research_without_plan_adoption(self):
         origin, worker = self.routing_worker(self.repo, 'A')
         request = self.routing_selection()
         result = json.loads(self.route_selection(request).stdout)
         self.assertEqual(len(result['continuations']), 1)
         route = result['continuations'][0]
+        self.assert_receiving_scope(route['content'])
         self.assertEqual(route['origin'], origin)
         self.assertFalse(route['reselection'])
         self.assertTrue(route['content'].endswith(json.dumps(request['lines'][-1])))
@@ -258,6 +266,7 @@ git('branch', '-D', branch)
         request = self.routing_selection(other, self.repo)
         result = json.loads(self.route_selection(request).stdout)
         self.assertEqual([item['origin'] for item in result['continuations']], [a])
+        self.assert_receiving_scope(result['continuations'][0]['content'])
         self.assertNotEqual(a, b)
         self.assertIn(b, result['continuations'][0]['content'])
         self.assertNotIn('completion', result)
@@ -274,6 +283,7 @@ git('branch', '-D', branch)
         Path(a + '.workers', worker_b['id'] + '.json').write_text(json.dumps(dict(id=worker_b['id'], repo=str(other))))
         result = json.loads(self.route_selection(self.routing_selection(other)).stdout)
         self.assertEqual([item['origin'] for item in result['continuations']], [a])
+        self.assert_receiving_scope(result['continuations'][0]['content'])
 
     def test_multi_repository_ambiguous_or_unverified_lead_fails_before_delivery(self):
         other = self.base / 'other'
@@ -293,6 +303,7 @@ git('branch', '-D', branch)
         self.assertIn('no verified owner', self.route_selection(self.routing_selection(other), ok=False).stdout)
         forwarded = json.loads(self.route_selection(self.routing_selection(other, self.repo)).stdout)
         self.assertEqual([item['origin'] for item in forwarded['continuations']], [a])
+        self.assert_receiving_scope(forwarded['continuations'][0]['content'])
         self.assertIn('Unassigned secondary scopes', forwarded['continuations'][0]['content'])
         self.assertIn(str(other), forwarded['continuations'][0]['content'])
         self.assertFalse((other / '.codex-tasks' / (worker_b['id'] + '.json')).exists())

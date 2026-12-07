@@ -322,6 +322,11 @@ quoted data with its existing scope; selection alone grants no execution, merge 
 installation authority. A full bound-task reselection in its owning conversation
 retains the existing continuation checks. A selection from another conversation or
 a partial research/follow-up selection delivers the original request once.
+The receiving orchestrator handles its own assigned work. It forwards only the
+necessary portion it has verified is outside its responsibility once to the verified
+responsible orchestrator through existing owner routing, in dependency order. Work
+with unknown ownership stays on hold until ownership is verified. Do not message
+other owners' workers, duplicate launches, adopt origins or forward merge/install authority.
 
 For explicit multi-repository work, `lead: /absolute/repository/root` in an
 `agent-target` block records an explicitly established integration lead. For example,
@@ -335,8 +340,8 @@ before delivery and expose the exact ambiguity. If all targets already share one
 verified owner, that owner is the unique lead without an extra field. With an explicit
 verified lead, genuinely unassigned secondary scopes are reported as unassigned and
 included in the one request. Without such a lead they remain ambiguous. This bridge does not
-launch workers, reassign bindings or schedule work. The lead starts already-authorized
-implementation once through existing routing, without forwarding merge/install rights.
+launch workers, reassign bindings or schedule work. The receiving lead follows the
+same responsibility checks above; implementation requires existing authorization.
 
 This small line parser supports ATX headings (`#`–`######` followed by whitespace
 or end of line) and backtick/tilde fences with up to three leading spaces.
