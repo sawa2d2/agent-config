@@ -25,8 +25,9 @@ PY
 done
 
 # Bob 2.1.0 searches both names and descriptions without prioritizing exact
-# names. Keep each repository skill's invocation unique after deployment,
-# regardless of registry order (takeover/backlog used to match $handoff).
+# names. Check discovery after deployment (takeover/backlog used to match
+# $handoff). The requested inventory-ideas name necessarily also matches
+# inventory; keep that known ambiguity explicit without allowing new collisions.
 for skill in "$root"/deploy/skills/*/; do
   skill=${skill%/}
   install_skill "$skill" "${skill##*/}" "$HOME/.bob/skills" > /dev/null
@@ -41,7 +42,8 @@ for skill in skills:
     query = skill['name'].lower()
     matches = [s['name'] for s in skills
                if query in s['name'].lower() or query in s['description'].lower()]
-    assert matches == [skill['name']], (query, matches)
+    expected = ['inventory', 'inventory-ideas'] if query == 'inventory' else [skill['name']]
+    assert sorted(matches) == sorted(expected), (query, matches)
 PY
 
 # The delegation workflow is discoverable in each supported agent's skill directory.
