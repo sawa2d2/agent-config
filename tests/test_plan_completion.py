@@ -232,7 +232,7 @@ git('branch', '-D', branch)
     def assert_receiving_scope(self, content):
         self.assertIn('Handle your own assigned work.', content)
         self.assertIn('Forward only the necessary portion you have verified is outside your responsibility '
-                      'once to the verified responsible orchestrator in dependency order.', content)
+                      'once to the verified responsible Planner in dependency order.', content)
         self.assertIn('Hold work with unknown ownership until ownership is verified.', content)
         self.assertNotIn('The verified lead coordinates once', content)
 

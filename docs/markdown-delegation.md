@@ -314,7 +314,7 @@ without fallback. IDs last only for that session's lifetime.
   are errors. The full selection and configuration are frozen before review;
   edits made afterward cannot redirect the send.
 
-Existing plan bindings and exact `branch` targets route to their verified orchestrator,
+Existing plan bindings and exact `branch` targets route to their verified Planner,
 not directly to a worker. The branch ledger, worker record and origin back-reference
 must agree. Delivery reuses the exact-origin handoff route and cockpit FIFO, preserving
 both conversations' drafts and all bindings. The original selection is included as
@@ -322,9 +322,9 @@ quoted data with its existing scope; selection alone grants no execution, merge 
 installation authority. A full bound-task reselection in its owning conversation
 retains the existing continuation checks. A selection from another conversation or
 a partial research/follow-up selection delivers the original request once.
-The receiving orchestrator handles its own assigned work. It forwards only the
+The receiving Planner handles its own assigned work. It forwards only the
 necessary portion it has verified is outside its responsibility once to the verified
-responsible orchestrator through existing owner routing, in dependency order. Work
+responsible Planner through existing owner routing, in dependency order. Work
 with unknown ownership stays on hold until ownership is verified. Do not message
 other owners' workers, duplicate launches, adopt origins or forward merge/install authority.
 
@@ -332,7 +332,7 @@ For explicit multi-repository work, `lead: /absolute/repository/root` in an
 `agent-target` block records an explicitly established integration lead. For example,
 inside one `## Integration` section, `#### A` can name A's `path`, assigned `branch`,
 and `lead: /repo/A`; `#### B` names B's `path` and assigned `branch`. Selecting both
-scopes sends one request only to A's verified orchestrator, even when B has a different
+scopes sends one request only to A's verified Planner, even when B has a different
 owner. This declaration records the user's known upstream/dependency or integration
 ownership decision; paths and prose never infer that decision. Conflicting lead fields,
 an unselected/unverified lead, stale assignments or differing owners without a lead stop
@@ -370,7 +370,7 @@ Cockpit no longer uses
 belongs to the ACP chat. Python 3.9+, Git, Neovim with `vim.system`/`getregion`/
 `getregionpos`, CodeCompanion and its dependencies, and the configured ACP agent
 are required. Codex uses `codex-acp`, not the interactive Codex CLI.
-The plan Codex orchestrator sets `model=gpt-6.2-sol` and `reasoning_effort=medium`
+The plan Codex Planner sets `model=gpt-6.2-sol` and `reasoning_effort=medium`
 through ACP `session/set_config_option` after new, load, and explicit reset.
 Worker models, other agents, and personal Codex settings retain their configuration.
 
@@ -584,7 +584,7 @@ origins in this workspace across all adapters, so pending decisions in other con
 remain visible. Both Worker logs and Action Required open with 12 text rows, excluding
 winbar/status rows. The compact read-only action pane wraps on narrow layouts and scrolls
 normally. The selected entry keeps its whole-entry highlight. The first line shows the
-owning orchestrator's actual tab title; an absent tab is labeled unavailable
+owning Planner's actual tab title; an absent tab is labeled unavailable
 until its exact saved conversation is restored. No adapter/session IDs are used
 as a display title. `Enter:` describes the category's actual operation.
 
@@ -592,7 +592,7 @@ Only explicitly registered user actions appear: merge approval, genuinely additi
 permission, specification/design decisions, real user verification, and human-only
 manual operations. Each entry starts with `MM:DD-HH:mm[category]from`: local registration time,
 short display category (`Merge`, `Permit`, `Decide`, `Verify`, `Manual`, right-padded to width 6),
-and owning orchestrator title. The second line is the task title, followed by the
+and owning Planner title. The second line is the task title, followed by the
 request text. The stored category for Manual is `manual`. No worker or branch is
 needed for a pre-delegation discussion. No plan association is created. Worker
 reports and logs are not action state.
@@ -630,7 +630,7 @@ fallbacks to bypass editor ownership or socket/permission boundaries.
 Implementation-oriented selections initially limited to research/discussion use the
 existing read-only investigation flow, including a read-only delegate when appropriate.
 After producing a concrete implementation scope and executable verification plan,
-if execution is not already authorized, the exact owning orchestrator lists its
+if execution is not already authorized, the exact owning Planner lists its
 actions and registers or updates one implementation Permit with a structured reply
 naming that scope, verification and delegation. Keep the selected question blocked on that action ID until the human
 reply; pure research answers do not require an implementation Permit. On receipt,
@@ -914,7 +914,7 @@ the plan. Anonymous `+` tabs are not automatically reconstructed; their origins
 and pending notifications remain stored, but require their exact session to be
 reopened. A deliberate conversation reset likewise leaves old workers bound to
 the old session. The initial association cannot retroactively identify an older
-orchestrator if unrelated sessions were already newer before this version first
+Planner if unrelated sessions were already newer before this version first
 saved its default route. These cases are not repaired by guessing worker owners.
 
 Review reconciliation is independent of that delivery path. At coordinator resume
@@ -998,7 +998,7 @@ to existing conversations or changes the user's notes/settings.
 
 ## Plan progress projection
 
-For an explicitly identified plan task, the orchestrator records meaningful
+For an explicitly identified plan task, the Planner records meaningful
 transitions with `agent-task progress` (JSON on stdin), for example:
 
 ```sh
@@ -1044,7 +1044,7 @@ the projection. Disk conflicts block writes. If the editor is unavailable or a
 projection conflicts, the command reports that state was recorded but projection
 failed; reopen/reselect the same task and retry after reconciling edits. It never
 falls back to overwriting disk behind a live editor. Action updates/resolutions
-require the orchestrator to refresh progress; there is no background watcher.
+require the Planner to refresh progress; there is no background watcher.
 No selected plan ID means no binding or progress update, including follow-ups.
 These operations add no merge permission and never automatically finalize.
 
@@ -1089,7 +1089,7 @@ with the existing task. Recording does not bind a task or complete branch work.
 Existing authorized `agent-task finish` history/archival rules remain unchanged.
 
 `plan --no-llm` opens the plan and common Action
-Required list without CodeCompanion, ACP or an orchestrator. The normal `plan`
+Required list without CodeCompanion, ACP or a Planner. The normal `plan`
 default remains unchanged and both modes share existing editor coordination.
 In notes-only mode, action selection reports its exact reply adapter/session;
 it does not start a model. Reopen without `--no-llm` to reply. The common list
@@ -1108,7 +1108,7 @@ a fresh cockpit process before this path can be verified in a live session.
 
 
 For opt-in context-pressure handoff, retained source recovery and scoped successor
-notification ownership, see [Orchestrator context handoff](orchestrator-context-handoff.md).
+notification ownership, see [Planner context handoff](orchestrator-context-handoff.md).
 The completion boundary and existing continuation timer check eligibility; enabling
 the policy or installing these changes remains a separate operation.
 

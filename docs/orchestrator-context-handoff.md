@@ -1,4 +1,4 @@
-# Orchestrator context handoff
+# Planner context handoff
 
 Status: implemented on the development branch after explicit implementation approval,
 including scoped notification inheritance. Coordinator review and merge/deployment

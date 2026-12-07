@@ -39,7 +39,7 @@ If the referent is ambiguous, clarify before launch.
 For implementation-oriented requests scoped to research/discussion, use the existing
 read-only investigation flow, with a read-only delegate when appropriate. Once a
 concrete implementation scope and executable verification plan are ready and execution
-is not already authorized, the exact owning orchestrator must expose one implementation Permit with a structured reply
+is not already authorized, the exact owning Planner must expose one implementation Permit with a structured reply
 approving that scope and delegation. Reuse its action ID and existing plan binding;
 do not invent a binding for an unbound follow-up. After the human reply, inspect
 current action/worker/Git evidence and delegate once without a second permission
@@ -206,7 +206,7 @@ def route_existing(task, selected):
         content = ('Routed selection for existing assigned work. Selection is discussion/research, not new execution '
                    'authority. Continue implementation only when already authorized within the existing scope. '
                    'Handle your own assigned work. Forward only the necessary portion you have verified is outside '
-                   'your responsibility once to the verified responsible orchestrator in dependency order. '
+                   'your responsibility once to the verified responsible Planner in dependency order. '
                    'Hold work with unknown ownership until ownership is verified. Use existing owner routing; '
                    'do not message other owners\' '
                    'workers, duplicate launches, adopt origins, or forward merge/install authority. '

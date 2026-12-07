@@ -261,7 +261,7 @@ def branch_owner(repo, branch):
         raise ValueError('Assigned plan branch binding is missing: ' + str(binding))
     owner = worker.get('ocp_origin')
     if not owner:
-        raise ValueError('Existing branch has no verified orchestrator: ' + str(root) + ' / ' + branch)
+        raise ValueError('Existing branch has no verified Planner: ' + str(root) + ' / ' + branch)
     reference = json.loads(Path(owner + '.workers', worker['id'] + '.json').read_text())
     if reference != dict(id=worker['id'], repo=str(root)):
         raise ValueError('Worker origin association changed')

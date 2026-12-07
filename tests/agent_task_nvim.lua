@@ -89,7 +89,7 @@ assert(chat.adapter.name == expected, chat.adapter.name)
 if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failure' or vim.env.ACP_SCENARIO == 'model-failure' then
   wait_for(function()
     for _, message in ipairs(messages) do
-      if message:find('no fallback', 1, true) or message:find('Cannot configure Codex orchestrator', 1, true) then return true end
+      if message:find('no fallback', 1, true) or message:find('Cannot configure Codex Planner', 1, true) then return true end
     end
     return false
   end)
