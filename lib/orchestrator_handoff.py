@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -232,6 +233,17 @@ def command(api, request):
             incoming['rearmed'] = True
             save(origin, '.predecessor', incoming)
             return incoming
+        if op in ('acquire', 'steer-plan-targets'):
+            targets = request.get('plan_targets')
+            if targets is not None and (not isinstance(targets, list) or
+                    any(not isinstance(item, str) or not re.fullmatch(r'[0-9a-f]{32}', item) for item in targets)):
+                raise ValueError('Invalid submitted plan targets')
+        if op == 'steer-plan-targets':
+            if not lease or request.get('token') != lease['token']:
+                raise ValueError('Execution lease changed')
+            lease['plan_targets'] = targets
+            save(origin, '.execution', lease)
+            return {}
         if op == 'acquire':
             if request.get('reset') and predecessor(origin):
                 raise ValueError('Recover the original owner before resetting an inherited conversation')
@@ -251,7 +263,7 @@ def command(api, request):
                                                 for key in ('editor_pid', 'acp_pid')))
             if (lease and not inspection) or not allowed:
                 raise ValueError('Conversation is executing or fenced')
-            lease = dict(token=uuid.uuid4().hex, transition=transition,
+            lease = dict(token=uuid.uuid4().hex, transition=transition, plan_targets=targets,
                          processes=processes, editor_pid=request.get('editor_pid'), acp_pid=request.get('acp_pid'),
                          uncertain=lease if inspection else None)
             save(origin, '.execution', lease)

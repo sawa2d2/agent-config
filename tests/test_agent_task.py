@@ -133,6 +133,7 @@ print('$42')
         task = self.good(r)
         code, result = self.call(r, 'send', reviewed=task, confirmed=True)
         self.assertEqual(code, 0, result)
+        self.assertEqual(result['plan_targets'], [])
         text = result['content']
         self.assertTrue(text.endswith(task['prompt']))
         self.assertNotIn('# Target', text)
@@ -302,6 +303,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_multi_plan_queue(self):
         self.headless_nvim([('bob', case) for case in ('multi-plan', 'multi-plan-dirty')])
 
+    def test_plan_scope_later_me_launch(self):
+        self.script('gwt-path', "from pathlib import Path\nPath(os.environ['TASK_BASE'] + '/launch-boundary').write_text('reached')\nsys.exit('fixture worktree boundary')")
+        self.headless_nvim([('codex', 'plan-scope')])
+
     def test_selection_timer_close(self):
         self.headless_nvim([('bob', 'selection-timer-' + case) for case in ('ready', 'cancel', 'timeout')])
 
@@ -384,6 +389,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(settings, expected[:1] if scenario == 'model-failure' else expected)
                 elif choice != 'codex':
                     self.assertEqual(settings, [], 'Other orchestrators must retain their own model settings')
+                if scenario == 'plan-scope':
+                    self.assertEqual(methods.count('session/prompt'), 11)
+                    self.assertEqual(methods.count('session/new'), 1)
+                    continue
                 if scenario.startswith('steering-'):
                     self.assertNotIn('session/cancel', methods)
                     continue

@@ -94,7 +94,7 @@ for line in sys.stdin:
     elif method == 'session/new':
         model, effort = 'gpt-6.1', 'high'
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions')
+        assert scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope')
         if scenario == 'reset-failure' or os.environ.get('HANDOFF_CASE') == 'newfailure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
@@ -161,6 +161,15 @@ for line in sys.stdin:
         with open(output, 'w') as stream:
             json.dump(text, stream)
         os.replace(output, os.environ['TASK_LOG'])
+        if scenario == 'plan-scope':
+            sys.path.insert(0, os.environ['TASK_ROOT'] + '/tests')
+            from plan_scope_acp import probe
+            scope_number = globals().get('scope_number', 0) + 1
+            try:
+                probe(scope_number)
+            except Exception:
+                import traceback
+                Path(os.environ['TASK_BASE'] + f'/scope-done-{scope_number}').write_text(json.dumps(dict(error=traceback.format_exc())))
         if os.environ.get('HANDOFF_CASE'):
             import re
             import subprocess

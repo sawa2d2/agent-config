@@ -799,7 +799,21 @@ if scenario:find('selection-timer-', 1, true) == 1 then
   vim.cmd('qa!')
   return
 end
+if scenario == 'plan-scope' then
+  dofile(vim.env.TASK_ROOT .. '/tests/plan_scope_nvim.lua')(module, chat, keys, wait_for, editor)
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'multi-plan' or scenario == 'multi-plan-dirty' then
+  local handoff = require('agent_config_handoff')
+  local original_call, submitted_targets = handoff.call, {}
+  handoff.call = function(request)
+    local result = original_call(request)
+    if request.op == 'acquire' then
+      submitted_targets[#submitted_targets + 1] = result.plan_targets ~= vim.NIL and result.plan_targets or {}
+    end
+    return result
+  end
   vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = nil
   keys('VgD')
   wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
@@ -853,6 +867,11 @@ if scenario == 'multi-plan' or scenario == 'multi-plan-dirty' then
     if event.method == 'session/prompt' then table.insert(prompts, vim.inspect(event.params.prompt)) end
   end
   assert(#prompts == 3)
+  assert(#submitted_targets == 3 and #submitted_targets[1] == 0)
+  for _, index in ipairs({ 2, 3 }) do
+    assert(#submitted_targets[index] == 3, 'Selection IDs lost at execution lease boundary')
+    for _, id in ipairs(submitted_targets[index]) do assert(ids[id]) end
+  end
   for id in pairs(ids) do
     assert(prompts[2]:find(id, 1, true) and prompts[3]:find(id, 1, true))
   end

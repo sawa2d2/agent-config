@@ -40,6 +40,9 @@ if name == 'gwt-path':
     subprocess.run(['git', 'worktree', 'add', '-qb', a[1], str(directory)], check=True)
     print(directory)
 elif name == 'ps':
+    if 'pid=,ppid=,lstart=' in a:
+        subprocess.run(['/bin/ps', *a], check=True)
+        sys.exit(0)
     print('100 1 bash bash')
     print('101 100 codex codex')
 elif name == 'codex':
@@ -513,7 +516,7 @@ plan_repo = base / 'plan target'
 git('clone', '-q', '--no-hardlinks', str(primary), str(plan_repo))
 cockpit = base / 'cockpit'; cockpit.mkdir()
 plan = cockpit / 'plan.md'
-plan.write_text('# Target\n```agent-target\npath: ' + str(plan_repo) + '\n```\n- selected\n  detail\n- untouched\n')
+plan.write_text('# Target\n```agent-target\npath: ' + str(plan_repo) + '\n```\n- dev→ts Update\n  detail\n- untouched\n')
 env.update(AGENT_CONFIG_DELEGATE_WORKSPACE=str(cockpit), XDG_STATE_HOME=str(base / 'plan-state'))
 agent_task = str(root / 'bin/agent-task')
 request = dict(lines=plan.read_text().splitlines(), source=str(plan), kind='line', start=[4, 0], end=[5, 0])
@@ -525,9 +528,30 @@ selection = task_command('send', dict(request=request, reviewed=prepared, confir
 identity = selection['id']
 call('--repo', str(plan_repo), '--plan-task', identity, 'feat/unsaved-plan', 'explicit task', cwd=cockpit, ok=False)
 assert not (base / 'worktrees with spaces/feat/unsaved-plan').exists()
-plan.write_text(plan.read_text().replace('- selected', '- selected <!-- agent-task:' + identity + ' -->'))
+plan.write_text(plan.read_text().replace('- dev→ts Update', '- dev→ts Update <!-- agent-task:' + identity + ' -->'))
+# Selected dev→ts Update must not become the nearby Character UI worker.
+# The editor's exact live turn, not the origin's selection history, supplies proof.
+sys.path.insert(0, str(root / 'lib'))
+import work_continuation
+origin = cockpit / 'selected-origin.json'
+origin.write_text(json.dumps(dict(workspace=str(cockpit), adapter='codex', session='selected-update')))
+actions = Path(str(origin) + '.actions'); actions.mkdir()
+lease_path = actions / '.execution'
+lease = dict(plan_targets=[identity], acp_pid=os.getpid(),
+             processes={str(os.getpid()): work_continuation.process_evidence()[os.getpid()][1]})
+lease_path.write_text(json.dumps(lease))
+before_tasks = listing(plan_repo)
+before_events = (base / 'tmux.log').read_bytes()
+for options in ([], ['--plan-task', 'f' * 32]):
+    result = call('--repo', str(plan_repo), '--ocp-origin', str(origin), *options,
+                  'feat/story-character-detail-ui', 'Implement Character UI discussed as context', cwd=cockpit, ok=False)
+    assert 'Selected plan kickoff requires --plan-task' in result.stderr, result.stderr
+    assert not (base / 'worktrees with spaces/feat/story-character-detail-ui').exists()
+assert listing(plan_repo) == before_tasks
+assert (base / 'tmux.log').read_bytes() == before_events
 for subdir in ('.', 'docs with spaces'):
     if subdir != '.':
+        lease_path.write_text('null')  # A later turn must not inherit the old selection.
         # A different selection ID, never implicitly reusing the latest selection.
         request['lines'] = plan.read_text().splitlines()
         request.update(start=[6, 0], end=[6, 0])
@@ -536,7 +560,7 @@ for subdir in ('.', 'docs with spaces'):
         plan.write_text(plan.read_text().replace('- untouched', '- untouched <!-- agent-task:' + identity + ' -->'))
     branch = 'feat/plan-root' if subdir == '.' else 'feat/plan-subdir'
     before = plan.read_bytes()
-    call('--repo', str(plan_repo), '--plan-task', identity, '--worktree-subdir', subdir, branch, 'explicit authorized prompt', cwd=cockpit, extra={'EXPECTED_PLAN_ID': identity})
+    call('--repo', str(plan_repo), '--ocp-origin', str(origin), '--plan-task', identity, '--worktree-subdir', subdir, branch, 'explicit authorized prompt', cwd=cockpit, extra={'EXPECTED_PLAN_ID': identity})
     task = next(t for t in listing(plan_repo) if t['branch'] == branch)
     assert task['plan_task'] == identity
     assert plan.read_bytes() == before  # startup/report never archive

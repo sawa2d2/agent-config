@@ -25,7 +25,18 @@ branch names, and delegate when the user requests it. Do not clear or end this
 conversation automatically. Each selection includes routing metadata computed
 by the editor bridge. Respect that target and its Git authorization. For Git
 selections carrying a plan task identity, pass `--plan-task ID` to codex-delegate
-when Codex delegation is authorized. It binds before worker startup. For other
+when Codex delegation is authorized. It binds before worker startup.
+Anchor a plan-derived kickoff to the selected task and the latest explicit user
+authorization. Nearby workers, branches and contextual discussion are not targets.
+A later “start implementation” continues that task unless the user explicitly
+redirects it. For a named redirection, honor the named target; do not carry an old
+selection forward as authority. The editor retains the selected plan scope across
+later Me turns. To redirect to another saved item, select that item; for independent
+chat work, use :CockpitScope chat when idle with an empty queue, or a new conversation.
+A scope choice identifies the target, never grants implementation permission. Do not
+ask for the same approval again when the selected task is already authorized.
+If the referent is ambiguous, clarify before launch.
+Do not omit --plan-task to turn selected plan work into an unbound worker. For other
 agents, explicitly instruct the worker to run `agent-task bind ID`. After exact merge
 approval, finalize with `agent-task finish` and the usual gfinish arguments;
 this wraps gfinish without changing its approval checks. Never archive at
@@ -161,7 +172,7 @@ def send(task, completion=None):
                        ". Pass `--plan-task " + completion['id'] +
                        "` to the authorized codex-delegate invocation (other agents: explicitly bind this ID). Save the plan marker first. "
                        "Finalize only after a leading /a or $a command resolves to this assigned repository/branch, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
-    return dict(content=(INTRO + "\nRouting (keep the specified working directory):\n" +
+    return dict(plan_targets=[item['id'] for item in selected], content=(INTRO + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization")},
                                     ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))

@@ -1342,3 +1342,42 @@ reconciled from retained authorization history, no live plan/settings writes):
 ```bash
 OCP_REAL_MODEL=1 python3 tests/test_worker_notifications.py Notifications.test_real_continuation -q
 ```
+
+### Selected-plan kickoff preflight
+
+A plan-derived kickoff must retain the selected task and latest explicit user
+authorization. Discussion of another worker or branch is context, not a target
+change. A later “start implementation” refers to that task unless the user
+explicitly redirects it; clarify an ambiguous referent before launching. Pass the
+selected saved ID with `codex-delegate --plan-task ID`. Named redirection must
+follow the newly authorized target, not an older selection.
+
+The editor keeps a human-selected scope in the live conversation, bounded by its
+ACP session identity. Saved selections change scope in FIFO delivery order. Later
+Me submissions, direct or queued, carry that scope into their execution lease;
+ordinary worker discussion and branch questions do not change it. `:CockpitScope`
+shows the current scope (also shown in `:CockpitQueue`). To redirect, select another
+saved item, or use `:CockpitScope chat` for independent chat work when idle with an
+empty queue. A new/reset conversation starts without this scope. These choices
+identify a target; they neither grant permission nor require repeating an approval
+already given for that target. Named redirection must use the corresponding scope
+choice before launch; do not bypass the guard by omitting the plan ID.
+
+Before creating task state, a worktree or a tmux window, the Codex branch launcher
+checks that its process descends from the lease's ACP process with the same
+process start identity. A scoped launch must specify a nonempty subset of the
+selected IDs. Steering Me into an active request updates the lease to the same
+human scope using its exact token before transport, including when steering into
+a system continuation. Existing saved-marker/repository validation and exact
+merge approval still apply. This checks target correspondence, not the meaning
+of authorization text; keyword matching cannot establish permission.
+
+This is not an origin-wide selection lock. System continuations/notifications,
+other owners and direct CLI/non-plan workflows do not inherit the human scope.
+No scope is persisted across editor restart, recovery or session replacement.
+Legacy editors, absent owner/process evidence and launches outside the owning ACP
+process tree remain governed by the prompt rule, not mechanically prevented. The
+minimal evidence needed is the human-selected IDs (or explicit chat scope), their
+editor/session identity and delivery order, attached to the live turn lease.
+Restoring that scope across recovery would require an explicit editor-owned scope
+restoration protocol; this change does not claim that protection.

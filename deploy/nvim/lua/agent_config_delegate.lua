@@ -41,6 +41,32 @@ local function notify(message)
   vim.notify('agent-task: ' .. message, vim.log.levels.INFO)
 end
 
+-- Human-selected scope belongs to this live editor conversation, never the origin
+-- registry. Delivery order decides scope for queued Me input; system work does
+-- not inherit it. A reset/new session cannot inherit the previous session's scope.
+local function scope_targets(target)
+  local scope = target._cockpit.plan_scope
+  if scope and scope.session == target.acp_connection.session_id then return scope.targets end
+  target._cockpit.plan_scope = nil
+  return {}
+end
+
+function M.scope(choice)
+  local target = active()
+  if not target then return end
+  if choice == 'chat' then
+    if target.current_request or #target._cockpit.queue > 0 then
+      notify('Scope change requires an idle conversation with an empty queue; queued input retains its scope'); return
+    end
+    target._cockpit.plan_scope = nil
+  elseif choice ~= '' then
+    notify('Use :CockpitScope chat for independent chat work, or select another saved plan item'); return
+  end
+  local targets = scope_targets(target)
+  notify(#targets > 0 and ('Plan scope: ' .. table.concat(targets, ', ') ..
+    '; select another item to change target, or :CockpitScope chat for independent work') or 'Scope: independent chat')
+end
+
 local function run(action, data, callback, failure)
   local ok, err = pcall(vim.system, { 'agent-task', action }, {
     stdin = vim.json.encode(data), text = true,
@@ -85,6 +111,7 @@ function M.queue()
   local target = active()
   if not target then return end
   local lines = { 'Queued requests: ' .. #target._cockpit.queue,
+    'Scope: ' .. (#scope_targets(target) > 0 and table.concat(scope_targets(target), ', ') or 'independent chat'),
     'Watcher: ' .. (target._cockpit.continuation_paused and 'paused (:CockpitResume)' or 'enabled') }
   if (target._cockpit.recovered_workers or 0) > 0 then
     table.insert(lines, 'Recovered workers: ' .. target._cockpit.recovered_workers ..
@@ -190,6 +217,13 @@ function M.queue_send_now(target)
   if not target.current_request then drain(target); return end
   if target.current_request.cancelled or not connection._active_prompt or state.approval_pending then
     notify('Queue send-now: active prompt unavailable or waiting for approval'); return
+  end
+  -- The injected Me turn keeps the human-selected scope, including when the
+  -- active request was a system continuation. Do this before possible delivery.
+  if state.execution then
+    local updated, err = pcall(require('agent_config_handoff').call,
+      vim.tbl_extend('force', state.execution, { op = 'steer-plan-targets', plan_targets = scope_targets(target) }))
+    if not updated then notify('Queue send-now: ' .. tostring(err)); return end
   end
   local owner, ticket = target.current_request, state.submission
   entry.state, state.steering = 'Steering', entry
@@ -373,12 +407,25 @@ function M.open(fresh, section_key, resume_origin)
           vim.cmd('redrawtabline')
           return
         end
+        local entry = opts and opts.auto_submit and self._cockpit.queue[1]
+        local targets
+        if entry and entry.selected_request and entry.plan_targets and #entry.plan_targets > 0 then
+          targets = entry.plan_targets
+        elseif (entry and (entry.user_message or entry.selected_request)) or
+            (not (opts and opts.auto_submit) and not (opts and opts.cockpit_control)) then
+          targets = scope_targets(self)
+        end
         local handoff = require('agent_config_handoff')
         local owner = require('agent_config_worker_notifications').origin(self)
         local acquired, lease = pcall(handoff.call, { op = 'acquire', origin = owner, transition = opts and opts.handoff,
           editor_pid = vim.fn.getpid(), acp_pid = self.acp_connection._state.handle.pid,
+          plan_targets = targets,
           continuation_token = self._cockpit.queue[1] and self._cockpit.queue[1].continuation_token })
         if not acquired then notify(tostring(lease)); return end
+        if entry and entry.selected_request and targets and #targets > 0 then
+          self._cockpit.plan_scope = { session = self.acp_connection.session_id, targets = vim.deepcopy(targets) }
+          notify('Plan scope: ' .. table.concat(targets, ', ') .. '; :CockpitScope chat ends this scope when idle')
+        end
         self._cockpit.execution = { origin = owner, token = lease.token }
         local sent, result = pcall(submit, self, opts)
         if not sent or not self.current_request then
@@ -470,6 +517,8 @@ function M.open(fresh, section_key, resume_origin)
   if vim.fn.exists(':CockpitNew') == 0 then
     vim.api.nvim_create_user_command('CockpitNew', M.new, {})
     vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
+    vim.api.nvim_create_user_command('CockpitScope', function(opts) M.scope(opts.args) end,
+      { nargs = '?', complete = function() return { 'chat' } end })
     vim.api.nvim_create_user_command('CockpitQueueSendNow', function() M.queue_send_now() end, {})
     vim.api.nvim_create_user_command('CockpitPause', function()
       local selected = active()
@@ -718,6 +767,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       if not ok then failed(target, entry, context); return end
       local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)
       if not tracked then failed(target, entry, question); return end
+      entry.plan_targets = result.plan_targets
       entry.content, entry.session, entry.state = result.content .. context .. question, session, 'Queued'
       notify('Queued (' .. pending(target) .. ' pending): ' .. entry.prompt)
       vim.cmd('redrawtabline')

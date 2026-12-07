@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
@@ -13,6 +14,40 @@ import worker_log
 
 
 class WorkerLog(unittest.TestCase):
+    def test_current_selection_guard_and_compatibility(self):
+        import work_continuation
+        with tempfile.TemporaryDirectory() as directory:
+            origin = str(Path(directory) / 'origin.json')
+            actions = Path(origin + '.actions'); actions.mkdir()
+            path = actions / '.execution'
+            selected, redirected = 'a' * 32, 'b' * 32
+            pid = os.getpid()
+            started = work_continuation.process_evidence()[pid][1]
+            lease = dict(plan_targets=[selected], acp_pid=pid, processes={str(pid): started})
+            path.write_text(json.dumps(lease))
+            for targets in (None, [], [redirected], [selected, redirected]):
+                with self.assertRaisesRegex(ValueError, 'Selected plan kickoff'):
+                    worker_log.validate_plan_kickoff(origin, targets)
+            worker_log.validate_plan_kickoff(origin, [selected])
+            path.write_text(json.dumps(dict(lease, plan_targets=[selected, redirected])))
+            worker_log.validate_plan_kickoff(origin, [redirected])
+            worker_log.validate_plan_kickoff(origin, [selected, redirected])
+            worker_log.validate_plan_kickoff(None, None)  # direct CLI
+            worker_log.validate_plan_kickoff(str(Path(directory) / 'other.json'), None)
+            # Same origin alone, a dead/reused process, or a later plain chat turn
+            # cannot make an old selection a permanent lock.
+            for record in (None, dict(lease, plan_targets=None), dict(lease, plan_targets=[]),
+                           dict(lease, processes={str(pid): 'old process'}),
+                           dict(lease, acp_pid=999999, processes={'999999': 'gone'})):
+                path.write_text(json.dumps(record))
+                worker_log.validate_plan_kickoff(origin, None)
+                worker_log.validate_plan_kickoff(origin, [redirected])
+            path.write_text(json.dumps(lease))
+            other = pid + 1
+            with patch('work_continuation.process_evidence', return_value={pid: (0, started), other: (0, 'other')}):
+                path.write_text(json.dumps(dict(lease, acp_pid=other, processes={str(other): 'other'})))
+                worker_log.validate_plan_kickoff(origin, None)
+
     def test_bound_session_refresh_and_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

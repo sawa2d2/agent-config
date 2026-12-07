@@ -15,9 +15,20 @@ return function(module, chat, wait, messages)
     if send then chat:submit(type(send) == 'table' and send or nil) end
   end
   assert(vim.fn.exists(':CockpitQueueSendNow') == 2)
+  local selected = { string.rep('a', 32) }
+  if case == 'steering-injected' then
+    chat._cockpit.plan_scope = { session = chat.acp_connection.session_id, targets = selected }
+  end
+  local function lease_targets()
+    local path = chat._cockpit.execution.origin .. '.actions/.execution'
+    return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')).plan_targets
+  end
   -- A normally queued prompt must retain ownership even with steering behind it.
   module.enqueue(chat, 'Initial request', chat.acp_connection.session_id)
   wait(function() return chat.current_request and #events('session/prompt') == 1 end)
+  if case == 'steering-injected' then
+    assert(lease_targets() == vim.NIL, 'System request must not inherit human plan scope')
+  end
   local owner, prompt = chat.current_request, chat.acp_connection._active_prompt
   local first = chat._cockpit.queue[1]
   assert(first.state == 'Sending')
@@ -83,6 +94,9 @@ return function(module, chat, wait, messages)
   local steers = events('_session/steering')
   assert(#steers == 1)
   assert(steers[1].params.prompt[1].text == entry.content)
+  if case == 'steering-injected' then
+    assert(vim.deep_equal(lease_targets(), selected), 'Injected Me lost the selected plan target')
+  end
   if case == 'steering-idle' then
     wait(function() return #chat._cockpit.queue == 0 end)
     local prompts = events('session/prompt')

@@ -132,3 +132,33 @@ def conversation(api, name):
     if len(lines) == 1:
         lines.append('Unavailable: no workers explicitly associated with this conversation.')
     return lines
+
+
+def validate_plan_kickoff(name, targets):
+    """Enforce only the selection attached to this caller's live execution lease.
+
+    An origin's historical selection is not current-turn authorization. In
+    particular, independent chat, continuations and legacy editors have no such proof.
+    """
+    if not name:
+        return
+    import os
+    import orchestrator_handoff
+    import work_continuation
+    lease = orchestrator_handoff.read_execution(name)
+    if not lease or not lease.get('plan_targets'):
+        return
+    processes = work_continuation.process_evidence()
+    acp = lease.get('acp_pid')
+    if not acp or processes.get(acp, (None, None))[1] != lease.get('processes', {}).get(str(acp)):
+        return
+    pid = os.getpid()
+    seen = set()
+    while pid in processes and pid not in seen and pid != acp:
+        seen.add(pid)
+        pid = processes[pid][0]
+    if pid != acp:
+        return  # An explicit origin alone cannot identify the caller's turn.
+    if not targets or not set(targets).issubset(lease['plan_targets']):
+        raise ValueError('Selected plan kickoff requires --plan-task from the current submitted selection: '
+                         + ', '.join(lease['plan_targets']) + '; no worker launched')

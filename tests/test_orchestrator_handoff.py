@@ -35,6 +35,22 @@ class Handoff(unittest.TestCase):
         request.update(fields)
         return handoff.command(api, request)
 
+    def test_selection_is_scoped_to_execution_lease(self):
+        selected = ['a' * 32]
+        lease = self.call('acquire', plan_targets=selected)
+        self.assertEqual(handoff.read_execution(str(self.origin))['plan_targets'], selected)
+        with self.assertRaisesRegex(ValueError, 'Execution lease changed'):
+            self.call('steer-plan-targets', token='other-turn', plan_targets=[])
+        self.call('steer-plan-targets', token=lease['token'], plan_targets=selected)
+        self.assertEqual(handoff.read_execution(str(self.origin))['plan_targets'], selected)
+        self.call('release', token=lease['token'])
+        lease = self.call('acquire')
+        self.assertIsNone(lease['plan_targets'])
+        self.call('release', token=lease['token'])
+        with self.assertRaisesRegex(ValueError, 'Invalid submitted plan targets'):
+            self.call('acquire', plan_targets='nearby-worker')
+        self.assertIsNone(handoff.read_execution(str(self.origin)))
+
     def save_note(self):
         result = subprocess.run([str(ROOT/'bin/agent-backlog'), 'save', self.task], cwd=self.root,
                                 text=True, input='Goal: fixture\nOCP handoff: '+self.state['id']+'\n', capture_output=True)
