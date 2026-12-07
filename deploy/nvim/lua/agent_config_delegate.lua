@@ -513,8 +513,8 @@ function M.open(fresh, section_key, resume_origin)
   colors()
   local group = vim.api.nvim_create_augroup('AgentCockpitTabs', { clear = true })
   vim.api.nvim_create_autocmd('ColorScheme', { group = group, callback = colors })
+  require('agent_config_actions').watch(workspace, chat.ui.winnr)
   require('agent_config_progress').watch(chat)
-  require('agent_config_actions').watch(workspace, editor)
   _G.AgentCockpitNew = M.new
   _G.AgentCockpitTabline = M.tabline
   vim.o.tabline = '%!v:lua.AgentCockpitTabline()'

@@ -64,9 +64,10 @@ for _, target in ipairs({ first, second }) do
   local _, win = log_view(target)
   assert(vim.fn.getwininfo(win)[1].height == 12,
     'Worker log content height must be 12 lines, got ' .. vim.fn.getwininfo(win)[1].height)
-  assert(api.nvim_win_get_position(target.ui.winnr)[2] == api.nvim_win_get_position(win)[2])
-  assert(api.nvim_win_get_position(win)[2] < api.nvim_win_get_position(target._cockpit.editor)[2])
-  assert(api.nvim_win_get_position(target.ui.winnr)[1] < api.nvim_win_get_position(win)[1])
+  local plan = api.nvim_win_get_position(target._cockpit.editor)
+  local position = api.nvim_win_get_position(win)
+  assert(position[2] == plan[2] and position[1] > plan[1], 'Worker logs must be below plan')
+  assert(api.nvim_win_get_position(target.ui.winnr)[2] < position[2])
 end
 assert(vim.deep_equal(note_text, api.nvim_buf_get_lines(notes, 0, -1, false)))
 assert(vim.deep_equal(original, api.nvim_buf_get_lines(first.bufnr, 0, -1, false)))

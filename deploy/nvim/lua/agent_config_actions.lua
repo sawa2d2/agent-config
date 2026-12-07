@@ -7,11 +7,20 @@ function M.watch(workspace, editor)
   local api = vim.api
   local function display(buffer)
     local window
-    api.nvim_win_call(editor, function()
-      vim.cmd('belowright split')
-      window = api.nvim_get_current_win()
-      api.nvim_win_set_buf(window, buffer)
-    end)
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+      if api.nvim_win_get_buf(win) == buffer then window = win; break end
+    end
+    if window then
+      -- Reuse the notes-only startup view when the first conversation opens.
+      assert(vim.fn.win_splitmove(window, editor, { rightbelow = true }) == 0,
+        'Cannot move Action Required below conversation')
+    else
+      api.nvim_win_call(editor, function()
+        vim.cmd('belowright split')
+        window = api.nvim_get_current_win()
+        api.nvim_win_set_buf(window, buffer)
+      end)
+    end
     vim.wo[window].winbar = 'Action Required'
     api.nvim_win_set_height(window, 12 + vim.fn.getwininfo(window)[1].winbar)
     vim.wo[window].number, vim.wo[window].relativenumber = false, false

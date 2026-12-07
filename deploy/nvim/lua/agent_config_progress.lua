@@ -38,8 +38,8 @@ function M.watch(target)
   vim.b[buffer].agent_config_human_only = true
   vim.b[buffer].agent_config_worker_logs = true
   local window
-  -- A horizontal split of the OCP leaf keeps the notes column untouched.
-  api.nvim_win_call(target.ui.winnr, function()
+  -- Keep this conversation's logs below its plan view.
+  api.nvim_win_call(target._cockpit.editor, function()
     vim.cmd('belowright split')
     window = api.nvim_get_current_win()
     api.nvim_win_set_buf(window, buffer)
