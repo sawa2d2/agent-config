@@ -117,7 +117,7 @@ Use `codex -c tui.animations=true` to explicitly restore animations for a run.
 
 Installed by `./install` (`scripts/`):
 
-- Skills from `deploy/skills/` (`a`, `delegate`, `handoff`, `takeover`, `backlog`, `loop`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
+- Skills from `deploy/skills/` (`a`, `delegate`, `handoff`, `takeover`, `backlog`, `loop`, `tweak`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
 - Agent settings and themes (`install-claude-settings`, `install-bob-settings`, `install-bob-theme`, `install-codex-theme`, `install-codex-compaction`, `install-codex-subagent-model`).
   Bob task cost is unlimited by default (`session.maxCost: 0`). The next normal
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
@@ -190,6 +190,21 @@ launcher/reference is an installation error, not permission to bypass it.
 Repository changes do not install these entries into user settings. Reinstall
 only when authorized, then start a fresh session to refresh command discovery.
 Other installed or project skills/commands with the same name can take precedence.
+
+## Explicit minor changes
+
+After a separately authorized reinstall and a fresh agent session, invoke
+`$tweak <request>` in Codex (or select `tweak` through `/skills`), or
+`/tweak <request>` in Claude Code or Bob. These use the native skill discovery
+mechanisms described above; Codex has no custom bare `/tweak` command.
+
+The skill is explicit-only: `disable-model-invocation: true` for Claude/Bob
+and `policy.allow_implicit_invocation: false` for Codex. For the invoked request
+only, it permits skipping test execution after inspecting the diff and finding
+a genuinely minor, low-risk change. The agent must report the omission and its
+reason. Behavior changes and uncertain impact require normal verification;
+other mandatory checks and existing approval boundaries remain in force.
+Repository edits alone do not install the skill or change user settings.
 
 ## Codex task coordination
 
