@@ -241,6 +241,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'action-approvals')
         self.headless_nvim([('codex', 'actions')])
 
+    def test_action_required_terminal_activation(self):
+        self.env['TASK_ACTION_FZF'] = '1'
+        self.test_action_required()
+
     def test_action_required_waiting(self):
         self.env['TASK_ACTION_CASE'] = 'waiting'
         self.test_action_required()

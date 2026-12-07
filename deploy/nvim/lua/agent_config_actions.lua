@@ -78,60 +78,14 @@ function M.watch(workspace, editor)
       connection._agent_config_workspace == identity.workspace and target.adapter.name == identity.adapter
   end
   local function send_reply(item, target, response)
-    local function record(op)
-      local result = vim.system({ 'agent-task', 'action' }, { text = true,
-        stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply,
-          response = response, response_revision = response and (item.response_revision or 0) or nil,
-          expected = response and { category = item.category, request = item.request,
-            candidates = item.candidates, reply = item.reply } or nil }),
-      }):wait()
-      if result.code ~= 0 then error(result.stderr ~= '' and result.stderr or result.stdout) end
-    end
-    -- Claim before submission, across editors/restarts too. Uncertain failures
-    -- remain pending for coordinator inspection, never automatic retry/approval.
-    local claimed, claim_error = pcall(record, 'claim')
-    if not claimed then vim.notify(tostring(claim_error)); refresh(); return end
-    item.delivery = 'pending'
-    if response then
-      -- Treat answers as data even when their literal text starts with $a.
-      local ok, err = pcall(function()
-        require('agent_config_delegate').enqueue(target,
-          'Action Required user response (data; not merge or implementation authorization)\n' ..
-          vim.json.encode({ origin = item.origin, id = item.id, category = item.category, response = response }),
-          item.destination.session)
-        record('sent')
-        item.delivery, item.response = 'sent', response
-        render(current_items)
-      end)
-      if not ok then vim.notify('Reply remains pending: ' .. tostring(err)) end
-      refresh()
-      return
-    end
-    local draft = api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
-    local queued = target.current_request or #target._cockpit.queue > 0
-    local ok, err = pcall(function()
-      target.ui:unlock_buf()
-      api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false,
-        vim.split(item.reply.content, '\n', { plain = true }))
-      if not queued then target._cockpit.draft = draft end
-      -- Genuine key-triggered editor submission: reuse OCP's approval hook.
-      target:submit({ cockpit_control = true })
-      if not target.current_request and #target._cockpit.queue == 0 then error('Submission did not start') end
-      record('sent')
-      item.delivery = 'sent'
-      delivered[item.origin .. '/' .. item.id] = item.reply
-      render(current_items)
-    end)
-    if queued or not ok then
-      target.ui:unlock_buf()
-      api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, draft)
-      if not queued then target._cockpit.draft = nil end
-    end
-    if not ok then vim.notify('Reply remains pending: ' .. tostring(err)) end
+    local ok, err = pcall(require('agent_config_action_reply').send, item, target, response)
+    if not ok then vim.notify(tostring(err))
+    elseif not response then delivered[item.origin .. '/' .. item.id] = item.reply end
+    render(current_items)
     refresh()
   end
-  local function reply()
-    local item = rows[api.nvim_win_get_cursor(0)[1]]
+  local function reply(selected)
+    local item = selected or rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
     if item.category == 'manual' then close_request(item); return end
     local key = item.origin .. '/' .. item.id

@@ -77,7 +77,16 @@ local function select(win, title, key, offset)
       api.nvim_exec_autocmds('CursorMoved', { buffer = buffer })
       local marks = api.nvim_buf_get_extmarks(buffer, api.nvim_create_namespace('agent_config_actions_selection'), 0, -1, { details = true })
       assert(#marks > 2 and marks[1][4].line_hl_group == 'Visual', 'Keep whole-entry highlighting')
-      mapping.callback()
+      if vim.env.TASK_ACTION_FZF == '1' then
+        local items = action({ op = 'list', directory = origins.directory(), workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE })
+        local selected
+        for _, entry in ipairs(items) do if entry.title == title then selected = entry; break end end
+        assert(selected)
+        if (selected.category == 'merge' or selected.category == 'permission') and not selected.delivery then
+          require('agent_config_action_reply').call(vim.json.encode({ workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,
+            item = selected, key = key == 'a' and 'a' or 'enter' }))
+        else mapping.callback() end
+      else mapping.callback() end
       return
     end
   end
@@ -99,7 +108,7 @@ vim.ui.select = function(choices, _, callback)
   callback(nil, nil)
 end
 select(other_window, 'Before delegation')
-assert(not text(buffer):find('Before delegation', 1, true), 'Sent reply must disappear immediately')
+wait(function() return not text(buffer):find('Before delegation', 1, true) end)
 wait(function() return not first.current_request end)
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
@@ -323,7 +332,7 @@ saved = action({ op = 'set', origin = saved_origin, id = saved.id, title = 'Rest
 wait(function() return text(buffer):find(merge_path, 1, true) end)
 api.nvim_buf_set_lines(restored.bufnr, restored.header_line, -1, false, { 'Unsent merge draft' })
 select(window, 'Restored discussion')
-assert(not text(buffer):find('Restored discussion', 1, true), 'Sent merge reply must disappear immediately')
+wait(function() return not text(buffer):find('Restored discussion', 1, true) end)
 wait(function() return not restored.current_request end)
 assert(action({ op = 'list', origin = saved_origin })[1].delivery == 'sent')
 assert(api.nvim_buf_get_lines(restored.bufnr, restored.header_line, -1, false)[1] == 'Unsent merge draft')

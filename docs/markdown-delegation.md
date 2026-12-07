@@ -745,6 +745,64 @@ python3 tests/test_plan_progress.py -q
 python3 tests/test_agent_task.py Tasks.test_action_required -q
 ```
 
+### Manual Action Required interface
+
+From a tmux shell, open the persistent fzf interface in the current terminal:
+
+```sh
+agent-task actions
+```
+
+This command does not create a tmux pane or window.
+
+Like `plan`, the workspace defaults to `$AGENT_CONFIG_DELEGATE_WORKSPACE` or
+`~/cockpit-workspace`; use `--workspace PATH` to override it. Conversation identities
+and their Action Required records are found automatically via the existing
+`AGENT_CONFIG_OCP_ORIGINS` environment variable, or under Neovim's state directory:
+`${XDG_STATE_HOME:-$HOME/.local/state}/${NVIM_APPNAME:-nvim}/agent-config/cockpit/origins`.
+There is no origins argument. The list
+includes all conversation adapters in that exact workspace. Run the repository's
+`bin/agent-task` directly to try it without installing anything. This requires
+fzf supporting `every(...)` and `--id-nth`; unsupported versions fail before
+opening the interface.
+
+The list refreshes every three seconds, including while another pane is focused,
+and tracks the highlighted action across reloads where it still exists. Like Neovim,
+it hides sent entries except Verify responses of `I will do it now` or persisted
+`これからやる`; pending entries
+stay visible. The same rule applies when revalidating a worker jump.
+Arrow keys and `j`/`k` select rows; other unbound characters filter within fzf.
+The preview shows the full request, choices, delivery state and registered reply.
+Category keys match the Neovim Action Required pane:
+
+- Enter / `a`: perform the displayed category action within the terminal.
+  Merge/Permit submit the registered reply through the existing editor approval
+  hook. Decide/Verify offer an fzf answer menu or terminal free-text input, and
+  Manual offers Done, No longer needed, or Cancel (the default), then optional
+  text. Existing drafts and duplicate-send checks are preserved. An action changed since display must be selected again.
+- Space: navigate only to the explicitly associated live worker, using the existing
+  exact origin/server/task/pane/PID checks. Missing, resolved or reassociated actions
+  and stale worker panes fail visibly without redirecting to another worker.
+- `H` / `L`: move to the previous / next cockpit conversation tab.
+
+Sending requires exactly one connected cockpit for that workspace on the same
+live tmux server. Discovery uses the cockpit's existing held owner lock and editor
+socket; no origin or socket argument is needed. Missing or ambiguous editors fail
+visibly without submitting anything. No Action Required pane needs to be open.
+Menus and input stay in fzf; delivery reuses the existing Neovim ACP connection
+and the shared claim/submission/approval hooks. The CLI loads its delivery helper
+directly, so an already running cockpit needs no reinstall or restart. Sending
+preserves the previous editor tab/window and leaves tmux focus in the terminal.
+Esc/Ctrl-C exits fzf and stops
+refreshing, returning to the shell in the same pane. There is no daemon, setting
+installation or Planner routing change.
+
+Focused real tmux/fzf verification (isolated server and durable fixture records,
+no model calls or user settings): `python3 tests/test_action_fzf.py -q`.
+When testing a combined snapshot with the English Decide/API change, run
+`ACTION_FZF_ENGLISH_VERIFY=1 python3 tests/test_action_fzf.py -q` to also check
+English deferral, worker jump and a subsequent `It worked` response.
+
 ## Durable Codex progress
 
 Each OCP tab automatically shows a read-only worker-log area below its chat,
