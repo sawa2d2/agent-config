@@ -14,7 +14,7 @@ class PlanCLI(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
-        self.workspace = self.base / 'workspace'
+        self.workspace = self.base / 'cockpit-workspace'
         self.workspace.mkdir()
         self.plan = self.workspace / 'plan.md'
         self.done = self.base / 'done.md'

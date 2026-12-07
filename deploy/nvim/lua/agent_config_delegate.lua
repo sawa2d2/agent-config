@@ -924,15 +924,11 @@ function M.visual(clear_context)
     end))
   end
   if not clear_context then delegate(); return end
-  local buffer = scratch({ 'Clear context and delegate? [y/N]' })
-  local function answer(yes)
-    vim.api.nvim_buf_delete(buffer, { force = true })
-    if yes then delegate() end
-  end
-  vim.keymap.set('n', 'y', function() answer(true) end, { buffer = buffer })
-  for _, key in ipairs({ 'n', '<Esc>', '<C-c>', '<CR>', 'q' }) do
-    vim.keymap.set('n', key, function() answer(false) end, { buffer = buffer })
-  end
+  vim.api.nvim_echo({ { 'Clear context and delegate? [y/N]' } }, false, {})
+  vim.cmd('redraw')
+  local ok, key = pcall(vim.fn.getcharstr)
+  vim.api.nvim_echo({ { '' } }, false, {})
+  if ok and key == 'y' then delegate() end
 end
 
 return M

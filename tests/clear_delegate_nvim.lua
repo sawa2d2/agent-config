@@ -72,22 +72,37 @@ return function(module, chat, original, keys, wait_for, messages)
     wait_for(function() return pending_poll ~= nil end)
   end
   vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '0'
-  local function confirm()
-    keys('Vj<Space>aD')
-    assert(vim.api.nvim_get_current_buf() ~= original, 'Uppercase mapping must show confirmation')
-    assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'Clear context and delegate? [y/N]' }))
-    assert(routed == 0 and prepared == 0 and sent == 0 and not cleared and not successor)
-    assert(chat.acp_connection.session_id == 'previous' and not chat.current_request)
-  end
-  confirm()
-  if scenario == 'clear-delegate-cancel' then
-    for index, key in ipairs({ 'n', '<Esc>', '<CR>' }) do
-      if index > 1 then
-        vim.api.nvim_set_current_win(chat._cockpit.editor)
-        vim.api.nvim_win_set_cursor(0, { 6, 0 })
-        confirm()
+  local function confirm(key)
+    local windows = vim.api.nvim_list_wins()
+    local getcharstr, echo = vim.fn.getcharstr, vim.api.nvim_echo
+    local prompted, reads = false, 0
+    vim.api.nvim_echo = function(chunks, history, opts)
+      if chunks[1] and chunks[1][1] == 'Clear context and delegate? [y/N]' then
+        prompted = true
+        assert(#chunks == 1 and not chunks[1][1]:find('\n', 1, true))
       end
-      keys(key)
+      return echo(chunks, history, opts)
+    end
+    vim.fn.getcharstr = function()
+      reads = reads + 1
+      assert(prompted, 'Show the command-line confirmation before reading a key')
+      assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), 'Confirmation must not create a split')
+      assert(vim.api.nvim_get_current_buf() == original)
+      assert(routed == 0 and prepared == 0 and sent == 0 and not cleared and not successor)
+      assert(chat.acp_connection.session_id == 'previous' and not chat.current_request)
+      if key == '<C-c>' then error('Vim:Interrupt') end
+      return vim.api.nvim_replace_termcodes(key, true, false, true)
+    end
+    keys('Vj<Space>aD')
+    vim.fn.getcharstr, vim.api.nvim_echo = getcharstr, echo
+    assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), 'Confirmation must not create a split')
+    assert(prompted and reads == 1, 'Read exactly one key from command-line confirmation')
+  end
+  if scenario == 'clear-delegate-cancel' then
+    for _, key in ipairs({ 'n', '<Esc>', '<C-c>', '<CR>', 'q', 'Y' }) do
+      vim.api.nvim_set_current_win(chat._cockpit.editor)
+      vim.api.nvim_win_set_cursor(0, { 6, 0 })
+      confirm(key)
       assert(vim.deep_equal(vim.api.nvim_buf_get_lines(original, 0, -1, false), before))
       assert(vim.deep_equal(vim.fn.readfile(vim.api.nvim_buf_get_name(original)), before), 'Cancel must not register section markers')
       assert(vim.deep_equal(chat.messages, history) and vim.deep_equal(chat._cockpit.queue, queue))
@@ -96,7 +111,7 @@ return function(module, chat, original, keys, wait_for, messages)
       assert(vim.fn.glob(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/*.json') == '')
     end
   else
-    keys('y')
+    confirm('y')
     if scenario == 'clear-delegate-failure' then
       wait_for(function() return table.concat(messages, '\n'):find('Context clear failed', 1, true) end)
       assert(chat.acp_connection.session_id == 'previous')

@@ -25,8 +25,7 @@ def main():
         description="Open or inspect a Markdown plan.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Paths:
-  The cockpit plan is $AGENT_CONFIG_DELEGATE_WORKSPACE/plan.md;
-  the workspace defaults to $HOME/cockpit-workspace.
+  The cockpit plan is $HOME/cockpit-workspace/plan.md.
   PLAN_FILE overrides the plan for show, path, read, inventory and add.
   Launching always uses the cockpit plan: a different PLAN_FILE is rejected,
   unless both paths resolve to the same symlink target. Unset PLAN_FILE
@@ -35,9 +34,8 @@ def main():
 Cockpit setup (run these yourself; plan does not perform setup):
   Put agent-config's plan and agent-task on PATH and have Neovim with CodeCompanion.nvim
   available. tmux is not required just to edit the plan.
-  Optionally export AGENT_CONFIG_DELEGATE_WORKSPACE=/path/to/workspace.
-  To use an existing cloud note, create a symlink in your chosen workspace:
-    workspace="${AGENT_CONFIG_DELEGATE_WORKSPACE:-$HOME/cockpit-workspace}"
+  To use an existing cloud note, create a symlink in the cockpit workspace:
+    workspace="$HOME/cockpit-workspace"
     mkdir -p "$workspace"
     ln -s /path/to/existing/cloud/plan.md "$workspace/plan.md"
   Use an unused destination for ln -s; keep the existing note in place.
@@ -58,11 +56,7 @@ Cockpit setup (run these yourself; plan does not perform setup):
     args = parser.parse_args()
     if args.no_llm and args.command is not None:
         parser.error("--no-llm requires launching plan without a subcommand")
-    workspace = Path(
-        os.environ.get(
-            "AGENT_CONFIG_DELEGATE_WORKSPACE", Path.home() / "cockpit-workspace"
-        )
-    )
+    workspace = Path.home() / "cockpit-workspace"
     cockpit_plan = workspace / "plan.md"
     plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
     try:

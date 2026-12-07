@@ -158,13 +158,13 @@ def main(mode=None, argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     if mode is None:
         parser.add_argument('mode', choices=('run', 'rows', 'jump', 'act', 'detail'))
-    parser.add_argument('--workspace', default=os.environ.get(
-        'AGENT_CONFIG_DELEGATE_WORKSPACE', Path.home() / 'cockpit-workspace'),
-        help='Cockpit workspace (default: $AGENT_CONFIG_DELEGATE_WORKSPACE or ~/cockpit-workspace)')
-    if mode is None:
+        # Internal refresh/action subprocesses retain the already resolved workspace.
+        parser.add_argument('--workspace', default=Path.home() / 'cockpit-workspace')
         parser.add_argument('--token', default='-')
         parser.add_argument('--expected', default='-')
         parser.add_argument('--key', choices=('enter', 'a', 'H', 'L'), default='enter')
+    else:
+        parser.set_defaults(workspace=Path.home() / 'cockpit-workspace')
     args = parser.parse_args(argv)
     mode = mode or args.mode
     args.workspace = str(Path(args.workspace).expanduser().resolve())

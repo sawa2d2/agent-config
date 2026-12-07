@@ -24,7 +24,7 @@ class Tasks(unittest.TestCase):
         (self.repo / 'docs').mkdir()
         (self.repo / 'scratch').mkdir()
         (self.repo / '.gitignore').write_text('scratch/\n')
-        self.workspace = self.base / 'cockpit'
+        self.workspace = self.base / 'cockpit-workspace'
         self.workspace.mkdir()
         self.env = dict(os.environ, HOME=str(self.base), PATH=str(self.base) + os.pathsep + os.environ['PATH'],
                         XDG_STATE_HOME=str(self.base / 'state'),
@@ -130,8 +130,7 @@ print('$42')
         r = dict(lines=['# Task', 'Selected task'], start=[1, 0], end=[1, 13], kind='line',
                  working_directory=str(self.repo))
         self.assertEqual(self.good(r)['path'], str(self.workspace))
-        del self.env['AGENT_CONFIG_DELEGATE_WORKSPACE']
-        (self.base / 'cockpit-workspace').mkdir()
+        self.env['AGENT_CONFIG_DELEGATE_WORKSPACE'] = str(self.base / 'ignored-workspace')
         self.assertEqual(self.good(r)['path'], str(self.base / 'cockpit-workspace'))
 
     def test_exact_character_selection(self):

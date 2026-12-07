@@ -12,7 +12,7 @@ class NoModel(unittest.TestCase):
     def test_cli_editor_with_task_addition(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            workspace = base / 'workspace'
+            workspace = base / 'cockpit-workspace'
             workspace.mkdir()
             (workspace / 'plan.md').write_text('# Original\n')
             config = base / 'init.lua'

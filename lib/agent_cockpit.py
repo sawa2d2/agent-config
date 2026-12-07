@@ -130,7 +130,7 @@ it is not blanket authorization to implement or delegate every idea.
 
 
 def workspace():
-    return directory(os.environ.get("AGENT_CONFIG_DELEGATE_WORKSPACE", "~/cockpit-workspace"))
+    return directory("~/cockpit-workspace")
 
 
 def directory(raw):

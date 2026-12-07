@@ -18,7 +18,7 @@ class Launch(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
-        self.workspace = self.base / 'workspace'
+        self.workspace = self.base / 'cockpit-workspace'
         self.workspace.mkdir()
         self.plan = self.workspace / 'plan.md'
         self.plan.write_text('# Unchanged plan\n')
@@ -80,6 +80,14 @@ elif os.environ.get('SWITCH_FAILURE'):
 
     def commands(self):
         return [json.loads(line) for line in (self.base / 'tmux.log').read_text().splitlines()]
+
+    def test_plan_path_ignores_old_workspace_override(self):
+        env = dict(self.env, AGENT_CONFIG_DELEGATE_WORKSPACE='/tmp/plan-override-control')
+        env.pop('PLAN_FILE', None)
+        result = subprocess.run([str(ROOT / 'bin/plan'), 'path'], env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(self.plan))
 
     def test_same_session_switches_without_confirmation(self):
         self.start_owner()

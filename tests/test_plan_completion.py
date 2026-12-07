@@ -23,7 +23,7 @@ class Completion(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.repo = self.base / 'repo'
         self.repo.mkdir()
-        self.workspace = self.base / 'workspace'
+        self.workspace = self.base / 'cockpit-workspace'
         self.workspace.mkdir()
         self.plan = self.workspace / 'plan.md'
         self.done = self.base / 'done.md'
@@ -731,7 +731,7 @@ git('branch', '-D', branch)
         record.write_text(json.dumps(saved))
         isolated = record.with_name('b' * 32 + '.json')
         isolated.write_text(json.dumps(dict(saved, id='b' * 32, done=str(self.done))))
-        target.parent.mkdir()
+        target.parent.mkdir(exist_ok=True)
         target.write_text('existing target\n')
         self.cli('migrate-history')
         self.cli('migrate-history')

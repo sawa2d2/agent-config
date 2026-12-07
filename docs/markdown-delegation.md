@@ -26,12 +26,14 @@ submit only that selection to its subsection conversation without confirmation b
 `AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
 selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
 `n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
-Visual-mode `<Space>aD` asks `Clear context and delegate? [y/N]`. Only `y`
+Visual-mode `<Space>aD` asks `Clear context and delegate? [y/N]` on one command-line
+row without opening a split. A single lowercase `y`
 starts an empty Planner ACP session, then submits the preserved selection through
 the same delegation flow after session creation and configuration succeed. The
 previous conversation stays live for its existing Workers and exact notification
 route; no handoff or old context is sent. A failed clear stops submission; `n` or
-Escape cancels without changing tasks, section markers, or conversations.
+Escape, Ctrl+C, Enter or `q` cancels without changing tasks, section markers, or
+conversations. The optional full send review remains separate.
 Reselecting an already bound plan task checks its explicitly associated work in
 its owning conversation through the existing continuation queue. Stalled work
 requests reconciliation; active workers, explicit pauses, human waits and uncertain
@@ -119,13 +121,12 @@ See [the short sample](markdown-delegation-sample.md). No configuration block
 is needed for a conversation. Optional `path` sets the eventual worker's
 working directory; the orchestration agent stays in the cockpit.
 
-The workspace is configurable. Its `plan.md` can be a symlink to an existing
+The workspace is fixed at `~/cockpit-workspace`. Its `plan.md` can be a symlink to an existing
 cloud note, so neither this integration nor dotfiles needs a cloud-specific path:
 
 ```bash
-export AGENT_CONFIG_DELEGATE_WORKSPACE="$HOME/cockpit-workspace" # default
-mkdir -p "$AGENT_CONFIG_DELEGATE_WORKSPACE"
-ln -s "/absolute/cloud/path/my-plan.md" "$AGENT_CONFIG_DELEGATE_WORKSPACE/plan.md"
+mkdir -p "$HOME/cockpit-workspace"
+ln -s "/absolute/cloud/path/my-plan.md" "$HOME/cockpit-workspace/plan.md"
 plan
 ```
 
@@ -786,8 +787,10 @@ agent-task actions
 
 This command does not create a tmux pane or window.
 
-Like `plan`, the workspace defaults to `$AGENT_CONFIG_DELEGATE_WORKSPACE` or
-`~/cockpit-workspace`; use `--workspace PATH` to override it. Conversation identities
+Like `plan`, the workspace is fixed at `~/cockpit-workspace`; the old
+`AGENT_CONFIG_DELEGATE_WORKSPACE` override is ignored at these public entry points,
+and `actions` accepts no workspace argument. Resolved workspace propagation inside
+the cockpit is retained. Conversation identities
 and their Action Required records are found automatically via the existing
 `AGENT_CONFIG_OCP_ORIGINS` environment variable, or under Neovim's state directory:
 `${XDG_STATE_HOME:-$HOME/.local/state}/${NVIM_APPNAME:-nvim}/agent-config/cockpit/origins`.

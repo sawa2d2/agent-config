@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Workspace(unittest.TestCase):
-    def test_default_environment_and_explicit_workspace(self):
+    def test_fixed_public_workspace_and_resolved_internal_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             origins = base / 'origins'
@@ -32,16 +32,18 @@ class Workspace(unittest.TestCase):
                                                               category='decision', request='Choose in Neovim')),
                                         capture_output=True, text=True, env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for workspace, arguments in zip(workspaces, [[], [], ['--workspace', str(workspaces[2])]]):
-                with self.subTest(workspace=workspace.name):
-                    if workspace != workspaces[0]:
-                        env['AGENT_CONFIG_DELEGATE_WORKSPACE'] = str(workspaces[1])
-                    result = subprocess.run([shutil.which('python3'), str(ROOT / 'lib/action_fzf.py'),
-                                             'rows', *arguments],
-                                            capture_output=True, text=True, env=env)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn('[decision] ' + workspace.name + ' |', result.stdout)
-                    self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+            env['AGENT_CONFIG_DELEGATE_WORKSPACE'] = str(workspaces[1])
+            for arguments, workspace in (([], workspaces[0]),
+                                         (['--workspace', str(workspaces[2])], workspaces[2])):
+                result = subprocess.run([shutil.which('python3'), str(ROOT / 'lib/action_fzf.py'),
+                                         'rows', *arguments], capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('[decision] ' + workspace.name + ' |', result.stdout)
+                self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+            result = subprocess.run([str(ROOT / 'bin/agent-task'), 'actions', '--workspace', str(workspaces[2])],
+                                    capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('unrecognized arguments: --workspace', result.stderr)
 
     def test_origins_follow_neovim_state_and_cockpit_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -55,8 +57,8 @@ class Workspace(unittest.TestCase):
                     origins = state / 'agent-config/cockpit/origins' if state else base / 'inherited'
                     origins.mkdir(parents=True)
                     origin = origins / 'owner.json'
-                    origin.write_text(json.dumps(dict(workspace=temporary, adapter='codex', session='owner')))
-                    env = dict(os.environ, HOME=temporary, AGENT_CONFIG_DELEGATE_WORKSPACE=temporary)
+                    origin.write_text(json.dumps(dict(workspace=str(base / 'cockpit-workspace'), adapter='codex', session='owner')))
+                    env = dict(os.environ, HOME=temporary, AGENT_CONFIG_DELEGATE_WORKSPACE=str(base / 'cockpit-workspace'))
                     for key in ('XDG_STATE_HOME', 'NVIM_APPNAME', 'AGENT_CONFIG_OCP_ORIGINS'):
                         env.pop(key, None)
                     env.update(settings)
@@ -77,11 +79,12 @@ class Pane(unittest.TestCase):
     def test_vim_keys_and_category_actions(self):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
             base = Path(temporary)
+            (base / 'cockpit-workspace').mkdir()
             state = base / 'state'
             origins = state / 'nvim/agent-config/cockpit/origins'
             origins.mkdir(parents=True)
             origin = origins / 'owner.json'
-            origin.write_text(json.dumps(dict(workspace=temporary, adapter='codex', session='owner')))
+            origin.write_text(json.dumps(dict(workspace=str(base / 'cockpit-workspace'), adapter='codex', session='owner')))
             socket = str(base / 'tmux')
             def tmux(*args):
                 return subprocess.check_output(['tmux', '-S', socket, *args], text=True).strip()
@@ -90,8 +93,8 @@ class Pane(unittest.TestCase):
             pane = tmux('display-message', '-p', '-t', 'test', '#{pane_id}')
             editor = tmux('split-window', '-d', '-P', '-F', '#{pane_id}')
             server = tmux('display-message', '-p', '#{pid}')
-            env = dict(os.environ, XDG_STATE_HOME=str(state), TASK_ROOT=str(ROOT), TASK_READY=str(base / 'ready'),
-                       TASK_EVENTS=str(base / 'events'), AGENT_CONFIG_DELEGATE_WORKSPACE=temporary,
+            env = dict(os.environ, HOME=temporary, XDG_STATE_HOME=str(state), TASK_ROOT=str(ROOT), TASK_READY=str(base / 'ready'),
+                       TASK_EVENTS=str(base / 'events'), AGENT_CONFIG_DELEGATE_WORKSPACE=str(base / 'cockpit-workspace'),
                        AGENT_CONFIG_OCP_ORIGINS=str(origins), TMUX=socket + ',' + server + ',0',
                        PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
             def wait(predicate):
@@ -102,7 +105,7 @@ class Pane(unittest.TestCase):
                 self.fail('Timed out\n' + tmux('capture-pane', '-p', '-t', pane) + '\nEditor:\n' + tmux('capture-pane', '-p', '-t', editor))
             editor_socket = str(base / 'nvim.sock')
             editor_command = shlex.join(['env', *[key + '=' + env[key] for key in (
-                'XDG_STATE_HOME', 'TASK_ROOT', 'TASK_READY', 'TASK_EVENTS', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'PATH')],
+                'HOME', 'XDG_STATE_HOME', 'TASK_ROOT', 'TASK_READY', 'TASK_EVENTS', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'PATH')],
                 'nvim', '-u', 'NONE', '-i', 'NONE', '--listen', editor_socket,
                 '-c', 'luafile ' + str(ROOT / 'tests/action_fzf_nvim.lua')])
             tmux('send-keys', '-t', editor, editor_command, 'Enter')
@@ -121,7 +124,7 @@ class Pane(unittest.TestCase):
             while not client.stdout.readline().startswith('%session-changed'):
                 self.assertIsNone(client.poll())
             command = shlex.join(['env', *[key + '=' + env[key] for key in (
-                'XDG_STATE_HOME', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'AGENT_CONFIG_OCP_ORIGINS')],
+                'HOME', 'XDG_STATE_HOME', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'AGENT_CONFIG_OCP_ORIGINS')],
                 str(ROOT / 'bin/agent-task'), 'actions'])
             tmux('send-keys', '-t', pane, command, 'Enter')
             def action(**request):
@@ -234,7 +237,7 @@ class Pane(unittest.TestCase):
             # The editor also rechecks the snapshot after the terminal-side check.
             expression = 'luaeval("assert(loadfile(_A[1]))().call(_A[2])", ' + json.dumps([
                 str(ROOT / 'deploy/nvim/lua/agent_config_action_reply.lua'), json.dumps(
-                dict(workspace=temporary, item=displayed, key='enter'))]) + ')'
+                dict(workspace=str(base / 'cockpit-workspace'), item=displayed, key='enter'))]) + ')'
             result = subprocess.run(['nvim', '--server', editor_socket, '--remote-expr', expression],
                                     capture_output=True, text=True, env=env)
             self.assertNotEqual(result.returncode, 0)
@@ -282,10 +285,10 @@ class Pane(unittest.TestCase):
             worker_id = 'a' * 32
             tmux('set-option', '-p', '-t', worker_pane, '@codex_delegate_task', worker_id)
             server = tmux('display-message', '-p', '-t', worker_pane, '#{pid}')
-            env = dict(os.environ, TMUX=socket + ',' + server + ',0', TERM='xterm-256color',
+            env = dict(os.environ, HOME=temporary, TMUX=socket + ',' + server + ',0', TERM='xterm-256color',
                        AGENT_CONFIG_OCP_ORIGINS=str(origins))
             origin = origins / 'owner.json'
-            origin.write_text(json.dumps(dict(workspace=temporary, adapter='codex', session='owner')))
+            origin.write_text(json.dumps(dict(workspace=str(base / 'cockpit-workspace'), adapter='codex', session='owner')))
             other = origins / 'other.json'
             other.write_text(json.dumps(dict(workspace='/another-workspace', adapter='codex', session='other')))
             refs = Path(str(origin) + '.workers')
@@ -305,11 +308,11 @@ class Pane(unittest.TestCase):
             first = action(op='set', title='First row', category='decision', request='Choose in Neovim')
             second = action(op='set', title='Worker row', category='manual', request='Inspect worker', worker=worker_id)
             action(op='set', origin=str(other), title='FOREIGN ROW', category='manual', request='Other workspace')
-            args = ['--workspace', temporary]
+            args = ['--workspace', str(base / 'cockpit-workspace')]
             pane = tmux('display-message', '-p', '-t', 'actions', '#{pane_id}')
             original_panes = tmux('list-panes', '-a', '-F', '#{pane_id}')
-            command = shlex.join(['env', 'AGENT_CONFIG_OCP_ORIGINS=' + str(origins),
-                                  'AGENT_CONFIG_DELEGATE_WORKSPACE=' + temporary,
+            (base / 'cockpit-workspace').mkdir()
+            command = shlex.join(['env', 'HOME=' + temporary, 'AGENT_CONFIG_OCP_ORIGINS=' + str(origins),
                                   str(ROOT / 'bin/agent-task'), 'actions'])
             tmux('send-keys', '-t', pane, command + "; printf '\\nACTIONS_EXITED\\n'", 'Enter')
             tmux('resize-window', '-t', 'actions', '-x', '240', '-y', '35')
