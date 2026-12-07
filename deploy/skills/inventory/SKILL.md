@@ -1,0 +1,92 @@
+---
+name: inventory
+description: Audit the current plan's assigned agent-task IDs by owning orchestrator and inspect their live cockpit state without changing it.
+---
+
+# Inventory
+
+Produce a read-only audit of the current `plan.md` and its owning cockpit.
+Inventory is observation, not authorization to resume, repair, reconcile, merge,
+or archive anything. Preserve plan buffers, queues, drafts, approvals and settings.
+Do not send messages, switch tabs, reconnect ACP, register origins, claim work,
+update progress/actions, or start/pause watchers. Report discrepancies only.
+
+## Establish the scope
+
+- Resolve the current cockpit workspace and exact `plan.md` from the supplied
+  context and existing editor/origin/task metadata. Do not choose a different
+  plan from a global task list. If ambiguous, report that limit and ask which
+  cockpit to inspect.
+- Prefer the owning Neovim server's loaded plan buffer, including unsaved edits.
+  Existing task records have `source` and `server`; the current editor context
+  may also identify the server. Use read-only RPC (`nvim --server SERVER
+  --remote-expr`) to enumerate loaded buffers by exact path and read their lines
+  with `nvim_buf_get_lines`. Do not load, save or replace buffers. If no owning
+  live buffer can be read, label the disk fallback explicitly, including the
+  failed/unavailable live observation. Never silently treat disk as current.
+- Build the complete task set from actual `<!-- agent-task:ID -->` markers on
+  plan task entries, where ID is 32 lowercase hexadecimal characters. Include
+  marked terminal, checked, withdrawn and pending entries still in this plan;
+  their state is an audit result, not a scope filter. Ignore examples in fenced
+  code, ID-less ideas, `agent-progress` comments without task markers, history,
+  other plans and workers without an explicit binding to these IDs. Deduplicate
+  repeated IDs and flag duplicate placement. An ID-less idea creates no task.
+
+## Resolve exact ownership and evidence
+
+Read only the identified records under
+`${XDG_STATE_HOME:-$HOME/.local/state}/agent-config/plan-tasks/ID.json`.
+Compare their `id` and `source` to the marker and current plan. Missing or
+conflicting records remain visible as unknown; never invent an owner or binding.
+
+Group by exact owning orchestrator origin and its workspace/adapter/ACP session,
+not by task title, nearby pane, selected tab or the inventory caller. For unbound
+plan tasks, inspect `continuation_origin`. For branch-bound tasks, verify the
+recorded repository/branch binding and explicit worker `plan_task`/`plan_tasks`
+association and `ocp_origin`, including the origin's `.workers` reference.
+Cross-check `continuation_origin` when present. Use the existing installed
+`operations/delegation.md` and repository `lib/plan_completion.py`
+(`continuation_owner`) to understand the current schema if needed; do not call
+mutation/reconciliation helpers. Follow explicit handoff evidence when present;
+disclose conflicting or unresolved ownership rather than transferring it.
+
+For each identified task, compare authoritative `progress` (state, actor,
+summary, next, authorization/scope and action references when present) with its
+plan projection and explicit worker reports/finalization evidence. Inspect only
+the exact referenced Action Required records for category, open/resolved state,
+request and owner. A worker report or process exit is not merge evidence. Flag,
+for example, a finalized worker with stale running/blocked progress, a terminal
+task still projected as pending, or a user wait whose referenced action is absent
+or resolved. Report the evidence without fixing it or granting approval.
+
+## Inspect the live cockpit
+
+Enumerate the current owning editor's open cockpit conversations/tabs, including
+idle tabs, and match their exact ACP identities to the owners above. Keep tabs
+with no scoped task as brief cockpit context, never as additional task inventory.
+Use read-only editor RPC and already loaded chat objects; inspect the installed
+cockpit/CodeCompanion APIs if necessary. Do not call origin helpers that create
+files or notification/continuation operations merely because they sound like
+snapshots. Read existing state files directly when side effects are uncertain.
+
+Distinguish these observations for each owner:
+
+- **Orchestrator execution:** current request/tool execution versus idle, closed
+  or unavailable. A live ACP process, open tab or last `running` report alone
+  does not prove active execution or substantive progress.
+- **Continuation transport:** observed watcher status/last check or pause,
+  ACP connection/session, queue counts/states and any sending reservation/error.
+  Existing `_cockpit.continuation`, `continuation_paused`, `sending`, `queue`,
+  `current_request` and `acp_connection` can supply observations. Read queue
+  metadata only; leave unsent drafts/private content untouched. A recent watcher
+  observation is not proof the timer is still running. Mark inaccessible timer
+  or transport evidence unknown rather than inferring health from task progress.
+- **Workers:** exact associated report timestamp/status, finalized receipt and
+  live process/pane evidence when available. Separate worker activity from its
+  orchestrator's activity; pane presence alone proves neither progress nor done.
+
+Report observation time and plan source (live buffer with modified flag, or disk
+fallback). Present each owning orchestrator's live state followed by its exact
+task IDs, recorded states/next actors and evidenced mismatches. Separate observed
+facts from stale records, unavailable checks and uncertainty. State explicitly
+when no marked IDs exist. Do not broaden the audit to suggest unrelated work.
