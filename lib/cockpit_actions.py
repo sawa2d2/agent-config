@@ -172,7 +172,8 @@ def command(request):
                 raise ValueError('Reply changed; refresh before sending')
             expected = None if op == 'claim' else 'pending'
             deferred = (response is not None and previous['category'] == 'verification'
-                        and previous.get('delivery') == 'sent' and previous.get('response') == 'これからやる')
+                        and previous.get('delivery') == 'sent'
+                        and previous.get('response') in ('I will do it now', 'これからやる'))
             if previous.get('delivery') != expected and not (op == 'claim' and deferred):
                 raise ValueError('Reply already pending or sent')
             record = dict(previous, delivery='pending' if op == 'claim' else 'sent')

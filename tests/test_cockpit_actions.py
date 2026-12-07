@@ -61,7 +61,7 @@ class Actions(unittest.TestCase):
             call(False, op='claim', **response)
             verify = call(op='set', origin=first, title='Deferred verification', category='verification', request='Run the real operation')
             verify_expected = {key: verify.get(key) for key in ('category', 'request', 'candidates', 'reply')}
-            activation = dict(origin=first, id=verify['id'], expected=verify_expected, response_revision=0, response='これからやる')
+            activation = dict(origin=first, id=verify['id'], expected=verify_expected, response_revision=0, response='I will do it now')
             call(op='claim', **activation)
             call(False, op='claim', **dict(activation, response_revision=1))
             call(op='sent', **activation)
@@ -69,7 +69,7 @@ class Actions(unittest.TestCase):
             # Two processes race the same new activation; only one atomic claim wins.
             activation['response_revision'] = 1
             processes = []
-            for value in ('これからやる', '動いた'):
+            for value in ('I will do it now', 'It worked'):
                 process = subprocess.Popen([str(ROOT / 'bin/agent-task'), 'action'], stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
                 process.stdin.write(json.dumps(dict(activation, op='claim', response=value)))

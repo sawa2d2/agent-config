@@ -414,7 +414,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if scenario == 'actions':
                     self.assertEqual(methods.count('session/new'), 1)
                     self.assertEqual(methods.count('session/load'), 1 if self.env.get('TASK_ACTION_CASE') == 'choices' else 2, events)
-                    self.assertEqual(methods.count('session/prompt'), 2 if self.env.get('TASK_ACTION_CASE') == 'waiting' else 7 if self.env.get('TASK_ACTION_CASE') == 'choices' else 9, events)
+                    self.assertEqual(methods.count('session/prompt'), 2 if self.env.get('TASK_ACTION_CASE') == 'waiting' else 9, events)
                     continue
                 if scenario.startswith('restart-'):
                     self.assertEqual(methods.count('session/new'), 3 if scenario == 'restart-create' else 0)

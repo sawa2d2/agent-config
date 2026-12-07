@@ -65,14 +65,10 @@ function M.watch(workspace, editor)
   end
   local refresh, render
   local current_items, delivered, waiting = {}, {}, {}
-  local function compose(target)
-    -- Append at the end of Me, keeping every existing draft byte intact.
-    local last = api.nvim_buf_line_count(target.bufnr)
-    api.nvim_win_set_cursor(target.ui.winnr, { last, #api.nvim_buf_get_lines(target.bufnr, last - 1, last, false)[1] })
-    vim.cmd('startinsert!')
-  end
   local function deferred(item)
-    return item.category == 'verification' and item.delivery == 'sent' and item.response == 'これからやる'
+    -- Keep saved deferrals from the former Japanese menu answerable.
+    return item.category == 'verification' and item.delivery == 'sent' and
+      (item.response == 'I will do it now' or item.response == 'これからやる')
   end
   local close_request
   local function ready(target, identity)
@@ -146,8 +142,8 @@ function M.watch(workspace, editor)
       if not ready(target, item.destination) then
         vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
       end
-      local candidates = item.category == 'verification' and { '動いた', 'これからやる' } or item.candidates
-      if not candidates or candidates == vim.NIL or #candidates == 0 then compose(target); return end
+      local candidates = item.category == 'verification' and { 'It worked', 'I will do it now' } or item.candidates
+      if not candidates or candidates == vim.NIL then candidates = {} end
       if item.delivery and not deferred(item) then return end
       -- Capture the owning action before asynchronous free-text input or polling.
       item = vim.deepcopy(item)
@@ -236,14 +232,13 @@ function M.watch(workspace, editor)
         vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
         local operation_row = #lines + 1
         if item.category == 'decision' then
-          table.insert(lines, 'Enter: answer in owning conversation' ..
-            (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (choose answer or Other)' or ' (free text)'))
+          table.insert(lines, 'Enter: choose answer, Other (describe), or Cancel')
           if item.candidates and item.candidates ~= vim.NIL then
             for _, candidate in ipairs(item.candidates) do table.insert(lines, 'Choice: ' .. candidate) end
           end
         elseif item.category == 'verification' then
-          table.insert(lines, 'Enter: choose 動いた, これからやる, Other (describe), Cancel')
-          if deferred(item) then table.insert(lines, 'Verification incomplete: これからやる; Enter to report a later result') end
+          table.insert(lines, 'Enter: choose It worked, I will do it now, Other (describe), Cancel')
+          if deferred(item) then table.insert(lines, 'Verification incomplete: I will do it now; Enter to report a later result') end
         elseif item.category == 'manual' then
           table.insert(lines, 'Enter: close request and report result')
         elseif item.reply and item.reply ~= vim.NIL then

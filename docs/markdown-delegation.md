@@ -601,13 +601,15 @@ Enter (or `a`) on any line of an entry acts on its exact owning conversation,
 loading its saved ACP session if necessary:
 
 - **Decide:** with registered `candidates`, offer those literal answers plus
-  **Other (describe)** and **Cancel**. Other accepts confirmed free text. With no
-  candidates, focus the ordinary OCP Me composer without replacing drafts.
-- **Verify:** offer **動いた**, **これからやる**, **Other (describe)** and **Cancel**.
+  **Other (describe)** and **Cancel**. With no candidates, offer **Other (describe)**
+  and **Cancel**. Send only a selected candidate or confirmed nonblank free text
+  to the exact owning conversation, preserving drafts. Cancel, dismissed input
+  and blank text send nothing.
+- **Verify:** offer **It worked**, **I will do it now**, **Other (describe)** and **Cancel**.
   Send only the actual selected answer or confirmed free text to the exact owning
   conversation, preserving drafts. Cancel, dismissed input and blank text send
   nothing. Delivery uses the existing durable claim/sent boundary and never resolves
-  the action. A sent **これからやる** keeps that Verify visible for a later intentional
+  the action. A sent **I will do it now** keeps that Verify visible for a later intentional
   Enter/result. Each activation atomically claims its persisted response revision;
   stale callbacks and uncertain pending deliveries cannot claim another send.
   Decide/Verify selections are JSON response data in the existing FIFO, including
@@ -661,9 +663,10 @@ switching to another worker or sending a message.
 
 Register decision `candidates` as an optional list of nonempty single-line literal
 answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`
-`set` request. Only the actual user-selected answer is sent; candidates are not
-executable registered replies.
-Omit them when free text is appropriate; omitting them on update removes old choices.
+`set` request. Only the actual user-selected candidate or confirmed nonblank free
+text is sent; candidates are not executable registered replies.
+Omit them when free text is appropriate; Enter still offers **Other (describe)**
+and **Cancel**. Omitting them on update removes old choices.
 Decide, Verify and Manual never auto-submit legacy structured replies. Omit `reply`
 for Manual; describe the operation and expected result in `request`.
 

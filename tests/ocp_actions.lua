@@ -90,12 +90,12 @@ vim.ui.select = function(choices, _, callback)
 end
 select(other_window, 'Other decision')
 assert(not second.current_request and #second._cockpit.queue == 0, 'Cancel must not submit a legacy reply')
-assert(text(buffer):find('Choice: CSV', 1, true) and text(buffer):find('(choose answer or Other)', 1, true))
+assert(text(buffer):find('Choice: CSV', 1, true) and text(buffer):find('Enter: choose answer, Other (describe), or Cancel', 1, true))
 assert(vim.deep_equal(first.messages, first_history) and vim.deep_equal(second.messages, second_history))
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
 vim.ui.select = function(choices, _, callback)
-  assert(vim.deep_equal(choices, { '動いた', 'これからやる', 'Other (describe)', 'Cancel' }))
+  assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'Other (describe)', 'Cancel' }))
   callback(nil, nil)
 end
 select(other_window, 'Before delegation')
@@ -125,8 +125,16 @@ assert(vim.deep_equal(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), before_p
 action({ op = 'resolve', origin = origin, id = pending.id, resolution = 'Withdraw isolated uncertain fixture' })
 other = action({ op = 'set', origin = other_origin, id = other.id, title = 'Other decision',
   category = 'decision', request = 'Describe your choice.' })
-wait(function() return text(buffer):find('(free text)', 1, true) end)
+wait(function() return text(buffer):find('Describe your choice.', 1, true) end)
+vim.ui.select = function(choices, _, callback)
+  assert(vim.deep_equal(choices, { 'Other (describe)', 'Cancel' }))
+  callback('Cancel', 2)
+end
 select(other_window, 'Other decision')
+vim.ui.select = function(choices, _, callback)
+  assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'Other (describe)', 'Cancel' }))
+  callback(nil, nil)
+end
 assert(not second.current_request and vim.fn.pumvisible() == 0)
 vim.cmd('stopinsert')
 
@@ -148,7 +156,7 @@ select(window, 'Before delegation')
 assert(not first.current_request and vim.deep_equal(first.messages, history), 'Verification needs actual user input')
 assert(api.nvim_get_current_win() == first.ui.winnr)
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent verification draft')
-assert(text(buffer):find('Enter: choose 動いた, これからやる, Other (describe), Cancel', 1, true))
+assert(text(buffer):find('Enter: choose It worked, I will do it now, Other (describe), Cancel', 1, true))
 assert(action({ op = 'list', origin = origin })[1].delivery == nil)
 vim.cmd('stopinsert')
 local manual_command = 'touch "' .. vim.env.TASK_BASE .. '/manual-must-not-run"'
