@@ -152,14 +152,33 @@ def command(request):
         if request.get('id') and not previous:
             raise ValueError('Unknown action ID in this conversation')
         if op in ('claim', 'sent'):
-            if not previous or previous['status'] != 'open' or not previous.get('reply'):
+            if not previous or previous['status'] != 'open':
                 raise ValueError('No explicit open reply')
-            if request.get('reply') != previous['reply']:
+            response = request.get('response')
+            if response is not None:
+                if (previous['category'] not in ('decision', 'verification')
+                        or not isinstance(response, str) or not response.strip()):
+                    raise ValueError('An explicit decision or verification response is required')
+                expected_action = {key: previous.get(key) for key in ('category', 'request', 'candidates', 'reply')}
+                if {key: (request.get('expected') or {}).get(key) for key in expected_action} != expected_action:
+                    raise ValueError('Action changed; refresh before sending')
+                # A new Enter can follow a sent deferral, but old callbacks cannot.
+                revision = previous.get('response_revision', 0)
+                if request.get('response_revision', 0) + (op == 'sent') != revision:
+                    raise ValueError('Response activation changed; refresh before sending')
+                if op == 'sent' and previous.get('response') != response:
+                    raise ValueError('Response changed; inspect pending delivery')
+            elif not previous.get('reply') or request.get('reply') != previous['reply']:
                 raise ValueError('Reply changed; refresh before sending')
             expected = None if op == 'claim' else 'pending'
-            if previous.get('delivery') != expected:
+            deferred = (response is not None and previous['category'] == 'verification'
+                        and previous.get('delivery') == 'sent' and previous.get('response') == 'これからやる')
+            if previous.get('delivery') != expected and not (op == 'claim' and deferred):
                 raise ValueError('Reply already pending or sent')
             record = dict(previous, delivery='pending' if op == 'claim' else 'sent')
+            if response is not None:
+                record['response'] = response
+                record['response_revision'] = revision + (op == 'claim')
         elif op == 'resolve':
             if not isinstance(request.get('resolution'), str) or not request['resolution'].strip():
                 raise ValueError('Describe the handled response or withdrawal in resolution')
@@ -201,8 +220,14 @@ def command(request):
                 record['candidates'] = candidates
             if reply is not None:
                 record['reply'] = reply
-                if previous and previous.get('reply') == reply and previous.get('delivery'):
+                if previous and not previous.get('response') and previous.get('reply') == reply and previous.get('delivery'):
                     record['delivery'] = previous['delivery']
+            if previous and previous.get('response') and all(
+                    record.get(key) == previous.get(key)
+                    for key in ('category', 'request', 'candidates', 'reply')):
+                record.update(response=previous['response'], delivery=previous['delivery'])
+            if previous and 'response_revision' in previous:
+                record['response_revision'] = previous['response_revision']
             if worker_id:
                 record['worker'] = worker_id
         save(path, record)

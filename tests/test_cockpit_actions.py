@@ -47,6 +47,47 @@ class Actions(unittest.TestCase):
                          request='CSV or JSON?', candidates=['CSV', 'JSON'])
             self.assertEqual(call(op='list', origin=second)[0]['candidates'], ['CSV', 'JSON'])
             self.assertNotIn('reply', other)
+            expected = {key: other.get(key) for key in ('category', 'request', 'candidates', 'reply')}
+            response = dict(origin=second, id=other['id'], response='Other free text', expected=expected)
+            call(False, op='claim', **dict(response, expected=dict(expected, request='Stale')))
+            self.assertEqual(call(op='claim', **response)['response'], 'Other free text')
+            call(False, op='claim', **response)
+            call(False, op='sent', **dict(response, response='Changed response'))
+            self.assertEqual(call(op='sent', **response)['status'], 'open')
+            refreshed = call(op='set', origin=second, id=other['id'], title='Design', category='decision',
+                             request='CSV or JSON?', candidates=['CSV', 'JSON'])
+            self.assertEqual(refreshed['response'], 'Other free text')
+            self.assertEqual(refreshed['delivery'], 'sent')
+            call(False, op='claim', **response)
+            verify = call(op='set', origin=first, title='Deferred verification', category='verification', request='Run the real operation')
+            verify_expected = {key: verify.get(key) for key in ('category', 'request', 'candidates', 'reply')}
+            activation = dict(origin=first, id=verify['id'], expected=verify_expected, response_revision=0, response='これからやる')
+            call(op='claim', **activation)
+            call(False, op='claim', **dict(activation, response_revision=1))
+            call(op='sent', **activation)
+            call(False, op='claim', **activation)
+            # Two processes race the same new activation; only one atomic claim wins.
+            activation['response_revision'] = 1
+            processes = []
+            for value in ('これからやる', '動いた'):
+                process = subprocess.Popen([str(ROOT / 'bin/agent-task'), 'action'], stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+                process.stdin.write(json.dumps(dict(activation, op='claim', response=value)))
+                process.stdin.close()
+                processes.append(process)
+            for process in processes:
+                process.wait(timeout=10)
+            self.assertEqual(sorted(process.returncode for process in processes), [0, 1])
+            for process in processes:
+                process.stdout.close()
+                process.stderr.close()
+            pending = next(value for value in call(op='list', origin=first) if value['id'] == verify['id'])
+            self.assertEqual(pending['delivery'], 'pending')
+            self.assertEqual(pending['response_revision'], 2)
+            call(False, op='claim', **dict(activation, response_revision=2))
+            call(op='sent', **dict(activation, response=pending['response']))
+            call(False, op='claim', **activation)
+            call(op='resolve', origin=first, id=verify['id'], resolution='Fixture handled deferred result')
             for invalid in ('CSV', [''], ['CSV\nJSON'], [1]):
                 call(False, op='set', origin=second, title='Design', category='decision',
                      request='Choose', candidates=invalid)
@@ -58,6 +99,9 @@ class Actions(unittest.TestCase):
             for category in ('merge', 'verification', 'manual'):
                 item = call(op='set', id=item['id'], title='Export', category=category, request='Exact operation and expected result')
                 self.assertEqual(len(listing()), 2)
+                if category != 'verification':
+                    call(False, op='claim', id=item['id'], response='Unregistered answer',
+                         expected={key: item.get(key) for key in ('category', 'request', 'candidates', 'reply')})
             self.assertEqual(item['created_at'], registered)
             reply = dict(target=first, content='Checked export: CSV contains headers and all rows.')
             item = call(op='set', id=item['id'], title='Export', category='verification',

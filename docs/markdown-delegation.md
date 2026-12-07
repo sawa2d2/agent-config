@@ -595,13 +595,19 @@ reports and logs are not action state.
 Enter (or `a`) on any line of an entry acts on its exact owning conversation,
 loading its saved ACP session if necessary:
 
-- **Decide:** focus the OCP Me composer and offer explicitly registered `candidates`
-  as completion, without selecting, sending, or replacing existing draft text.
-  With no candidates, use ordinary free text. Choose/edit an answer and submit
-  using the normal composer controls.
-- **Verify:** focus the OCP Me composer so the user can report actual results of
-  the displayed operation and expected result. Stay in the orchestrator; do not
-  switch tmux windows or prefill/submit an invented verification result.
+- **Decide:** with registered `candidates`, offer those literal answers plus
+  **Other (describe)** and **Cancel**. Other accepts confirmed free text. With no
+  candidates, focus the ordinary OCP Me composer without replacing drafts.
+- **Verify:** offer **動いた**, **これからやる**, **Other (describe)** and **Cancel**.
+  Send only the actual selected answer or confirmed free text to the exact owning
+  conversation, preserving drafts. Cancel, dismissed input and blank text send
+  nothing. Delivery uses the existing durable claim/sent boundary and never resolves
+  the action. A sent **これからやる** keeps that Verify visible for a later intentional
+  Enter/result. Each activation atomically claims its persisted response revision;
+  stale callbacks and uncertain pending deliveries cannot claim another send.
+  Decide/Verify selections are JSON response data in the existing FIFO, including
+  their exact origin/action and unchanged answer. They never invoke the editor
+  approval hook or turn an answer beginning with `$a` into approval authority.
 - **Manual:** offer **Done**, **No longer needed**, and **Cancel** for the displayed
   human-only operation. Done accepts an optional result; No longer needed accepts
   an optional reason. Never execute shell commands or submit a registered reply.
@@ -650,7 +656,8 @@ switching to another worker or sending a message.
 
 Register decision `candidates` as an optional list of nonempty single-line literal
 answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`
-`set` request. These are suggestions for user completion, never executable replies.
+`set` request. Only the actual user-selected answer is sent; candidates are not
+executable registered replies.
 Omit them when free text is appropriate; omitting them on update removes old choices.
 Decide, Verify and Manual never auto-submit legacy structured replies. Omit `reply`
 for Manual; describe the operation and expected result in `request`.

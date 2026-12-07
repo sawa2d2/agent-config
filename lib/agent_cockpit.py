@@ -68,11 +68,15 @@ and resolution. Unrelated input, worker completion, or navigation never resolves
 an item. Withdraw obsolete requests explicitly. Do not register ordinary work,
 status reports, synthetic checks already covered, or hypothetical approvals.
 Register optional decision candidates as a list of literal single-line answers
-in candidates; omit it for free text. Decide Enter focuses the owning OCP Me
-composer and offers completion without sending or replacing drafts. Verify Enter
-focuses the same composer for actual check results; it never moves to a worker
-window or submits a prewritten result. Complete executable preparation, changes
-and verification within existing authorization first. Permit is only for genuinely
+in candidates; omit it for ordinary composer free text. Decide Enter offers those
+answers plus Other (describe) and Cancel. Verify Enter offers 動いた, これからやる,
+Other (describe), and Cancel. Only the actual user selection or confirmed free
+text is delivered once to the exact owner, preserving drafts and leaving the
+action unresolved; これからやる keeps Verify available for a later intentional result.
+Selections are framed as response data, never merge/implementation authorization.
+Cancellation or
+dismissed input sends nothing. Decide/Verify never submit registered legacy replies.
+Complete executable preparation, changes and verification within existing authorization first. Permit is only for genuinely
 additional permission. Manual exposes only remaining human-only operations (such as
 saving an editor-owned plan buffer or restarting UI when necessary) and focuses
 the owning composer for results, never executes shell commands or submits

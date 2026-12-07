@@ -83,29 +83,21 @@ local function select(win, title, key, offset)
   end
   error('Action missing: ' .. title)
 end
+local ui_select = vim.ui.select
+vim.ui.select = function(choices, _, callback)
+  assert(vim.deep_equal(choices, { 'CSV', 'JSON', 'Other (describe)', 'Cancel' }))
+  callback('Cancel', 4)
+end
 select(other_window, 'Other decision')
-assert(not second.current_request and #second._cockpit.queue == 0, 'Decide must not submit even a registered legacy reply')
-assert(text(buffer):find('Choice: CSV', 1, true) and text(buffer):find('(completion candidates)', 1, true))
--- Exercise the real InsertEnter/completion path. No candidate is preselected,
--- and cancelling the menu preserves the draft rather than submitting a reply.
-local completed = false
-vim.defer_fn(function()
-  local info = vim.fn.complete_info({ 'items', 'selected' })
-  assert(vim.fn.mode() == 'i' and vim.fn.pumvisible() == 1, vim.inspect(info))
-  assert(info.selected == -1 and #info.items == 2 and info.items[1].word == 'CSV')
-  assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
-  api.nvim_feedkeys(api.nvim_replace_termcodes('<C-e><Esc>', true, false, true), 'n', false)
-  completed = true
-end, 100)
-vim.cmd('stopinsert')
-api.nvim_feedkeys('A', 'x!', false)
-wait(function() return completed end)
-assert(api.nvim_get_current_tabpage() == second._cockpit.tab and api.nvim_get_current_win() == second.ui.winnr)
+assert(not second.current_request and #second._cockpit.queue == 0, 'Cancel must not submit a legacy reply')
+assert(text(buffer):find('Choice: CSV', 1, true) and text(buffer):find('(choose answer or Other)', 1, true))
 assert(vim.deep_equal(first.messages, first_history) and vim.deep_equal(second.messages, second_history))
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
-assert(not first.current_request and not second.current_request)
-assert(text(buffer):find(heading(other, 'Decide'), 1, true))
+vim.ui.select = function(choices, _, callback)
+  assert(vim.deep_equal(choices, { '動いた', 'これからやる', 'Other (describe)', 'Cancel' }))
+  callback(nil, nil)
+end
 select(other_window, 'Before delegation')
 assert(not text(buffer):find('Before delegation', 1, true), 'Sent reply must disappear immediately')
 wait(function() return not first.current_request end)
@@ -156,7 +148,7 @@ select(window, 'Before delegation')
 assert(not first.current_request and vim.deep_equal(first.messages, history), 'Verification needs actual user input')
 assert(api.nvim_get_current_win() == first.ui.winnr)
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent verification draft')
-assert(text(buffer):find('Enter: report actual check results in owning OCP Me composer', 1, true))
+assert(text(buffer):find('Enter: choose 動いた, これからやる, Other (describe), Cancel', 1, true))
 assert(action({ op = 'list', origin = origin })[1].delivery == nil)
 vim.cmd('stopinsert')
 local manual_command = 'touch "' .. vim.env.TASK_BASE .. '/manual-must-not-run"'
@@ -335,3 +327,5 @@ action({ op = 'resolve', origin = saved_origin, id = saved.id, resolution = 'Req
 action({ op = 'resolve', origin = other_origin, id = other.id, resolution = 'Handled design choice' })
 wait(function() return text(buffer) == 'No action required.' end)
 assert(text(logs):find('no workers explicitly', 1, true), 'Preserve worker logs')
+
+vim.ui.select = ui_select

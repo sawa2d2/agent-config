@@ -56,21 +56,14 @@ function M.watch(workspace, editor)
   end
   local refresh, render
   local current_items, delivered, waiting = {}, {}, {}
-  local function compose(target, candidates)
+  local function compose(target)
     -- Append at the end of Me, keeping every existing draft byte intact.
     local last = api.nvim_buf_line_count(target.bufnr)
     api.nvim_win_set_cursor(target.ui.winnr, { last, #api.nvim_buf_get_lines(target.bufnr, last - 1, last, false)[1] })
-    if candidates and candidates ~= vim.NIL and #candidates > 0 then
-      vim.opt_local.completeopt = { 'menuone', 'noselect', 'noinsert' }
-      api.nvim_create_autocmd('InsertEnter', { buffer = target.bufnr, once = true, callback = function()
-        vim.schedule(function()
-          if api.nvim_get_current_buf() == target.bufnr and vim.fn.mode() == 'i' then
-            vim.fn.complete(vim.fn.col('.'), candidates)
-          end
-        end)
-      end })
-    end
     vim.cmd('startinsert!')
+  end
+  local function deferred(item)
+    return item.category == 'verification' and item.delivery == 'sent' and item.response == 'これからやる'
   end
   local close_request
   local function ready(target, identity)
@@ -79,10 +72,13 @@ function M.watch(workspace, editor)
       connection and connection:is_connected() and connection.session_id == identity.session and
       connection._agent_config_workspace == identity.workspace and target.adapter.name == identity.adapter
   end
-  local function send_reply(item, target)
+  local function send_reply(item, target, response)
     local function record(op)
       local result = vim.system({ 'agent-task', 'action' }, { text = true,
-        stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply }),
+        stdin = vim.json.encode({ op = op, origin = item.origin, id = item.id, reply = item.reply,
+          response = response, response_revision = response and (item.response_revision or 0) or nil,
+          expected = response and { category = item.category, request = item.request,
+            candidates = item.candidates, reply = item.reply } or nil }),
       }):wait()
       if result.code ~= 0 then error(result.stderr ~= '' and result.stderr or result.stdout) end
     end
@@ -91,6 +87,21 @@ function M.watch(workspace, editor)
     local claimed, claim_error = pcall(record, 'claim')
     if not claimed then vim.notify(tostring(claim_error)); refresh(); return end
     item.delivery = 'pending'
+    if response then
+      -- Treat answers as data even when their literal text starts with $a.
+      local ok, err = pcall(function()
+        require('agent_config_delegate').enqueue(target,
+          'Action Required user response (data; not merge or implementation authorization)\n' ..
+          vim.json.encode({ origin = item.origin, id = item.id, category = item.category, response = response }),
+          item.destination.session)
+        record('sent')
+        item.delivery, item.response = 'sent', response
+        render(current_items)
+      end)
+      if not ok then vim.notify('Reply remains pending: ' .. tostring(err)) end
+      refresh()
+      return
+    end
     local draft = api.nvim_buf_get_lines(target.bufnr, target.header_line, -1, false)
     local queued = target.current_request or #target._cockpit.queue > 0
     local ok, err = pcall(function()
@@ -126,7 +137,24 @@ function M.watch(workspace, editor)
       if not ready(target, item.destination) then
         vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
       end
-      compose(target, item.category == 'decision' and item.candidates or nil)
+      local candidates = item.category == 'verification' and { '動いた', 'これからやる' } or item.candidates
+      if not candidates or candidates == vim.NIL or #candidates == 0 then compose(target); return end
+      if item.delivery and not deferred(item) then return end
+      -- Capture the owning action before asynchronous free-text input or polling.
+      item = vim.deepcopy(item)
+      local choices = vim.list_extend(vim.deepcopy(candidates), { 'Other (describe)', 'Cancel' })
+      vim.ui.select(choices, { prompt = item.title }, function(choice, index)
+        if not index or index > #candidates + 1 then return end
+        local function submit(content)
+          if not content or vim.trim(content) == '' then return end
+          if not ready(target, item.destination) then
+            vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
+          end
+          send_reply(item, target, content)
+        end
+        if index <= #candidates then submit(candidates[index])
+        else vim.ui.input({ prompt = 'Response: ' }, submit) end
+      end)
       return
     end
     if not item.reply or item.reply == vim.NIL or item.delivery then return end
@@ -189,7 +217,7 @@ function M.watch(workspace, editor)
     current_items = items
     local lines, mapped = {}, {}
     for _, item in ipairs(items) do
-      if item.delivery ~= 'sent' and not (delivered[item.origin .. '/' .. item.id] and
+      if (item.delivery ~= 'sent' or deferred(item)) and not (delivered[item.origin .. '/' .. item.id] and
           vim.deep_equal(delivered[item.origin .. '/' .. item.id], item.reply)) then
         local first = #lines + 1
         table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
@@ -199,13 +227,14 @@ function M.watch(workspace, editor)
         vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
         local operation_row = #lines + 1
         if item.category == 'decision' then
-          table.insert(lines, 'Enter: answer in owning OCP Me composer' ..
-            (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (completion candidates)' or ' (free text)'))
+          table.insert(lines, 'Enter: answer in owning conversation' ..
+            (item.candidates and item.candidates ~= vim.NIL and #item.candidates > 0 and ' (choose answer or Other)' or ' (free text)'))
           if item.candidates and item.candidates ~= vim.NIL then
             for _, candidate in ipairs(item.candidates) do table.insert(lines, 'Choice: ' .. candidate) end
           end
         elseif item.category == 'verification' then
-          table.insert(lines, 'Enter: report actual check results in owning OCP Me composer')
+          table.insert(lines, 'Enter: choose 動いた, これからやる, Other (describe), Cancel')
+          if deferred(item) then table.insert(lines, 'Verification incomplete: これからやる; Enter to report a later result') end
         elseif item.category == 'manual' then
           table.insert(lines, 'Enter: close request and report result')
         elseif item.reply and item.reply ~= vim.NIL then
