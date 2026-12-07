@@ -16,6 +16,9 @@ function M.select_brackets(first_row, first_col, last_row, last_col)
 end
 
 function M.setup(buffer)
+  vim.keymap.set('x', '<Space>aD', function()
+    require('agent_config_delegate').visual(true)
+  end, { buffer = buffer, desc = 'Clear Planner context and delegate selection' })
   vim.keymap.set({ 'o', 'x' }, 'iw', function()
     local first = vim.fn.searchpairpos('「', '', '」', 'bnW')
     local last = vim.fn.searchpairpos('「', '', '」', 'nW')

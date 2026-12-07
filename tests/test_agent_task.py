@@ -296,6 +296,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_conversation_tabs(self):
         self.headless_nvim([('bob', 'tabs'), ('bob', 'message-boundaries')])
 
+    def test_clear_context_delegate(self):
+        self.headless_nvim([('codex', 'clear-delegate-' + case) for case in ('success', 'cancel', 'failure')])
+
     def test_saved_default_reset(self):
         self.headless_nvim([('bob', 'reset'), ('bob', 'reset-failure'), ('codex', 'reset'), ('claude', 'reset')])
 
@@ -450,8 +453,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 4, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 4 if scenario == 'tabs' else int(scenario in ('new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'panel-layout'))))
-                self.assertEqual(methods.count('session/load'), int(scenario not in ('new', 'list-failure')))
+                self.assertEqual(methods.count('session/new'), (2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'panel-layout'))))
+                self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
                 if scenario == 'approval':
@@ -462,6 +465,13 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     expected_prompts = 1
                 if scenario == 'selection-timer-ready':
                     expected_prompts = 1
+                if scenario == 'clear-delegate-success':
+                    expected_prompts = 2
+                    prompts = [event['params'] for event in events if event['method'] == 'session/prompt']
+                    self.assertEqual([prompt['sessionId'] for prompt in prompts], ['fresh', 'previous'])
+                    self.assertNotIn('Old origin report after clear', json.dumps(prompts[0]))
+                    self.assertIn('Old origin report after clear', json.dumps(prompts[1]))
+                    self.assertEqual([event['params']['sessionId'] for event in events if event['method'] == 'session/load'], ['previous', 'fresh'])
                 self.assertEqual(methods.count('session/prompt'), expected_prompts)
                 self.assertEqual(methods.count('session/cancel'), int(scenario.startswith('cancel-')))
                 for event in events:

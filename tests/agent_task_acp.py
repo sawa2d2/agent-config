@@ -94,8 +94,8 @@ for line in sys.stdin:
     elif method == 'session/new':
         model, effort = 'gpt-6.1', 'high'
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
-        if scenario == 'reset-failure' or os.environ.get('HANDOFF_CASE') == 'newfailure':
+        assert scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
+        if scenario in ('reset-failure', 'clear-delegate-failure') or os.environ.get('HANDOFF_CASE') == 'newfailure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
@@ -111,6 +111,8 @@ for line in sys.stdin:
             continue
         if scenario.startswith('restart-') and params['sessionId'] != 'previous':
             assert params['sessionId'] in section_sessions()
+            session_id = params['sessionId']
+        if scenario == 'clear-delegate-success':
             session_id = params['sessionId']
         if os.environ.get('HANDOFF_RESTART'):
             session_id = params['sessionId']

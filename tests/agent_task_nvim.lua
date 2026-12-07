@@ -804,6 +804,11 @@ vim.fn.setreg('"', 'register stays')
 vim.fn.setreg('a', 'named register stays')
 local original, original_lines = source()
 vim.api.nvim_win_set_cursor(0, { 6, 7 })
+if scenario:find('clear-delegate-', 1, true) == 1 then
+  dofile(vim.env.TASK_ROOT .. '/tests/clear_delegate_nvim.lua')(module, chat, original, keys, wait_for, messages)
+  vim.cmd('qa!')
+  return
+end
 if scenario:find('selection-timer-', 1, true) == 1 then
   dofile(vim.env.TASK_ROOT .. '/tests/selection_timer_nvim.lua')(module, chat, keys, wait_for, messages)
   vim.cmd('qa!')

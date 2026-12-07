@@ -26,6 +26,12 @@ submit only that selection to its subsection conversation without confirmation b
 `AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
 selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
 `n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
+Visual-mode `<Space>aD` asks `Clear context and delegate? [y/N]`. Only `y`
+starts an empty Planner ACP session, then submits the preserved selection through
+the same delegation flow after session creation and configuration succeed. The
+previous conversation stays live for its existing Workers and exact notification
+route; no handoff or old context is sent. A failed clear stops submission; `n` or
+Escape cancels without changing tasks, section markers, or conversations.
 Reselecting an already bound plan task checks its explicitly associated work in
 its owning conversation through the existing continuation queue. Stalled work
 requests reconciliation; active workers, explicit pauses, human waits and uncertain

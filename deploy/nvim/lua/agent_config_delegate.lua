@@ -807,7 +807,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
   end
 end
 
-function M.visual()
+function M.visual(clear_context)
   if vim.b.agent_config_human_only then
     notify('Worker logs are human-only and cannot be submitted'); return
   end
@@ -847,40 +847,81 @@ function M.visual()
   vim.cmd('normal! ' .. string.char(27))
   local last_row = b[2]
   if mode == 'v' and last_row > a[2] and end_col == 0 then last_row = last_row - 1 end
-  local routed, destination = pcall(M.route, source_buffer, a[2], last_row)
-  if not routed then notify(tostring(destination)); return end
-  target = destination
-  request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
-  local adapter = target.adapter
-  local ticket = target._cockpit.submission
-  local entry = { prompt = table.concat(selected, '\n'), adapter = adapter, state = 'Preparing', request = request }
-  table.insert(target._cockpit.queue, entry)
-  watch_queue(target)
-  local function resolve()
-    local session = target.acp_connection and target.acp_connection.session_id
-    run('prepare', { request = request }, function(task)
-      if ticket ~= target._cockpit.submission then return end
-      if task.prompt ~= table.concat(selected, '\n') then
-        failed(target, entry, 'Selection could not be represented exactly'); return
+  local function delegate()
+    local routed, destination = pcall(M.route, source_buffer, a[2], last_row)
+    if not routed then notify(tostring(destination)); return end
+    target = destination
+    request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
+    local adapter = target.adapter
+    local ticket = target._cockpit.submission
+    local entry = { prompt = table.concat(selected, '\n'), adapter = adapter, state = 'Preparing', request = request }
+    if not clear_context then
+      table.insert(target._cockpit.queue, entry)
+      watch_queue(target)
+    end
+    local function prepare()
+      local session = target.acp_connection and target.acp_connection.session_id
+      run('prepare', { request = request }, function(task)
+        if ticket ~= target._cockpit.submission then return end
+        if task.prompt ~= table.concat(selected, '\n') then
+          failed(target, entry, 'Selection could not be represented exactly'); return
+        end
+        confirm_or_send(request, task, target, adapter, session, ticket, entry)
+      end, function(err) failed(target, entry, err) end)
+    end
+    local timer = vim.uv.new_timer()
+    local attempts = 0
+    local retained, retained_ticket
+    timer:start(0, 50, vim.schedule_wrap(function()
+      -- Stopping the timer does not discard callbacks already scheduled in Neovim.
+      if timer:is_closing() then return end
+      attempts = attempts + 1
+      if ticket ~= target._cockpit.submission or
+          (retained and retained_ticket ~= retained._cockpit.submission) then
+        timer:stop(); timer:close(); return
       end
-      confirm_or_send(request, task, target, adapter, session, ticket, entry)
-    end, function(err) failed(target, entry, err) end)
+      local connection = target.acp_connection
+      if clear_context and connection and connection._agent_config_session_error then
+        timer:stop(); timer:close()
+        failed(target, entry, 'Context clear failed: ' .. connection._agent_config_session_error)
+      elseif connection and connection:is_connected() then
+        if clear_context and not retained then
+          -- Keep the exact old session alive for its workers and in-flight polls.
+          retained, retained_ticket = target, ticket
+          local ok, successor = pcall(M.stage, retained)
+          if not ok or not successor then
+            timer:stop(); timer:close()
+            failed(retained, entry, 'Context clear failed: ' .. tostring(successor)); return
+          end
+          target = successor
+          adapter, ticket = target.adapter, target._cockpit.submission
+          entry.adapter = adapter
+          return
+        end
+        timer:stop(); timer:close()
+        if clear_context then
+          local ok, err = pcall(M.activate, retained, target)
+          if not ok then failed(target, entry, 'Context clear failed: ' .. tostring(err)); return end
+          target._cockpit.handoff_staging = false
+          table.insert(target._cockpit.queue, entry)
+          watch_queue(target)
+        end
+        prepare()
+      elseif attempts >= 200 then
+        timer:stop(); timer:close(); failed(target, entry, 'Section ACP session is not ready')
+      end
+    end))
   end
-  local timer = vim.uv.new_timer()
-  local attempts = 0
-  timer:start(0, 50, vim.schedule_wrap(function()
-    -- Stopping the timer does not discard callbacks already scheduled in Neovim.
-    if timer:is_closing() then return end
-    attempts = attempts + 1
-    if ticket ~= target._cockpit.submission then
-      timer:stop(); timer:close(); return
-    end
-    if target.acp_connection and target.acp_connection:is_connected() then
-      timer:stop(); timer:close(); resolve()
-    elseif attempts >= 200 then
-      timer:stop(); timer:close(); failed(target, entry, 'Section ACP session is not ready')
-    end
-  end))
+  if not clear_context then delegate(); return end
+  local buffer = scratch({ 'Clear context and delegate? [y/N]' })
+  local function answer(yes)
+    vim.api.nvim_buf_delete(buffer, { force = true })
+    if yes then delegate() end
+  end
+  vim.keymap.set('n', 'y', function() answer(true) end, { buffer = buffer })
+  for _, key in ipairs({ 'n', '<Esc>', '<C-c>', '<CR>', 'q' }) do
+    vim.keymap.set('n', key, function() answer(false) end, { buffer = buffer })
+  end
 end
 
 return M
