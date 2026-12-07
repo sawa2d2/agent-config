@@ -786,9 +786,9 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       end
       local ok, context = pcall(require('agent_config_worker_notifications').context, target)
       if not ok then failed(target, entry, context); return end
+      entry.plan_targets = result.plan_targets
       local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)
       if not tracked then failed(target, entry, question); return end
-      entry.plan_targets = result.plan_targets
       entry.content, entry.session, entry.state = result.content .. context .. question, session, 'Queued'
       notify('Queued (' .. pending(target) .. ' pending): ' .. entry.prompt)
       vim.cmd('redrawtabline')

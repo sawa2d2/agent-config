@@ -111,6 +111,114 @@ class Progress(unittest.TestCase):
         self.assertNotIn('answer_outcome', data)
         self.assertEqual(len(data['answer_history']), 1)
 
+    def research_request(self):
+        self.set(authorized=True, origin=str(self.origin))
+        progress.answer_outcome(dict(id=self.identity, origin=str(self.origin), research_only=True,
+                                     answer='Existing behavior is sufficient.', evidence='Response in owning conversation'))
+        data = json.loads(plans.record(self.identity).read_text())
+        data['done'] = str(self.root / 'done.md')
+        plans.write(plans.record(self.identity), data)
+        return dict(id=self.identity, origin=str(self.origin), no_development=True,
+                    user_request='No development needed; close this exact selected task.')
+
+    def close_research(self, request):
+        return subprocess.run([str(ROOT / 'bin/agent-task'), 'close-research'], input=json.dumps(request),
+                              capture_output=True, text=True, timeout=20, env=dict(os.environ,
+                              PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH']))
+
+    def test_research_close_requires_exact_authorized_unbound_answer(self):
+        request = self.research_request()
+        original = json.loads(plans.record(self.identity).read_text())
+        (self.root / 'other.json').write_text(self.origin.read_text())
+        for changes in (dict(no_development=False), dict(user_request=''), dict(origin=''),
+                        dict(origin=str(self.root / 'other.json')), dict(id='ambiguous')):
+            result = self.close_research(dict(request, **changes))
+            self.assertNotEqual(result.returncode, 0)
+        for field, value in (('binding', '/binding'), ('branch', 'refs/heads/work'),
+                             ('bound_ids', [self.identity]), ('merged', True), ('receipt', {'commit': 'abc'}),
+                             ('completed', True), ('pr', {'id': 1}), ('id', 'b' * 32), ('answer_outcome', None),
+                             ('progress', {'actor': 'coordinator', 'authorized': False})):
+            plans.write(plans.record(self.identity), dict(original, **{field: value}))
+            self.assertNotEqual(self.close_research(request).returncode, 0, field)
+        plans.write(plans.record(self.identity), original)
+        result = self.close_research(request)
+        self.assertIn('owning editor unavailable', result.stdout)
+        self.assertEqual(self.source.read_text(), self.original)
+        self.assertFalse((self.root / 'done.md').exists())
+        self.assertNotIn('completed', json.loads(plans.record(self.identity).read_text()))
+
+    def test_research_close_editor_roundtrip_and_retry(self):
+        request = self.research_request()
+        server = self.root / 'editor.sock'
+        env = dict(os.environ, PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+        editor = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '--listen', str(server),
+                                   '--cmd', 'set runtimepath^=' + str(ROOT / 'deploy/nvim')],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        def lua(code):
+            result = subprocess.run(['nvim', '--server', str(server), '--remote-expr',
+                                     'luaeval(' + json.dumps(code) + ')'], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        try:
+            for _ in range(100):
+                if server.exists():
+                    break
+                time.sleep(.01)
+            data = json.loads(plans.record(self.identity).read_text())
+            data['server'] = str(server)
+            plans.write(plans.record(self.identity), data)
+            lua('vim.cmd("edit " .. ' + json.dumps(str(self.source)) + ')')
+            lua("vim.api.nvim_buf_set_lines(0, 2, 3, false, {'- neighbor unsaved'})")
+            before_live = lua("vim.json.encode(vim.api.nvim_buf_get_lines(0, 0, -1, false))")
+            result = self.close_research(request)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('unsaved edits', result.stdout)
+            self.assertEqual(self.source.read_text(), self.original)
+            self.assertEqual(lua("vim.json.encode(vim.api.nvim_buf_get_lines(0, 0, -1, false))"), before_live)
+            self.assertFalse((self.root / 'done.md').exists())
+            lua("vim.cmd('write')")
+            # Answers alone never archive; the explicit close is separate.
+            self.assertIn(self.identity, self.source.read_text())
+            self.assertFalse((self.root / 'done.md').exists())
+            lua("vim.api.nvim_buf_set_lines(0, -1, -1, false, {'- duplicate <!-- agent-task:" + self.identity + " -->'})")
+            lua("vim.cmd('write')")
+            result = self.close_research(request)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('duplicate task identity', result.stdout)
+            lua('vim.api.nvim_buf_set_lines(0, -2, -1, false, {})')
+            lua("vim.cmd('write')")
+            event = lua("vim.api.nvim_create_autocmd('BufWritePre', {buffer=0, callback=function() error('fixture write failure') end})")
+            result = self.close_research(request)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('fixture write failure', result.stdout)
+            self.assertNotIn('completed', json.loads(plans.record(self.identity).read_text()))
+            self.assertEqual((self.root / 'done.md').read_text().count(self.identity), 1)
+            lua('vim.api.nvim_del_autocmd(' + event + ')')
+            lua("vim.cmd('write')")
+            for _ in range(2):
+                result = self.close_research(request)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.source.read_text(), '- neighbor unsaved\n')
+            archived = (self.root / 'done.md').read_text()
+            self.assertEqual(archived.count(self.identity), 1)
+            self.assertIn('  user details', archived)
+            self.assertNotIn('neighbor', archived)
+            data = json.loads(plans.record(self.identity).read_text())
+            self.assertTrue(data['completed'])
+            self.assertNotIn('merged', data)
+            self.assertNotIn('binding', data)
+            self.assertEqual(data['research_closure']['user_request'], request['user_request'])
+            self.assertEqual(progress.progress(data)['state'], 'done')
+            self.assertNotEqual(self.close_research(dict(request, user_request='Different request')).returncode, 0)
+            # A research closure is never a Git finalization receipt.
+            with self.assertRaisesRegex(ValueError, 'verified merge receipt'):
+                plans.complete(self.identity)
+            snapshots = list((self.root / 'state/agent-config/plan-tasks/editor-snapshots').glob('*/before.json'))
+            self.assertTrue(any('neighbor unsaved' in json.loads(p.read_text())['plan']['buffer'] for p in snapshots))
+        finally:
+            editor.terminate()
+            editor.communicate(timeout=5)
+
     def test_withdrawal_is_explicit_and_does_not_finalize_or_archive(self):
         data = self.set(state='withdrawn', actor='none', summary='User withdrew investigation',
                         next='Do not resume without a new request')

@@ -1477,6 +1477,38 @@ rejected. The coordinator attests the research scope and actual answer; the chec
 cannot infer those from prose. Answer history remains in the task record, the plan
 is not archived, and resuming research requires explicit authorization.
 
+After the user explicitly concludes that no development is needed and closes that
+exact selected task, the owning coordinator may run `agent-task close-research`
+with JSON stdin: `id` (the single explicit plan ID), `origin` (its existing exact
+owner), `question` (the exact selected question ID), `no_development: true`, and
+`user_request` (the actual closure instruction).
+This is a separate attestation of the user's closure, never inferred from an answer,
+question delivery, worker completion, or a turn ending. Clarify ambiguous targets;
+do not supply this attestation without that explicit instruction. Normal selection
+records the prepared plan IDs on the question at `continue-question start`; later
+updates cannot add or replace that association. Mark that question answered with
+`continue-question update` (`state: done`, `actor: none`, substantive `reason`).
+Closing checks the delivered, answered question's exact origin and selected plan
+ID. This path does not require or create plan progress, continuation ownership,
+or implementation authorization. Marking the question answered alone never
+archives. Old questions without recorded plan IDs cannot retroactively acquire a
+link; reselect the exact task and answer the new question. The existing
+`answer-outcome` path remains available for research that already has explicit
+coordinator authorization and exact ownership; omit `question` for that path.
+
+Closure rejects Git bindings, branch groups, PR/merge receipts, missing answers,
+and mismatched ownership. It requires the owning editor and never falls back to
+direct file writes. The existing editor archive moves only that ID's bullet and
+children to its recorded `done.md`. Research closure declines before mutation
+if either live plan/done buffer is dirty, reporting a pending close. Explicitly
+save those edits normally, then retry; it never silently saves unrelated edits.
+The existing Git archive behavior is unchanged. Editor conflicts also stop
+closure. Retry the same `close-research` request after resolving the reported
+failure; existing archive identity checks prevent duplicate entries, including
+a partial done write. Successful closure records `research_closure` and completed
+state without a merge receipt or branch. Existing Git finalization gates remain
+unchanged for implementation tasks, including the task implementing this feature.
+
 Opt-in real provider check (isolated homes, credentials copied privately, production
 30-second timer, two independent research TODOs including inconsistent progress
 reconciled from retained authorization history, no live plan/settings writes):

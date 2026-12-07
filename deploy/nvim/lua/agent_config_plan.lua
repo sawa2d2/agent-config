@@ -253,12 +253,22 @@ function M.progress(encoded)
   return ok and result or ('error: ' .. tostring(result))
 end
 
+-- A distinct entry point fails closed with older loaded editor modules.
+function M.close_research(encoded)
+  local task = vim.json.decode(encoded)
+  task.research_close = true
+  return M.complete(vim.json.encode(task))
+end
+
 function M.complete(encoded)
   local saved
   local ok, result = pcall(function()
     local task = vim.json.decode(encoded)
     if task.source == task.done then error('plan and done must be different files') end
     local plan, done = buffer(task.source), buffer(task.done)
+    if task.research_close and (vim.bo[plan].modified or vim.bo[done].modified) then
+      error('Research close pending: plan/done have unsaved edits; explicitly save them and retry close-research')
+    end
     local original_plan, original_done = content(plan), content(done)
     local process = vim.system({ 'agent-task', 'archive' }, {
       text = true, stdin = vim.json.encode({ id = task.id, plan = original_plan, done = original_done }),

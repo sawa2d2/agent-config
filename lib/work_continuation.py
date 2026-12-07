@@ -647,6 +647,15 @@ def recipient_command(api, action, request, name, handoff):
                     raise ValueError('Question requires selected text')
                 value = dict(id=identity, origin=name, text=text, state='sending', delivery='sending', actor='coordinator',
                              reason='Selected request delivery in flight or uncertain', scope='answer/investigate only')
+                targets = request.get('plan_targets', [])
+                if not isinstance(targets, list) or any(not isinstance(i, str) for i in targets) or len(set(targets)) != len(targets):
+                    raise ValueError('Selected question requires distinct exact plan IDs')
+                for task_id in targets:
+                    task = api.read(plans.record(task_id, create=False))
+                    if task.get('id') != task_id:
+                        raise ValueError('Selected question plan identity mismatch')
+                value['plan_targets'] = targets
+
             else:
                 if not previous or previous['origin'] != name:
                     raise ValueError('Unknown question for this origin')

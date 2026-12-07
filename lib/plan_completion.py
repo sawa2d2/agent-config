@@ -174,8 +174,8 @@ def validate_delegation(task_id, cwd=None):
     expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
     if common != expected:
         raise ValueError('selected task targets a different repository')
-    if data.get('merged') or data.get('binding'):
-        raise ValueError('selected task is already bound or merged; inspect agent-task list')
+    if data.get('merged') or data.get('binding') or data.get('completed'):
+        raise ValueError('selected task is already bound, merged or completed; inspect agent-task list')
     # Do not launch a worker whose identity exists only in an unsaved buffer.
     marker = ' <!-- agent-task:' + task_id + ' -->'
     if sum(line.endswith(marker) for line in read_text(Path(data['source'])).splitlines()) != 1:
@@ -296,8 +296,8 @@ def bind(task_id, cwd=None):
                 raise ValueError('selected task targets a different repository')
             if data.get('binding') and data['binding'] != str(binding):
                 raise ValueError('selected task is already bound to another branch')
-            if data.get('merged'):
-                raise ValueError('selected task was already merged')
+            if data.get('merged') or data.get('completed'):
+                raise ValueError('selected task was already merged or completed')
         for data in tasks:
             data.update(binding=str(binding), branch=branch)
             if len(ids) > 1:

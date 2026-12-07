@@ -48,7 +48,65 @@ def answer_outcome(request):
         return data
 
 
+def close_research(request):
+    """Attest an explicit user closure of one answered, unbound investigation.
+
+    The owning editor supplies current content and the existing archive retry
+    protocol. Never fall back to disk when that editor is unavailable.
+    """
+    if (request.get('no_development') is not True or not request.get('origin') or
+            not isinstance(request.get('user_request'), str) or not request['user_request'].strip()):
+        raise ValueError('Research closure requires explicit no-development approval and the exact user request/origin')
+    with plans.locked():
+        path = plans.record(request['id'], create=False)
+        data = json.loads(path.read_text())
+        owner = cockpit_actions.origin(request)
+        if data.get('id') != request['id'] or (data.get('continuation_origin') not in (None, owner)):
+            raise ValueError('Research closure requires the exact plan ID and existing continuation owner')
+        if any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
+            raise ValueError('Research closure cannot archive Git-bound tasks; use existing finalization')
+        closure = dict(origin=owner, no_development=True, user_request=request['user_request'])
+        question_id = request.get('question')
+        if question_id is not None:
+            questions = cockpit_actions.read(Path(owner + '.actions') / '.questions')
+            question = questions.get(question_id, {})
+            if (question.get('id') != question_id or question.get('origin') != owner or
+                    data['id'] not in question.get('plan_targets', []) or
+                    question.get('scope') != 'answer/investigate only' or
+                    question.get('state') != 'done' or question.get('actor') != 'none' or
+                    question.get('delivery') != 'delivered' or not question.get('reason')):
+                raise ValueError('Research closure requires the exact answered selected question and plan ID')
+            closure['question'] = question_id
+
+        if data.get('completed'):
+            if data.get('research_closure') != closure:
+                raise ValueError('Task already completed with different closure evidence')
+            return dict(id=data['id'], completed=True)
+        if question_id is None:
+            if owner != data.get('continuation_origin') or not answered(data):
+                raise ValueError('Research closure requires an explicit read-only answer outcome and owner')
+            previous = data.get('progress') or {}
+            if previous.get('authorized') is not True or previous.get('actor') != 'coordinator':
+                raise ValueError('Research closure requires existing explicit coordinator authorization')
+        if not data.get('server') or not Path(data['server']).exists():
+            raise ValueError('Research closure: owning editor unavailable; reopen/reselect the task and retry; plan untouched')
+        expression = "luaeval(\"require('agent_config_plan').close_research(_A)\", " + json.dumps(json.dumps(data)) + ')'
+        result = subprocess.run(['nvim', '--server', data['server'], '--remote-expr', expression],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode or result.stdout.strip() != 'ok':
+            raise ValueError('Research editor completion failed; retry close-research: ' + result.stdout + result.stderr)
+        data['research_closure'] = closure
+        data['completed'] = True
+        # Retain the answer in history; completed records no longer project an
+        # answer-only state or qualify for resuming the investigation.
+        data.pop('answer_outcome', None)
+        plans.write(path, data)
+        return dict(id=data['id'], completed=True)
+
+
 def progress(data):
+    if data.get('completed') and data.get('research_closure'):
+        return dict(state='done', actor='none', summary=data['research_closure']['user_request'], next='None', actions=[])
     value = dict(data['progress'])
     if answered(data):
         return dict(state='answered', actor='none', summary=data['answer_outcome']['answer'], next='None', actions=[])

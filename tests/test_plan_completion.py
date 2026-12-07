@@ -101,6 +101,99 @@ git('branch', '-D', branch)
         self.cli('bind', data['id'])
         return data
 
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim unavailable')
+    def test_selected_question_closes_research_without_progress_preseed(self):
+        self.start_editor()
+        self.lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
+        request, data = self.selected(server=str(self.base / 'nvim.sock'))
+        self.lua("require('agent_config_plan').mark(vim.json.decode(" + json.dumps(json.dumps(request)) +
+                 "), vim.json.decode(" + json.dumps(json.dumps(data)) + "))")
+        origin = self.base / 'origin.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='research')))
+        # The actual selection hook uses the prepared send result's exact plan
+        # targets. Stub only conversation lookup, not question storage or CLI.
+        self.lua("(function() package.loaded.agent_config_worker_notifications = {origin=function() return " + json.dumps(str(origin)) + " end} end)()")
+        self.lua("(function() _G.entry = {plan_targets={" + json.dumps(data['id']) + "}} end)()")
+        self.lua("require('agent_config_continuation').selection({}, _G.entry, 'Investigate selected task')")
+        self.lua('_G.entry.claim()')
+        self.lua('_G.entry.complete()')
+        questions = json.loads(Path(str(origin) + '.actions/.questions').read_text())
+        question = next(iter(questions))
+        self.assertEqual(questions[question].get('plan_targets'), [data['id']])
+        record = self.base / 'state/agent-config/plan-tasks' / (data['id'] + '.json')
+        def question_update():
+            result = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--ocp', 'continue-question'],
+                                    input=json.dumps(dict(origin=str(origin), id=question, op='update',
+                                    state='done', actor='none', reason='Existing behavior is sufficient; no development needed.',
+                                    plan_targets=['e' * 32])),
+                                    env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        close = dict(id=data['id'], origin=str(origin), question=question, no_development=True,
+                     user_request='Close this selected investigation; no development needed.')
+        self.cli('close-research', data=close, ok=False)  # no answer yet
+        question_update()
+        # Updating the answer cannot retarget the original selection.
+        self.assertEqual(json.loads(Path(str(origin) + '.actions/.questions').read_text())[question]['plan_targets'], [data['id']])
+        saved = json.loads(record.read_text())
+        self.assertNotIn('progress', saved)
+        self.assertNotIn('continuation_origin', saved)
+        self.assertNotIn('answer_outcome', saved)
+        self.assertIn(data['id'], self.plan.read_text())
+        self.assertNotIn(data['id'], self.done.read_text())
+        self.cli('close-research', data=dict(close, question='f' * 32), ok=False)
+        original_record = record.read_text()
+        for changes in (dict(binding='/fixture/bound'), dict(continuation_origin='/different/origin.json')):
+            record.write_text(json.dumps(dict(saved, **changes)))
+            self.cli('close-research', data=close, ok=False)
+        record.write_text(original_record)
+        other = self.base / 'other-origin.json'
+        other.write_text(origin.read_text())
+        self.cli('close-research', data=dict(close, origin=str(other)), ok=False)
+        # A valid selected question cannot close another existing plan ID.
+        other_id = 'e' * 32
+        other_record = record.with_name(other_id + '.json')
+        other_record.write_text(json.dumps(dict(saved, id=other_id)))
+        self.cli('close-research', data=dict(close, id=other_id), ok=False)
+        # Reject dirty done as well as dirty plan, without touching either side.
+        self.lua("vim.fn.bufload(vim.fn.bufadd(" + json.dumps(str(self.done)) + "))")
+        b = 'vim.fn.bufnr(' + json.dumps(str(self.done)) + ')'
+        self.lua("vim.api.nvim_buf_set_lines(" + b + ", -1, -1, false, {'unrelated unsaved done'})")
+        before = self.plan.read_text(), self.done.read_text()
+        plan_live = self.lua('vim.json.encode(vim.api.nvim_buf_get_lines(vim.fn.bufnr(' + json.dumps(str(self.plan)) + '), 0, -1, false))')
+        live = self.lua('vim.json.encode(vim.api.nvim_buf_get_lines(' + b + ', 0, -1, false))')
+        rejected = self.cli('close-research', data=close, ok=False)
+        self.assertIn('unsaved edits', rejected.stdout)
+        self.assertEqual((self.plan.read_text(), self.done.read_text()), before)
+        self.assertEqual(self.lua('vim.json.encode(vim.api.nvim_buf_get_lines(vim.fn.bufnr(' + json.dumps(str(self.plan)) + '), 0, -1, false))'), plan_live)
+        self.assertEqual(self.lua('vim.json.encode(vim.api.nvim_buf_get_lines(' + b + ', 0, -1, false))'), live)
+        self.assertNotIn('completed', json.loads(record.read_text()))
+        self.lua("vim.api.nvim_buf_call(" + b + ", function() vim.cmd('write') end)")
+        self.cli('close-research', data=close)
+        self.cli('close-research', data=close)
+        self.assertNotIn(data['id'], self.plan.read_text())
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        self.assertIn('  details', self.done.read_text())
+        self.assertIn('unrelated unsaved done', self.done.read_text())
+        saved = json.loads(record.read_text())
+        self.assertTrue(saved['completed'])
+        self.assertNotIn('progress', saved)
+        self.assertNotIn('continuation_origin', saved)
+        self.assertNotIn('binding', saved)
+        self.assertNotIn('merged', saved)
+
+    def test_closed_research_cannot_be_bound_for_development(self):
+        _, data = self.selected()
+        self.mark(data)
+        path = self.base / 'state/agent-config/plan-tasks' / (data['id'] + '.json')
+        saved = json.loads(path.read_text())
+        saved.update(completed=True, research_closure=dict(no_development=True))
+        path.write_text(json.dumps(saved))
+        result = self.cli('bind', data['id'], ok=False)
+        self.assertIn('completed', result.stdout)
+        self.assertNotIn('binding', json.loads(path.read_text()))
+        result = self.cli('complete', data['id'], ok=False)
+        self.assertIn('verified merge receipt', result.stdout)
+
     def test_default_push_deny_refuses_finish_and_allows_feature_push(self):
         self.plan.write_text(f'# Repository\n```agent-target\npath: {self.repo}\npush: deny\n```\n- task\n')
         lines = self.plan.read_text().splitlines()

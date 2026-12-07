@@ -67,14 +67,16 @@ local research_scope = 'Use the existing read-only investigation flow, including
   'One human Enter uses the existing structured reply path, including connection readiness; registration, polling and delivery state are not approval. ' ..
   'After receiving that exact human approval, inspect current action/worker/Git evidence, resolve the handled Permit, and start the scoped implementation delegation once without asking for the same permission again. ' ..
   'If launch or delivery is uncertain, reconcile the existing worker before retrying; never launch a duplicate. Preserve drafts, exact ownership, actual execution permissions, and separate merge/install/settings authority. ' ..
-  'For pure research questions, supply the answer without inventing an implementation Permit. '
+  'For pure research questions, supply the answer without inventing an implementation Permit. ' ..
+  'Only after the user explicitly concludes no development is needed and closes one exact unbound selected plan task, mark this exact selected question answered with continue-question, then use agent-task close-research JSON with its exact plan id, question ID, origin, no_development=true and user_request quoting that closure instruction. The question must have recorded that plan ID at selection; never invent a link or add execution authorization. ' ..
+  'An answer or question-done status alone never authorizes archival; clarify ambiguous closure targets and keep Git-bound work on its existing finalization path. '
 
 -- Track the selected request separately from authorization to implement it.
 function M.selection(target, entry, text)
   entry.selected_request = true
   local origin = require('agent_config_worker_notifications').origin(target)
   local id = vim.fn.sha256(origin .. tostring(vim.uv.hrtime())):sub(1, 32)
-  local request = { origin = origin, id = id }
+  local request = { origin = origin, id = id, plan_targets = vim.deepcopy(entry.plan_targets or {}) }
   entry.claim = function() call('continue-question', vim.tbl_extend('force', request, { op = 'start', text = text })) end
   entry.complete = function() call('continue-question', vim.tbl_extend('force', request, { op = 'delivered' })) end
   return '\nSelected request awaiting an answer: ' .. vim.json.encode(request) ..
