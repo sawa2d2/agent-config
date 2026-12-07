@@ -36,6 +36,16 @@ chat work, use :CockpitScope chat when idle with an empty queue, or a new conver
 A scope choice identifies the target, never grants implementation permission. Do not
 ask for the same approval again when the selected task is already authorized.
 If the referent is ambiguous, clarify before launch.
+For implementation-oriented requests scoped to research/discussion, use the existing
+read-only investigation flow, with a read-only delegate when appropriate. Once a
+concrete implementation scope and executable verification plan are ready and execution
+is not already authorized, the exact owning orchestrator must expose one implementation Permit with a structured reply
+approving that scope and delegation. Reuse its action ID and existing plan binding;
+do not invent a binding for an unbound follow-up. After the human reply, inspect
+current action/worker/Git evidence and delegate once without a second permission
+request. Reconcile uncertain launches before retrying. Pure research questions do
+not require implementation Permits. Preserve actual execution permissions and
+separate merge/install/settings authority.
 Do not omit --plan-task to turn selected plan work into an unbound worker. For other
 agents, explicitly instruct the worker to run `agent-task bind ID`. After exact merge
 approval, finalize with `agent-task finish` and the usual gfinish arguments;

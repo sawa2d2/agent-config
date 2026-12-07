@@ -8,6 +8,17 @@ local function call(action, request)
   return vim.json.decode(result.stdout)
 end
 
+-- Shared by initial selections and continuation turns; records themselves grant no authority.
+local research_scope = 'Use the existing read-only investigation flow, including a read-only delegate when appropriate; do not launch an implementation worker before execution authorization. ' ..
+  'For an implementation-oriented request initially limited to research/discussion, first produce a concrete implementation scope and executable verification plan. ' ..
+  'If execution is not already authorized, the exact owning orchestrator must list its Action Required entries and set or update one implementation Permit (category=permission) for that scope. ' ..
+  'Register a structured reply with target equal to the exact owning origin, task identifying the scoped implementation, and literal content naming that exact task and approving that scope, verification, and implementation delegation. ' ..
+  'Include only an existing explicit plan binding; never create a binding for an unbound follow-up. Keep the question blocked with actor=user and actions=[that Permit ID] while awaiting the human reply. ' ..
+  'One human Enter uses the existing structured reply path, including connection readiness; registration, polling and delivery state are not approval. ' ..
+  'After receiving that exact human approval, inspect current action/worker/Git evidence, resolve the handled Permit, and start the scoped implementation delegation once without asking for the same permission again. ' ..
+  'If launch or delivery is uncertain, reconcile the existing worker before retrying; never launch a duplicate. Preserve drafts, exact ownership, actual execution permissions, and separate merge/install/settings authority. ' ..
+  'For pure research questions, supply the answer without inventing an implementation Permit. '
+
 -- Track the selected request separately from authorization to implement it.
 function M.selection(target, entry, text)
   entry.selected_request = true
@@ -17,7 +28,7 @@ function M.selection(target, entry, text)
   entry.claim = function() call('continue-question', vim.tbl_extend('force', request, { op = 'start', text = text })) end
   entry.complete = function() call('continue-question', vim.tbl_extend('force', request, { op = 'delivered' })) end
   return '\nSelected request awaiting an answer: ' .. vim.json.encode(request) ..
-    '\nThis record authorizes answering/investigating only, never implementation, delegation, or merge. ' ..
+    '\nThis record authorizes answering/investigating only, never implementation or merge. ' .. research_scope ..
     'Answer the substantive selected request even when an approval skill is loaded. ' ..
     'Once answered, use codex-delegate --ocp continue-question with JSON stdin: ' ..
     vim.json.encode({ origin = origin, id = id, op = 'update', state = 'done', actor = 'none', reason = 'Describe the answer supplied' }) ..
@@ -198,7 +209,7 @@ function M.watch(target, plan, watch_queue)
             'Use agent-task progress for the exact plan ID: after verified original execution authority record scope=execute, authorized=true, and the exact origin. ' ..
             'Missing evidence or blocked progress requires concrete owning-coordinator reconciliation: inspect the named blocker, execute authorized remedies, or expose the precise human-only input as Action Required and reference it in progress. Do not repeat an unchanged blocked note or request generic approval. Active dependencies remain tracked while independent work continues. Finish only through existing authorized completion paths; never infer completion or invent approval. ' ..
             'For an already answered unbound read-only research plan, use agent-task answer-outcome JSON with its exact id/origin, research_only=true, answer and evidence of the response supplied. This records an answer only, never implementation completion or archival. ' ..
-            'For question items, answer/investigate only and explicitly mark the question done or blocked with continue-question; implementation requires separate user authorization. ' ..
+            'For question items, answer/investigate only and explicitly mark the question done or blocked with continue-question; implementation requires separate user authorization. ' .. research_scope ..
             'For inherited question/progress updates and report reviews, keep the item origin and pass recipient=' .. origin .. '. ' ..
             'Record reviewed report revisions and the actual next actor/state. This request grants no new authority.'
           local analysis_ok, analysis = pcall(require('agent_config_recovery').prompt, state)

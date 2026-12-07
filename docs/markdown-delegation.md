@@ -614,6 +614,18 @@ additional authorization, never a repeat of permission already granted. Manual a
 no automatic command execution. Preserve live buffers; do not use disk-write
 fallbacks to bypass editor ownership or socket/permission boundaries.
 
+Implementation-oriented selections initially limited to research/discussion use the
+existing read-only investigation flow, including a read-only delegate when appropriate.
+After producing a concrete implementation scope and executable verification plan,
+if execution is not already authorized, the exact owning orchestrator lists its
+actions and registers or updates one implementation Permit with a structured reply
+naming that scope, verification and delegation. Keep the selected question blocked on that action ID until the human
+reply; pure research answers do not require an implementation Permit. On receipt,
+recheck action/worker/Git evidence, resolve the handled action and delegate once
+without a second permission request. Reconcile uncertain launches before retrying.
+Retain only explicit existing plan bindings; unbound follow-ups remain unbound.
+This adds no merge, install or settings authority and changes no runtime permissions.
+
 Existing drafts are preserved, including edits made while a connection loads.
 One Enter activation retains the exact registered Merge/Permit reply until its owning
 connection is ready. Changes to the reply, category or destination, withdrawal, or

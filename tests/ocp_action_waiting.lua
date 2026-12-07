@@ -42,7 +42,37 @@ local function prompts()
 end
 local notice, notify = {}, vim.notify
 vim.notify = function(message) table.insert(notice, message) end
-local item = permit('Warm reply')
+-- Deterministic investigation result: exercise the existing question/action lifecycle,
+-- not an LLM's ability to decide scope or launch a real implementation worker.
+local entry = {}
+local selected = require('agent_config_continuation').selection(first, entry,
+  'Investigate adding CSV export before deciding whether to implement it.')
+assert(selected:find('read-only delegate when appropriate', 1, true))
+assert(selected:find('concrete implementation scope and executable verification plan', 1, true))
+assert(selected:find('one implementation Permit', 1, true))
+assert(selected:find('without asking for the same permission again', 1, true))
+assert(not selected:find('never implementation, delegation, or merge', 1, true))
+entry.claim(); entry.complete()
+local function question()
+  local records = vim.json.decode(table.concat(vim.fn.readfile(origin .. '.actions/.questions'), '\n'))
+  local _, record = next(records)
+  return record
+end
+local question_id = question().id
+local item = action({ op = 'set', origin = origin, title = 'CSV export implementation', category = 'permission',
+  request = 'Investigation found the export handler. Implement CSV escaping there and verify quoted cells with the focused export test?',
+  reply = { target = origin, task = 'CSV export implementation',
+    content = 'Approve CSV export implementation: implement CSV escaping in the export handler and verify quoted cells with the focused export test. Start implementation delegation for this scope.' } })
+local function update_question(state, actor, actions)
+  local result = vim.system({ 'codex-delegate', '--ocp', 'continue-question' }, { text = true,
+    stdin = vim.json.encode({ op = 'update', origin = origin, id = question_id, state = state, actor = actor,
+      reason = 'Concrete CSV scope and verification supplied; implementation requires the scoped human reply', actions = actions }) }):wait()
+  assert(result.code == 0, result.stderr)
+end
+update_question('blocked', 'user', { item.id })
+assert(question().actions[1] == item.id and question().scope == 'answer/investigate only')
+assert(#action({ op = 'list', origin = origin }) == 1)
+assert(item.worker == nil and item.plan == nil, 'Investigation must not invent a worker or plan binding')
 wait(function() return text(buffer):find(item.title, 1, true) end)
 select(item.title, '<Space>')
 assert(table.concat(notice, '\n'):find('No explicitly associated worker', 1, true), 'Space must report absent association')
@@ -63,7 +93,11 @@ assert(prompts()[1].sessionId == connection.session_id and prompts()[1].prompt[1
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Draft edited while waiting')
 assert(action({ op = 'list', origin = origin })[1].delivery == 'sent')
 assert(not text(buffer):find(item.title, 1, true))
-action({ op = 'resolve', origin = origin, id = item.id, resolution = 'Fixture handled' })
+assert(question().state == 'blocked', 'Transport must not claim the owner handled approval')
+-- Simulate the owner's handling separately: sending itself never resolves approval.
+action({ op = 'resolve', origin = origin, id = item.id, resolution = 'Fixture owner handled exact scoped human reply' })
+update_question('done', 'none')
+assert(question().state == 'done')
 -- Changes, withdrawal and another editor's uncertain claim cancel retained activation.
 for _, change in ipairs({ 'reply', 'resolved', 'claimed' }) do
   item = permit('Cancel ' .. change)
