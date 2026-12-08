@@ -16,6 +16,8 @@ function M.select_brackets(first_row, first_col, last_row, last_col)
 end
 
 function M.setup(buffer)
+  vim.keymap.set('x', '<Space>af', M.manual_visual,
+    { buffer = buffer, desc = 'Confirm manual completion of one Git-unbound task' })
   vim.keymap.set('x', '<Space>ad', function()
     require('agent_config_delegate').visual(true)
   end, { buffer = buffer, desc = 'Clear Planner context and delegate selection' })
@@ -262,6 +264,54 @@ function M.close_research(encoded)
   return M.complete(vim.json.encode(task))
 end
 
+function M.manual_archive(encoded)
+  local task = vim.json.decode(encoded)
+  task.manual_close = true
+  return M.complete(vim.json.encode(task))
+end
+
+function M.manual_visual()
+  local ok, err = pcall(function()
+    local mode = vim.fn.mode()
+    if mode ~= 'v' and mode ~= 'V' then error('Select one task in character or line Visual mode') end
+    local first, last = vim.fn.getpos('v'), vim.fn.getpos('.')
+    if first[4] ~= 0 or last[4] ~= 0 then error('Virtual-column selection is unsupported') end
+    local options = { type = mode, exclusive = vim.o.selection == 'exclusive', eol = true }
+    local positions = vim.fn.getregionpos(first, last, options)
+    local selected = vim.fn.getregion(first, last, options)
+    local b = vim.api.nvim_get_current_buf()
+    local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+    local a, z = positions[1][1], positions[#positions][2]
+    local col = math.min(a[3] - 1, #lines[a[2]])
+    local request = { lines = lines, start = { a[2] - 1, col },
+      ['end'] = { z[2] - 1, (#positions == 1 and col or 0) + #selected[#selected] },
+      kind = mode == 'V' and 'line' or 'character', source = vim.api.nvim_buf_get_name(b),
+      server = vim.v.servername ~= '' and vim.v.servername or vim.fn.serverstart() }
+    vim.cmd('normal! ' .. string.char(27))
+    local process = vim.system({ 'agent-task', 'manual-prepare' }, {
+      text = true, stdin = vim.json.encode(request),
+    }):wait()
+    local task = vim.json.decode(process.stdout)
+    if process.code ~= 0 then error(task.error or process.stderr) end
+    local done = buffer(task.done)
+    if vim.bo[b].modified or vim.bo[done].modified then error('Manual completion pending: plan/done have unsaved edits; explicitly save and retry') end
+    check_disk(b)
+    check_disk(done)
+    if vim.fn.confirm('Manually complete this task and its children?\n' .. lines[task.start + 1], '&Complete\n&Cancel', 2) ~= 1 then return end
+    M.mark(request, task)
+    vim.system({ 'agent-task', 'manual-complete' }, {
+      text = true, stdin = vim.json.encode({ task = task, confirmed = true }),
+    }, function(result)
+      vim.schedule(function()
+        vim.notify(result.code == 0 and 'Manual completion finished' or
+          ('Manual completion pending: ' .. result.stdout .. result.stderr),
+          result.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
+      end)
+    end)
+  end)
+  if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
+end
+
 function M.complete(encoded)
   local saved
   local ok, result = pcall(function()
@@ -270,6 +320,9 @@ function M.complete(encoded)
     local plan, done = buffer(task.source), buffer(task.done)
     if task.research_close and (vim.bo[plan].modified or vim.bo[done].modified) then
       error('Research close pending: plan/done have unsaved edits; explicitly save them and retry close-research')
+    end
+    if task.manual_close and (vim.bo[plan].modified or vim.bo[done].modified) then
+      error('Manual completion pending: plan/done have unsaved edits; explicitly save and retry')
     end
     local original_plan, original_done = content(plan), content(done)
     local process = vim.system({ 'agent-task', 'archive' }, {

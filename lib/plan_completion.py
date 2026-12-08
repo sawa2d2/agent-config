@@ -99,6 +99,60 @@ def done_path():
     return Path(os.environ.get('DONE_FILE', str(Path.home() / 'cockpit-workspace/done.md'))).resolve()
 
 
+def manual_unbound(data):
+    if any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
+        raise ValueError('Manual completion cannot archive Git-bound tasks; use existing finalization')
+
+
+def manual_prepare(request):
+    from agent_cockpit import workspace
+    from agent_target import scopes
+    task = selection(request, workspace(), scopes(request['lines'])[3])
+    if not isinstance(task, dict):
+        raise ValueError('Manual completion requires exactly one plan task')
+    task['id'] = task['id'] or uuid.uuid4().hex
+    path = record(task['id'], create=False)
+    if path.exists():
+        previous = json.loads(path.read_text())
+        manual_unbound(previous)
+        if previous['source'] != task['source'] or previous['done'] != str(done_path()):
+            raise ValueError('Manual completion identity belongs to another plan/done')
+        if previous.get('completed'):
+            raise ValueError('Task already completed')
+    task['done'] = str(done_path())
+    return task
+
+
+def manual_complete(request):
+    if request.get('confirmed') is not True:
+        raise ValueError('Manual completion requires explicit confirmation')
+    with locked():
+        task = request.get('task')
+        if task is None:
+            task = json.loads(record(request['id'], create=False).read_text())
+        path = record(task['id'])
+        data = json.loads(path.read_text()) if path.exists() else dict(task)
+        manual_unbound(data)
+        if any(data.get(key) != task.get(key) for key in ('id', 'source', 'done')):
+            raise ValueError('Manual completion identity changed')
+        if data.get('completed'):
+            if not data.get('manual_completion'):
+                raise ValueError('Task already completed by another path')
+            return dict(id=data['id'], completed=True)
+        if not task.get('server') or not Path(task['server']).exists():
+            raise ValueError('Manual completion: owning editor unavailable; reselect and retry')
+        data['server'] = task['server']
+        write(path, data)
+        expression = "luaeval(\"require('agent_config_plan').manual_archive(_A)\", " + json.dumps(json.dumps(data)) + ')'
+        result = subprocess.run(['nvim', '--server', data['server'], '--remote-expr', expression],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode or result.stdout.strip() != 'ok':
+            raise ValueError('Manual completion pending; resolve editor failure and reselect/retry: ' + result.stdout + result.stderr)
+        data.update(manual_completion=True, completed=True)
+        write(path, data)
+        return dict(id=data['id'], completed=True)
+
+
 def migrate_history(source=None):
     """Copy before retargeting pending records; never move or delete history."""
     target = done_path()

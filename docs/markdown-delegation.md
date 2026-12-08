@@ -1552,6 +1552,21 @@ a partial done write. Successful closure records `research_closure` and complete
 state without a merge receipt or branch. Existing Git finalization gates remain
 unchanged for implementation tasks, including the task implementing this feature.
 
+In `plan.md`, Visual `<Space>af` manually completes exactly one Git-unbound
+top-level task and its children after an explicit confirmation (Cancel is the
+default). Selecting a child selects its owning task. Multiple tasks, Git bindings,
+branch groups, PR/merge receipts and dirty live plan/done buffers are rejected
+without editing them. This direct human operation does not require a research
+answer or grant Git finalization approval. It uses the owning editor's existing
+archive, snapshots and identity-based retry protocol; no disk-only fallback is
+available. On a write failure, preserve/reconcile the reported editor state,
+explicitly save any intended edits, then retry the same ID with
+`printf '%s\n' '{"id":"TASK_ID","confirmed":true}' | agent-task manual-complete`.
+Alternatively, if the original item remains in the clean plan, reselect it with
+`<Space>af`. Retrying cannot append a second copy to done; conflicting archived
+content remains blocked. A successful manual completion records
+`manual_completion` and `completed`, without a Git receipt.
+
 Opt-in real provider check (isolated homes, credentials copied privately, production
 30-second timer, two independent research TODOs including inconsistent progress
 reconciled from retained authorization history, no live plan/settings writes):
