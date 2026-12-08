@@ -232,7 +232,15 @@ Omit reply when the user must provide an answer; never infer it from prose or
 simulate the human reply key via claim/sent. Sending never resolves an action.
 Retain the returned id
 and use set with that id for updates. Resolve only after handling that item's
-response, with op=resolve, origin, id and resolution describing the outcome.
+response or confirming it is obsolete, with op=resolve, origin, id and resolution
+describing the outcome or concrete withdrawal reason.
+When direct user chat changes a premise, reconcile your own open Action Required
+entries using agent-task action with JSON on stdin: list by the original origin;
+use set with that origin and retained id to update the same entry if still needed,
+or resolve with that origin, id and a concrete withdrawal reason if confirmed obsolete.
+Flag Planner-owned entries to that Planner with the original origin, ID and reason;
+do not update or resolve them yourself. A premise change does not grant permission
+or merge approval; preserve all existing approval boundaries.
 Include open action IDs in your report so the originating agent can handle
 responses there and update/resolve the same entries without duplicating them.
 Unrelated input and worker status do not resolve actions. No origin means no
