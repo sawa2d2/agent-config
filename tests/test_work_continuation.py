@@ -202,6 +202,36 @@ class Continuation(unittest.TestCase):
         self.call('continue-question', op='delivered', id=identity)
         self.assertEqual(self.call()['items'], [], 'transport completion cannot reopen an answered question')
 
+    def test_research_defect_waits_on_one_unbound_implementation_permit(self):
+        self.worker['finalized'] = dict(commit='f'*40)
+        self.save(self.ledger, self.worker)
+        identity = '2'*32
+        self.call('continue-question', op='start', id=identity, text='Why does selection lose its scope?')
+        self.call('continue-question', op='delivered', id=identity)
+        request = dict(op='set', origin=str(self.origin), category='permission',
+                       title='Preserve selected scope',
+                       request='Selection drops scope. Permit preserving it; verify with python3 tests/test_scope.py -q, expected pass.',
+                       reply=dict(target=str(self.origin), task='Preserve selected scope',
+                                  content='Authorize implementation and verification: Preserve selected scope.'))
+        action = api.command(request)
+        updated = api.command(dict(request, id=action['id']))
+        self.assertEqual(updated['id'], action['id'])
+        self.assertEqual(len(api.command(dict(op='list', origin=str(self.origin)))), 1)
+        progress = self.call('continue-question', op='update', id=identity,
+                             state='blocked', actor='user', actions=[action['id']],
+                             reason='Concrete defect requires implementation authorization')
+        self.assertEqual(progress['actions'], [action['id']])
+        self.assertFalse(progress.get('plan_targets'))
+        self.assertNotIn('worker', action)
+        for _ in range(2):
+            self.assertEqual(self.call()['items'], [], 'open Permit must stop automatic question replay')
+        api.command(dict(op='resolve', origin=str(self.origin), id=action['id'],
+                         resolution='User authorized the exact scoped implementation'))
+        self.assertEqual(self.call()['items'][0]['question'], identity)
+        self.call('continue-question', op='update', id=identity, state='pending',
+                  actor='coordinator', reason='Continue the now-authorized implementation')
+        self.assertEqual(api.command(dict(op='list', origin=str(self.origin))), [])
+
     def test_reviewed_unbound_progress_and_presentation(self):
         self.worker['notifications'][0]['review'] = dict(reported_at='one')
         self.worker['coordinator_progress'] = dict(state='pending', actor='coordinator', next='Recover completion record')

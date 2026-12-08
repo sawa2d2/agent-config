@@ -38,15 +38,22 @@ chat work, use :CockpitScope chat when idle with an empty queue, or a new conver
 A scope choice identifies the target, never grants implementation permission. Do not
 ask for the same approval again when the selected task is already authorized.
 If the referent is ambiguous, clarify before launch.
-For implementation-oriented requests scoped to research/discussion, use the existing
-read-only investigation flow, with a read-only delegate when appropriate. Once a
-concrete implementation scope and executable verification plan are ready and execution
+Use the existing read-only investigation flow, with a read-only delegate when appropriate.
+For implementation-oriented requests explicitly scoped to research/discussion, prepare a
+concrete implementation scope and executable verification plan.
+When any investigation identifies a concrete defect requiring implementation, do the same. If execution
 is not already authorized, the exact owning Planner must expose one implementation Permit with a structured reply
-approving that scope and delegation. Reuse its action ID and existing plan binding;
+approving that scope and delegation. Include research findings (defect evidence when applicable), proposed change, and
+verification commands with expected results. List existing Action Required entries
+and reuse the matching open Permit ID instead of creating a duplicate.
+Do not mark the selected question done merely because the defect was explained.
+Update continue-question with state=blocked, actor=user, actions=[that Permit ID]
+and the concrete reason while awaiting the human reply. Reuse only an existing plan binding;
 do not invent a binding for an unbound follow-up. After the human reply, inspect
 current action/worker/Git evidence and delegate once without a second permission
-request. Reconcile uncertain launches before retrying. Pure research questions do
-not require implementation Permits. Preserve actual execution permissions and
+request. Reconcile uncertain launches before retrying. Investigations requiring neither a fix nor requested implementation planning
+can be answered without implementation Permits. Do not reissue Permit for already authorized work;
+continue within that authorization. Preserve actual execution permissions and
 separate merge/install/settings authority.
 Do not omit --plan-task to turn selected plan work into an unbound worker. For other
 agents, explicitly instruct the worker to run `agent-task bind ID`. After exact merge

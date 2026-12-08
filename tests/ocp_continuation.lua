@@ -331,6 +331,16 @@ return function(chat, native_notify)
   local skill = table.concat(vim.fn.readfile(vim.env.TASK_ROOT .. '/deploy/skills/a/SKILL.md'), '\n')
   local entry = { prompt = question, adapter = chat.adapter, session = chat.acp_connection.session_id, state = 'Queued' }
   entry.content = question .. '\n<skill>\n' .. skill .. '\n</skill>\n' .. continuation.selection(chat, entry, question)
+  local function assert_research_permit(content)
+    assert(content:find('For implementation-oriented requests explicitly scoped to research/discussion', 1, true))
+    assert(content:find('When any investigation identifies a concrete defect requiring implementation', 1, true))
+    assert(content:find('Do not mark the selected question done merely because the defect was explained', 1, true))
+    assert(content:find('state=blocked, actor=user, actions=[that Permit ID]', 1, true))
+    assert(content:find('verification commands with expected results', 1, true))
+    assert(content:find('Do not reissue Permit for already authorized work', 1, true))
+    assert(content:find('For investigations requiring neither a fix nor requested implementation planning, supply the answer', 1, true))
+  end
+  assert_research_permit(entry.content)
   table.insert(chat._cockpit.queue, entry)
   queues[chat](chat)
   wait(function() return prompts() == 6 and not chat.current_request and #chat._cockpit.queue == 0 end)
@@ -348,6 +358,12 @@ return function(chat, native_notify)
   local cursor = api.nvim_win_get_cursor(window)
   tick()
   wait(function() return prompts() == 7 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  local latest_prompt
+  for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+    local event = vim.json.decode(line)
+    if event.method == 'session/prompt' then latest_prompt = vim.json.encode(event.params) end
+  end
+  assert_research_permit(latest_prompt)
   assert(api.nvim_get_current_tabpage() == tab and api.nvim_get_current_win() == window)
   assert(vim.deep_equal(cursor, api.nvim_win_get_cursor(window)), 'hidden checker moved cursor')
   assert(chat._cockpit.continuation.checked and chat._cockpit.continuation.actor:find('coordinator', 1, true))

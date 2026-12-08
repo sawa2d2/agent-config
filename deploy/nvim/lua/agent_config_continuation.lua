@@ -60,14 +60,14 @@ end
 
 -- Shared by initial selections and continuation turns; records themselves grant no authority.
 local research_scope = 'Use the existing read-only investigation flow, including a read-only delegate when appropriate; do not launch an implementation worker before execution authorization. ' ..
-  'For an implementation-oriented request initially limited to research/discussion, first produce a concrete implementation scope and executable verification plan. ' ..
-  'If execution is not already authorized, the exact owning orchestrator must list its Action Required entries and set or update one implementation Permit (category=permission) for that scope. ' ..
+  'For implementation-oriented requests explicitly scoped to research/discussion, first produce a concrete implementation scope and executable verification plan. When any investigation identifies a concrete defect requiring implementation, do the same. ' ..
+  'If execution is not already authorized, the exact owning orchestrator must list its Action Required entries and set or update one implementation Permit (category=permission) for that scope, including research findings (defect evidence when applicable), proposed change, and verification commands with expected results. Reuse the matching open Permit ID instead of creating a duplicate. ' ..
   'Register a structured reply with target equal to the exact owning origin, task identifying the scoped implementation, and literal content naming that exact task and approving that scope, verification, and implementation delegation. ' ..
-  'Include only an existing explicit plan binding; never create a binding for an unbound follow-up. Keep the question blocked with actor=user and actions=[that Permit ID] while awaiting the human reply. ' ..
+  'Include only an existing explicit plan binding; never create a binding for an unbound follow-up. Do not mark the selected question done merely because the defect was explained. Update continue-question with state=blocked, actor=user, actions=[that Permit ID] while awaiting the human reply. ' ..
   'One human Enter uses the existing structured reply path, including connection readiness; registration, polling and delivery state are not approval. ' ..
   'After receiving that exact human approval, inspect current action/worker/Git evidence, resolve the handled Permit, and start the scoped implementation delegation once without asking for the same permission again. ' ..
   'If launch or delivery is uncertain, reconcile the existing worker before retrying; never launch a duplicate. Preserve drafts, exact ownership, actual execution permissions, and separate merge/install/settings authority. ' ..
-  'For pure research questions, supply the answer without inventing an implementation Permit. ' ..
+  'For investigations requiring neither a fix nor requested implementation planning, supply the answer without inventing an implementation Permit. Do not reissue Permit for already authorized work; continue within that authorization. ' ..
   'Only after the user explicitly concludes no development is needed and closes one exact unbound selected plan task, mark this exact selected question answered with continue-question, then use agent-task close-research JSON with its exact plan id, question ID, origin, no_development=true and user_request quoting that closure instruction. The question must have recorded that plan ID at selection; never invent a link or add execution authorization. ' ..
   'An answer or question-done status alone never authorizes archival; clarify ambiguous closure targets and keep Git-bound work on its existing finalization path. '
 
@@ -82,7 +82,7 @@ function M.selection(target, entry, text)
   return '\nSelected request awaiting an answer: ' .. vim.json.encode(request) ..
     '\nThis record authorizes answering/investigating only, never implementation or merge. ' .. research_scope ..
     'Answer the substantive selected request even when an approval skill is loaded. ' ..
-    'Once answered, use codex-delegate --ocp continue-question with JSON stdin: ' ..
+    'Once answered with no implementation permission outstanding, use codex-delegate --ocp continue-question with JSON stdin: ' ..
     vim.json.encode({ origin = origin, id = id, op = 'update', state = 'done', actor = 'none', reason = 'Describe the answer supplied' }) ..
     '. If human input is required, register a concrete Action Required first, then update state=blocked, actor=user, actions=[its ID], and reason. Otherwise continue the investigation. ' ..
     'A successful model turn alone does not establish that the question was answered.'
