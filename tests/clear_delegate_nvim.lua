@@ -1,11 +1,16 @@
 return function(module, chat, original, keys, wait_for, messages)
   local scenario = vim.env.ACP_SCENARIO
   local normal = scenario == 'clear-delegate-normal'
+  local single_confirmation = vim.env.TASK_CLEAR_REVIEW == '1'
+  local normal_review = vim.env.TASK_NORMAL_REVIEW == '1'
   local source = vim.api.nvim_buf_get_lines(original, 0, -1, false)
   original = vim.fn.bufnr(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
   vim.api.nvim_win_set_buf(0, original)
   vim.api.nvim_buf_set_lines(original, 0, -1, false, source)
   vim.api.nvim_buf_set_lines(original, 5, -1, false, { '- selected 日本語', '  child details' })
+  if single_confirmation then
+    vim.api.nvim_buf_set_lines(original, 7, -1, false, { '- second TODO' })
+  end
   if scenario == 'clear-delegate-cancel' then
     -- A section selection would register an ocp marker if routing ran early.
     vim.api.nvim_buf_set_lines(original, 0, 1, false, { '## Target' })
@@ -14,6 +19,7 @@ return function(module, chat, original, keys, wait_for, messages)
   vim.api.nvim_win_set_cursor(0, { 6, 0 })
   local before = vim.api.nvim_buf_get_lines(original, 0, -1, false)
   local history, queue = vim.deepcopy(chat.messages), vim.deepcopy(chat._cockpit.queue)
+  local original_label = chat._cockpit.label
   local route, stage, activate, system = module.route, module.stage, module.activate, vim.system
   local routed, prepared, sent, cleared = 0, 0, 0, false
   local successor, pending_poll
@@ -47,7 +53,8 @@ return function(module, chat, original, keys, wait_for, messages)
       if command[2] == 'prepare' then prepared = prepared + 1 else sent = sent + 1 end
       local request = vim.json.decode(opts.stdin).request
       assert(vim.deep_equal(request.lines, before), 'Keep the original source snapshot')
-      assert(vim.deep_equal(request.start, { 5, 0 }) and vim.deep_equal(request['end'], { 6, 15 }))
+      assert(vim.deep_equal(request.start, { 5, 0 }) and
+        vim.deep_equal(request['end'], single_confirmation and { 7, 13 } or { 6, 15 }))
     elseif scenario == 'clear-delegate-success' and command[1] == 'codex-delegate' and
         command[2] == '--ocp' and command[3] == 'poll' and vim.json.decode(opts.stdin).origin == origin then
       -- Complete an old-origin poll only after the fresh session is activated.
@@ -73,7 +80,7 @@ return function(module, chat, original, keys, wait_for, messages)
     assert(result.code == 0, result.stderr)
     wait_for(function() return pending_poll ~= nil end)
   end
-  vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '0'
+  vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = (single_confirmation or normal_review) and '1' or '0'
   local function confirm(key)
     local windows = vim.api.nvim_list_wins()
     local getcharstr, echo = vim.fn.getcharstr, vim.api.nvim_echo
@@ -95,7 +102,7 @@ return function(module, chat, original, keys, wait_for, messages)
       if key == '<C-c>' then error('Vim:Interrupt') end
       return vim.api.nvim_replace_termcodes(key, true, false, true)
     end
-    keys('Vj<Space>ad')
+    keys(single_confirmation and 'V2j<Space>ad' or 'Vj<Space>ad')
     vim.fn.getcharstr, vim.api.nvim_echo = getcharstr, echo
     assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), 'Confirmation must not create a split')
     assert(prompted and reads == 1, 'Read exactly one key from command-line confirmation')
@@ -105,6 +112,13 @@ return function(module, chat, original, keys, wait_for, messages)
     vim.fn.getcharstr = function() error('Normal delegation must not ask to clear context') end
     keys('Vj<Space>aD')
     vim.fn.getcharstr = getcharstr
+    if normal_review then
+      wait_for(function()
+        return (vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] or ''):find('Send to cockpit?', 1, true)
+      end)
+      assert(sent == 0 and vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Normal opt-in review must wait for acceptance')
+      keys('<CR>')
+    end
     wait_for(function() return sent == 1 and vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
     assert(routed == 1 and prepared == 1 and not cleared and not successor)
     assert(chat.acp_connection.session_id == 'previous')
@@ -134,11 +148,28 @@ return function(module, chat, original, keys, wait_for, messages)
     else
       wait_for(function() return sent == 1 and vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not successor.current_request end)
       assert(cleared and routed == 1 and prepared == 1 and sent == 1)
+      assert(successor._cockpit.label == original_label)
+      assert(chat._cockpit.label == (original_label or 'Source') .. ' (' .. chat._cockpit.number .. ')')
       local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
       assert(logged:find('- selected 日本語\n  child details', 1, true), logged)
       assert(not logged:find('Previous workspace', 1, true), 'Old context must not reach the fresh session')
       local saved = vim.fn.readfile(vim.api.nvim_buf_get_name(original))
       assert(saved[6]:find('agent-task:', 1, true) and saved[7] == before[7], 'Retain selected task identity and details')
+      if single_confirmation then
+        local first_id = saved[6]:match('agent%-task:([%da-f]+)')
+        local second_id = saved[8]:match('agent%-task:([%da-f]+)')
+        assert(first_id and second_id and first_id ~= second_id, 'Save distinct IDs for both new top-level TODOs')
+        for _, id in ipairs({ first_id, second_id }) do
+          assert(vim.fn.filereadable(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. id .. '.json') == 1)
+        end
+        assert(logged:find('- selected 日本語\n  child details\n- second TODO', 1, true), 'Send the selection as one payload')
+        for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
+          if vim.api.nvim_buf_is_loaded(buffer) then
+            assert(not (vim.api.nvim_buf_get_lines(buffer, 0, 1, false)[1] or ''):find('Send to cockpit?', 1, true),
+              'Clear confirmation must bypass the optional send preview')
+          end
+        end
+      end
       assert(#successor._cockpit.queue == 0)
       local association = vim.fn.stdpath('state') .. '/agent-config/cockpit/defaults/' ..
         vim.fn.sha256('codex') .. '/' .. vim.fn.sha256(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE) .. '.json'

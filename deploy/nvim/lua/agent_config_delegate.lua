@@ -321,7 +321,7 @@ function M.activate(source, successor)
   if default_chat == source then default_chat = successor end
   for key, target in pairs(routes) do if target == source then routes[key] = successor end end
   successor._cockpit.label = source._cockpit.label
-  source._cockpit.label = (source._cockpit.label or 'Source') .. ' (retained)'
+  source._cockpit.label = (source._cockpit.label or 'Source') .. ' (' .. source._cockpit.number .. ')'
   if vim.api.nvim_get_current_tabpage() == source._cockpit.tab then
     select_tab(successor._cockpit.tab)
     vim.api.nvim_set_current_win(successor._cockpit.editor)
@@ -807,10 +807,10 @@ function M.route_existing(target, result)
   end
 end
 
-local function confirm_or_send(request, task, target, adapter, session, ticket, entry)
+local function confirm_or_send(request, task, target, adapter, session, ticket, entry, clear_confirmed)
   local buffer
   local consumed = false
-  local reviewing = vim.env.AGENT_CONFIG_DELEGATE_CONFIRM == '1'
+  local reviewing = not clear_confirmed and vim.env.AGENT_CONFIG_DELEGATE_CONFIRM == '1'
   local function answer(yes)
     if consumed then return end
     consumed = true
@@ -942,7 +942,7 @@ function M.visual(clear_context)
         if task.prompt ~= table.concat(selected, '\n') then
           failed(target, entry, 'Selection could not be represented exactly'); return
         end
-        confirm_or_send(request, task, target, adapter, session, ticket, entry)
+        confirm_or_send(request, task, target, adapter, session, ticket, entry, clear_context)
       end, function(err) failed(target, entry, err) end)
     end
     local timer = vim.uv.new_timer()

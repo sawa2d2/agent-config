@@ -38,11 +38,13 @@ Plan-buffer visual-mode `<Space>ad` asks `Clear context and delegate? [Y/n]` on 
 row without opening a split. Enter or a single lowercase `y`
 starts an empty Planner ACP session, then submits the preserved selection through
 the same delegation flow after session creation and configuration succeed. The
-previous conversation stays live for its existing Workers and exact notification
+previous conversation stays live with its numeric conversation index suffix (for
+example, `(1)`) for its existing Workers and exact notification
 route; no handoff or old context is sent. A failed clear stops submission; `n`,
 Escape, Ctrl+C, `q` and other unrecognized keys cancel without changing tasks,
 section markers, or conversations. These buffer-local mappings preserve general Dotfiles mappings
-outside the plan. The optional full send review remains separate.
+outside the plan. Accepting the clear confirmation skips the optional full send
+review even with `AGENT_CONFIG_DELEGATE_CONFIRM=1`; normal `<Space>aD` retains it.
 Reselecting an already bound plan task checks its explicitly associated work in
 its owning conversation through the existing continuation queue. Stalled work
 requests reconciliation; active workers, explicit pauses, human waits and uncertain
@@ -492,7 +494,7 @@ Use `command -v plan` to check the active entry point.
 
 ## Delivery and verification limits
 
-With `AGENT_CONFIG_DELEGATE_CONFIRM=1`, the preview shows the entire selected
+For normal delegation with `AGENT_CONFIG_DELEGATE_CONFIRM=1`, the preview shows the entire selected
 text, conversation label, adapter, ACP session ID, CodeCompanion buffer,
 canonical path, Git routing/authorization, branch, downstream tmux session and
 source lines. Submission (automatic by default, or Enter/`y`/`yes` with confirmation enabled)

@@ -308,6 +308,11 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['TASK_CLEAR_CONFIRM'] = '<CR>'
         self.headless_nvim([('codex', 'clear-delegate-success')])
 
+    def test_clear_context_delegate_single_confirmation(self):
+        self.env['TASK_CLEAR_CONFIRM'] = '<CR>'
+        self.env['TASK_CLEAR_REVIEW'] = '1'
+        self.headless_nvim([('codex', 'clear-delegate-success')])
+
     def test_plan_delegate_mappings(self):
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  str(ROOT / 'tests/plan_delegate_mappings.lua')],
@@ -315,6 +320,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_plan_normal_delegate(self):
+        self.headless_nvim([('codex', 'clear-delegate-normal')])
+
+    def test_plan_normal_delegate_review(self):
+        self.env['TASK_NORMAL_REVIEW'] = '1'
         self.headless_nvim([('codex', 'clear-delegate-normal')])
 
     def test_saved_default_reset(self):
