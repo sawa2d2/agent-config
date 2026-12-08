@@ -135,9 +135,6 @@ def main():
             import plan_progress
             print(json.dumps(plan_progress.close_research(json.load(sys.stdin)), ensure_ascii=False))
             return 0
-        if action in ("actions", "actions-status"):
-            import action_fzf
-            return action_fzf.main("status" if action == "actions-status" else "open", sys.argv[2:])
         if action == "action" and len(sys.argv) == 2:
             print(json.dumps(cockpit_actions.command(json.load(sys.stdin)), ensure_ascii=False))
             return 0
@@ -156,7 +153,7 @@ def main():
         if action == "edit" and sys.argv[2:] in ([], ["--no-llm"]):
             return edit(no_llm="--no-llm" in sys.argv[2:])
         require(action in ("prepare", "send") and len(sys.argv) == 2,
-                "Usage: agent-task actions | actions-status | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
+                "Usage: agent-task action-web --workspace PATH | plan-web | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
             print(json.dumps({"cancelled": True}))

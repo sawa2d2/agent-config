@@ -1,6 +1,12 @@
 -- Normal Action Required keys, real CLI records and real ACP fixture prompts.
 local api = vim.api
 local module = require('agent_config_delegate')
+local open = module.open
+module.open = function(...)
+  local target = open(...)
+  require('agent_config_actions').watch(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, target.ui.winnr)
+  return target
+end
 local origins = require('agent_config_progress')
 local first = module.open()
 local function wait(test) assert(vim.wait(7000, test, 20), 'Waiting action timed out') end

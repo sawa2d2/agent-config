@@ -637,8 +637,6 @@ function M.open(fresh, section_key, resume_origin)
   colors()
   local group = vim.api.nvim_create_augroup('AgentCockpitTabs', { clear = true })
   vim.api.nvim_create_autocmd('ColorScheme', { group = group, callback = colors })
-  require('agent_config_actions').watch(workspace, chat.ui.winnr)
-  require('agent_config_progress').watch(chat)
   _G.AgentCockpitNew = M.new
   _G.AgentCockpitTabline = M.tabline
   vim.o.tabline = '%!v:lua.AgentCockpitTabline()'
@@ -786,7 +784,6 @@ function M.start()
       setup_plan()
     end
     local editor = vim.api.nvim_get_current_win()
-    require('agent_config_actions').watch(workspace, editor)
     if vim.fn.exists(':CockpitPause') == 0 then
       vim.api.nvim_create_user_command('CockpitPause', function()
         require('agent_config_continuation').pause(plan_buffer, true)

@@ -11,11 +11,32 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_target import read_view, path_inventory
 from agent_cockpit import plan_text, plan_add
+import worker_log
 
 
 def read_text(path):
     with path.open(encoding="utf-8", newline="") as stream:
         return stream.read()
+
+
+def print_worker_logs(task_id):
+    command = Path(__file__).resolve().with_name('codex-delegate')
+    result = subprocess.run([str(command), *(['--log', task_id] if task_id else ['--list'])],
+                            capture_output=True, text=True)
+    if result.returncode:
+        sys.stderr.write(result.stderr)
+        return result.returncode
+    data = json.loads(result.stdout)
+    if task_id:
+        print('\n'.join(data))
+    elif not data:
+        print('No workers recorded in this repository.')
+    else:
+        for task in data:
+            print(f"\n{task['branch']} [{(task.get('report') or {}).get('state', 'unreported')}]\n"
+                  f"Task: {task['id']}")
+            print('\n'.join(worker_log.render(task)))
+    return 0
 
 
 def main():
@@ -53,6 +74,8 @@ Cockpit setup (run these yourself; plan does not perform setup):
     commands.add_parser("inventory", help="Report visible agent-target paths, original source lines and existence as JSON.")
     add = commands.add_parser("add", help="Append an item under Uncategorized through the owning editor.")
     add.add_argument("text")
+    logs = commands.add_parser("worker-log", help="Print saved Worker logs in this repository, without opening an editor or calling a model.")
+    logs.add_argument("task_id", nargs="?", help="Show only this exact Worker task ID; otherwise show all recorded Workers.")
     args = parser.parse_args()
     if args.no_llm and args.command is not None:
         parser.error("--no-llm requires launching plan without a subcommand")
@@ -60,7 +83,9 @@ Cockpit setup (run these yourself; plan does not perform setup):
     cockpit_plan = workspace / "plan.md"
     plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
     try:
-        if args.command == "show":
+        if args.command == "worker-log":
+            return print_worker_logs(args.task_id)
+        elif args.command == "show":
             sys.stdout.write(read_text(plan))
         elif args.command == "read":
             sys.stdout.write(read_view(plan_text(plan)))

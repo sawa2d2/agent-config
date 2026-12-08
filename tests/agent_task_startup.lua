@@ -34,13 +34,13 @@ vim.api.nvim_create_autocmd('VimEnter', {
           local api = vim.api
           local editor, buffer = api.nvim_get_current_win(), api.nvim_get_current_buf()
           assert(not require('codecompanion').last_chat(), 'Zero assigned IDs must not open a chat')
-          assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2)
+          assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 1)
           assert(vim.fn.maparg('iw', 'o', false, true).buffer == 1)
           local actions
           for _, win in ipairs(api.nvim_list_wins()) do
             if vim.b[api.nvim_win_get_buf(win)].agent_config_actions then actions = win end
           end
-          assert(actions and api.nvim_win_get_position(actions)[1] > api.nvim_win_get_position(editor)[1])
+          assert(not actions)
           local original = api.nvim_buf_get_lines(buffer, 0, -1, false)
           vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '1'
           local function select(key)
@@ -56,7 +56,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
             vim.fn.getcharstr = function()
               reads = reads + 1
               assert(prompted and not require('codecompanion').last_chat(), 'Confirm before lazy opening')
-              assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2)
+              assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 1)
               return api.nvim_replace_termcodes(key, true, false, true)
             end
             api.nvim_win_set_cursor(editor, { 2, 0 })
@@ -73,7 +73,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
             return chat and chat.acp_connection and chat.acp_connection:is_connected()
           end, 10), 'Confirmed first aD must lazily open the Planner')
           local chat = require('codecompanion').last_chat()
-          assert(api.nvim_buf_is_valid(api.nvim_win_get_buf(actions)))
+          assert(#api.nvim_list_wins() == 2, 'Lazy opening keeps only Planner and notes')
           assert(vim.wait(5000, function()
             return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request
           end, 10), 'Lazy selection must submit exactly once')

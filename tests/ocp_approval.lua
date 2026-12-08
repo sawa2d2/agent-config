@@ -1,6 +1,7 @@
 -- Real OCP submit path; fake ACP does not invoke any approval hook.
 local chat = require('codecompanion').last_chat()
 local api = vim.api
+require('agent_config_actions').watch(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, chat.ui.winnr)
 local target = vim.env.TASK_BASE .. '/development target'
 local directory = vim.env.HOME .. '/.cache/agent-approval'
 local marker = directory .. '/' .. vim.fn.sha256(target)

@@ -1,6 +1,12 @@
 -- Real CLI claims and ACP delivery; UI callbacks represent actual human choices.
 local api = vim.api
 local module = require('agent_config_delegate')
+local open = module.open
+module.open = function(...)
+  local target = open(...)
+  require('agent_config_actions').watch(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, target.ui.winnr)
+  return target
+end
 local origins = require('agent_config_progress')
 local first = module.open()
 local function wait(test) assert(vim.wait(7000, test, 20), 'Choice condition timed out') end

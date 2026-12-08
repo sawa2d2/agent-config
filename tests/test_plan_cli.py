@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Plan launch, inspection and rejected commands, using only temporary notes."""
 import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -56,6 +57,42 @@ class PlanCLI(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.base / 'invoked').read_text(), 'edit\n--no-llm\n')
         self.assertNotEqual(self.call('--no-llm', 'show').returncode, 0)
+
+    def test_worker_log_reads_existing_renderer_without_editor(self):
+        subprocess.run(['git', 'init', '-q', str(self.base)], check=True)
+        state = self.base / '.codex-tasks'
+        state.mkdir()
+        task_id = 'a' * 32
+        thread = '11111111-1111-1111-1111-111111111111'
+        task = dict(id=task_id, branch='feat/example', worktree=str(self.base),
+                    codex_session=dict(id=thread, home=str(self.base)))
+        task_path = state / (task_id + '.json')
+        task_path.write_text(json.dumps(task))
+        archive = self.base / 'archived_sessions'
+        archive.mkdir()
+        records = [dict(type='session_meta', payload=dict(id=thread, cwd=str(self.base))),
+                   dict(type='response_item', payload=dict(type='message', role='assistant',
+                        content=[dict(type='output_text', text='Saved worker answer')]))]
+        (archive / f'rollout-test-{thread}.jsonl').write_text(
+            ''.join(json.dumps(row) + '\n' for row in records))
+        def run(*args):
+            return subprocess.run([str(ROOT / 'bin/plan'), 'worker-log', *args],
+                                  cwd=self.base, env=self.env, capture_output=True, text=True)
+        old = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--log', task_id],
+                             cwd=self.base, env=self.env, capture_output=True, text=True, check=True)
+        result = run(task_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '\n'.join(json.loads(old.stdout)) + '\n')
+        all_logs = run()
+        self.assertEqual(all_logs.returncode, 0, all_logs.stderr)
+        self.assertIn('feat/example', all_logs.stdout)
+        self.assertIn(task_id, all_logs.stdout)
+        self.assertIn(result.stdout, all_logs.stdout)
+        self.assertFalse((self.base / 'invoked').exists())
+        self.assertEqual(json.loads(task_path.read_text()), task)
+        self.assertNotEqual(run('b' * 32).returncode, 0)
+        task_path.unlink()
+        self.assertIn('No workers', run().stdout)
 
     def test_read_filters_heading_subtrees_without_writes(self):
         original = ('# Plan\n```agent-target\n  path : /missing/path  \n\n```\n'
@@ -173,7 +210,7 @@ class PlanCLI(unittest.TestCase):
                     self.done.unlink()
         help_result = self.call('--help')
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
-        self.assertIn('{show,path,read,inventory,add}', help_result.stdout)
+        self.assertIn('worker-log', help_result.stdout)
 
 
 if __name__ == '__main__':

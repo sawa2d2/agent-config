@@ -94,7 +94,7 @@ function M.check(module, first, keys, wait_for)
     local eligible = retired()
     local log_refreshes = 0
     local refresh_logs = eligible._cockpit.refresh_logs
-    eligible._cockpit.refresh_logs = function() log_refreshes = log_refreshes + 1; refresh_logs() end
+    eligible._cockpit.refresh_logs = function() log_refreshes = log_refreshes + 1; if refresh_logs then refresh_logs() end end
     local draft = retired()
     draft.ui:unlock_buf()
     api.nvim_buf_set_lines(draft.bufnr, draft.header_line, -1, false, { 'Unsent composer draft' })

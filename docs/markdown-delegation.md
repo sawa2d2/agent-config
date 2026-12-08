@@ -629,15 +629,11 @@ workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settin
 
 ## Action Required
 
-Each cockpit tab shows the same **Action Required** buffer below the plan/notes,
-while worker logs stay below the conversation. Entries cover all exact
-origins in this workspace across all adapters, so pending decisions in other conversations
-remain visible. Both Worker logs and Action Required open with 12 text rows, excluding
-winbar/status rows. The compact read-only action pane wraps on narrow layouts and scrolls
-normally. The selected entry keeps its whole-entry highlight. The first line shows the
-owning Planner's actual tab title; an absent tab is labeled unavailable
-until its exact saved conversation is restored. No adapter/session IDs are used
-as a display title. `Enter:` describes the category's actual operation.
+Plan Web lists **Action Required** across all exact origins in its configured
+workspace. The cockpit no longer opens Action Required or Worker logs panes.
+Recorded actions, origin creation, worker history, notifications, the existing
+continuation watcher and user drafts are retained. The opt-in legacy editor
+renderer remains available to internal callers; Web is the supported interface.
 
 Only explicitly registered user actions appear: merge approval, genuinely additional
 permission, specification/design decisions, real user verification, and human-only
@@ -796,100 +792,24 @@ python3 tests/test_plan_progress.py -q
 python3 tests/test_agent_task.py Tasks.test_action_required -q
 ```
 
-### Manual Action Required interface
+### Action Required interface
 
-From a tmux shell, open the persistent fzf interface in the current terminal:
-
-```sh
-agent-task actions
-```
-
-This command does not create a tmux pane or window.
-
-Like `plan`, the workspace is fixed at `~/cockpit-workspace`; the old
-`AGENT_CONFIG_DELEGATE_WORKSPACE` override is ignored at these public entry points,
-and `actions` accepts no workspace argument. Resolved workspace propagation inside
-the cockpit is retained. Conversation identities
-and their Action Required records are found automatically via the existing
-`AGENT_CONFIG_OCP_ORIGINS` environment variable, or under Neovim's state directory:
-`${XDG_STATE_HOME:-$HOME/.local/state}/${NVIM_APPNAME:-nvim}/agent-config/cockpit/origins`.
-There is no origins argument. The list
-includes all conversation adapters in that exact workspace. Run the repository's
-`bin/agent-task` directly to try it without installing anything. This requires
-fzf supporting `every(...)` and `--id-nth`; unsupported versions fail before
-opening the interface.
-
-The list refreshes every three seconds, including while another pane is focused,
-and tracks the highlighted action across reloads where it still exists. Like Neovim,
-it hides sent entries except Verify responses of `I will do it now` or persisted
-`これからやる`; pending entries
-stay visible. The same rule applies when revalidating a worker jump.
-Arrow keys and `j`/`k` select rows; other unbound characters filter within fzf.
-The preview shows the full request, choices, delivery state and registered reply.
-Category keys match the Neovim Action Required pane:
-
-- Enter / `a`: perform the displayed category action within the terminal.
-  Merge/Permit submit the registered reply through the existing editor approval
-  hook. Decide/Verify offer an fzf answer menu or terminal free-text input, and
-  Manual offers Done, No longer needed, or Cancel (the default), then optional
-  text. Existing drafts and duplicate-send checks are preserved. An action changed since display must be selected again.
-- Space: navigate only to the explicitly associated live worker, using the existing
-  exact origin/server/task/pane/PID checks. Missing, resolved or reassociated actions
-  and stale worker panes fail visibly without redirecting to another worker.
-- `H` / `L`: move to the previous / next cockpit conversation tab.
-
-Sending requires exactly one connected cockpit for that workspace on the same
-live tmux server. Discovery uses the cockpit's existing held owner lock and editor
-socket; no origin or socket argument is needed. Missing or ambiguous editors fail
-visibly without submitting anything. No Action Required pane needs to be open.
-Menus and input stay in fzf; delivery reuses the existing Neovim ACP connection
-and the shared claim/submission/approval hooks. The CLI loads its delivery helper
-directly, so an already running cockpit needs no reinstall or restart. Sending
-preserves the previous editor tab/window and leaves tmux focus in the terminal.
-Esc/Ctrl-C exits fzf and stops
-refreshing, returning to the shell in the same pane. There is no daemon, setting
-installation or Planner routing change.
-
-For an optional tmux status indicator and popup, adapt these examples in your
-tmux configuration (requires tmux with `display-popup` and `agent-task` on the
-tmux server's PATH):
-
-```tmux
-set -g status-interval 3
-set -g status-right '#(agent-task actions-status)'
-bind-key A display-popup -E -w 90% -h 80% 'agent-task actions'
-```
-
-The status example replaces `status-right`; include the `#(...)` expression in
-your existing format to keep other indicators. `agent-task actions-status` is
-read-only and needs neither tmux nor fzf. It uses the same fixed workspace,
-origin discovery and visibility rule as `actions`, including deferred Verify,
-and prints `● N` only when the visible count is nonzero; zero
-produces no output. An unavailable origins directory or invalid registry data
-prints a JSON error and exits nonzero instead of reporting zero actions.
-tmux refreshes it on `status-interval`. Custom Neovim state
-or origin environment variables must also be available to the tmux server.
-
-Prefix + Shift-A opens the existing fzf interface inside a popup. Esc/Ctrl-C
-closes it; `tmux display-popup -C` closes the current client's popup externally.
-Displaying the count, opening the popup and closing it submit no reply and do
-not resolve actions. The existing explicit category keys still perform actions.
-These are configuration examples only; running either CLI command installs no
-settings.
-
-Focused real tmux/fzf verification (isolated server and durable fixture records,
-no model calls or user settings): `python3 tests/test_action_fzf.py -q`.
-When testing a combined snapshot with the English Decide/API change, run
-`ACTION_FZF_ENGLISH_VERIFY=1 python3 tests/test_action_fzf.py -q` to also check
-English deferral, worker jump and a subsequent `It worked` response.
+Use the [Plan Web HTTP UI](#standalone-plan-web-http-ui) or its local
+`agent-task action-web --workspace ABSOLUTE_WORKSPACE` JSON interface.
+The former Action Required fzf commands (`actions` and `actions-status`) and their
+tmux status/popup entry points have been removed. Unrelated fzf features remain.
+Existing user tmux configuration is not modified automatically.
 
 ## Durable Codex progress
 
-Each OCP tab automatically shows a read-only worker-log area below its chat,
-inside the left column; notes stay on the right. No command or viewer opening is
-needed. Logs refresh every three seconds, including in background tabs. This
-unlisted scratch buffer is separate from ACP messages, chat serialization and
-selection submission. Reading it makes no model calls and adds no prompt tokens.
+Worker logs are not opened automatically. The persisted renderer and
+`plan worker-log [TASK_ID]` provide on-demand plain-text inspection: without an
+ID it shows all recorded Workers in the current Git repository; with an ID it
+shows only that exact Worker. It prints a snapshot, without opening an editor,
+polling, or calling a model. Use `plan worker-log TASK_ID | less` for paging.
+It uses the same saved-log renderer as the former pane. The existing
+`codex-delegate --log ID` / `--logs ORIGIN` remain available. Reading logs makes
+no model calls and does not add them to ACP messages or claim notifications.
 
 Codex orchestration subprocesses inherit the exact workspace/adapter origin
 namespace; their runtime `CODEX_THREAD_ID` selects the explicit conversation
@@ -1642,8 +1562,9 @@ request bodies cannot select origins, runtime paths, commands or reply content.
 The JSON command remains a local companion transport. The standalone HTTP host
 below calls this same command without changing its contract.
 
-`{"op":"list"}` returns `{"items":[...]}` using the terminal UI's visibility rules.
-Rows contain `id`, opaque `revision`, cockpit `owner` title, `category`, `title`,
+`{"op":"list"}` returns `{"items":[...]}` from durable origin records, without requiring an editor. Sent replies are hidden
+except deferred Verify responses; pending replies remain visible.
+Rows contain `id`, opaque `revision`, `owner` (Planner title or `Worker`), `category`, `title`,
 `request`, and optional `candidates`, `reply: {"content":"..."}`, `delivery` and
 `response`. Internal origins and routing metadata are omitted. Missing owning
 conversations show unavailable. Merge/Permit without a registered reply omit
@@ -1658,19 +1579,29 @@ Cancel stays browser-local. Success is `{"ok":true}`; expected errors return
 `{"error":"...","code":"stale|pending|unavailable|invalid"}` and exit nonzero.
 Refresh after stale results; uncertain pending delivery must not be retried blindly.
 
-The fingerprint includes the exact origin and all terminal/editor revalidation
-fields. IDs must have a unique match within the configured workspace. Delivery
-finds one held same-user cockpit ownership record for that exact workspace,
-checks the live editor and tmux server/pane identities, and reuses the existing
-Lua owning-session, connection, durable claim/sent, draft and approval boundary.
-The Web caller needs no `TMUX` environment. Terminal fzf retains its current-server
-scope. Unavailable or ambiguous cockpits fail without selecting another recipient.
-Sending does not resolve actions; Manual uses the existing explicit closure path.
-No watcher, installation or public serving behavior is changed.
+The fingerprint includes exact origin, execution route, and all reply revalidation
+fields. IDs must be unique in the configured workspace. Transferred Worker actions
+use the existing `worker-send` path directly, with no Neovim process or socket:
+immutable worker/session/pane identity, idle evidence, continuation reservations,
+and durable pending-before-transport guards remain enforced. Decide/Verify/Manual
+are framed as user data; Merge/Permit send only their displayed registered literal.
+Manual results sent to a Worker stay open until the Worker handles them.
 
-Run `python3 tests/test_action_web.py -q` for JSON regressions and isolated real
-Neovim/CodeCompanion delivery through the CLI without `TMUX`. It uses a real tmux
-server and a deterministic ACP fixture, not a live model or a browser deployment.
+**Planner runtime limitation:** the existing Planner ACP stdio connection, FIFO,
+execution lease and editor submission approval hook reside in CodeCompanion.
+No standalone reconnectable Planner endpoint exists. Planner replies therefore
+still use the optional existing editor bridge, requiring one connected exact
+workspace owner. An absent/ambiguous owner fails unavailable before claiming,
+resolving or approving anything. No new session, competing owner or daemon is
+started. With that owner available, the existing queue, drafts, exact-session
+checks, explicit Merge hook and Manual closure behavior are retained. This change
+does not establish headless Planner delivery; that requires a separately designed
+extraction of the live ACP owner/queue/permission lifecycle.
+
+Run `python3 tests/test_action_web_headless.py -q` for editor-free Worker reply
+paths and explicit unavailable Planner behavior, and `python3 tests/test_action_web.py -q`
+for isolated legacy Planner queue/session/draft/approval regressions. The tests
+use deterministic transports, not a live model or browser deployment.
 
 
 ### Standalone Plan Web HTTP UI
@@ -1747,7 +1678,7 @@ Focused checks (from the repository root):
 ```bash
 python3 tests/test_plan_web_server.py -q
 python3 tests/test_action_web.py -q
-python3 tests/test_action_fzf.py -q
+python3 tests/test_action_web_headless.py -q
 python3 tests/test_cockpit_actions.py -q
 ```
 

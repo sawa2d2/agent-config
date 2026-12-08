@@ -1,6 +1,13 @@
 -- Actual CodeCompanion, CLI persistence, and independent ACP conversations.
 local api = vim.api
 local module = require('agent_config_delegate')
+local open = module.open
+module.open = function(...)
+  local target = open(...)
+  require('agent_config_actions').watch(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, target.ui.winnr)
+  if not target._cockpit.refresh_logs then require('agent_config_progress').watch(target) end
+  return target
+end
 local origins = require('agent_config_progress')
 local first = module.open()
 local function wait(test) assert(vim.wait(7000, test, 20), 'Action condition timed out') end
@@ -77,16 +84,7 @@ local function select(win, title, key, offset)
       api.nvim_exec_autocmds('CursorMoved', { buffer = buffer })
       local marks = api.nvim_buf_get_extmarks(buffer, api.nvim_create_namespace('agent_config_actions_selection'), 0, -1, { details = true })
       assert(#marks > 2 and marks[1][4].line_hl_group == 'Visual', 'Keep whole-entry highlighting')
-      if vim.env.TASK_ACTION_FZF == '1' then
-        local items = action({ op = 'list', directory = origins.directory(), workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE })
-        local selected
-        for _, entry in ipairs(items) do if entry.title == title then selected = entry; break end end
-        assert(selected)
-        if (selected.category == 'merge' or selected.category == 'permission') and not selected.delivery then
-          require('agent_config_action_reply').call(vim.json.encode({ workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,
-            item = selected, key = key == 'a' and 'a' or 'enter' }))
-        else mapping.callback() end
-      else mapping.callback() end
+      mapping.callback()
       return
     end
   end

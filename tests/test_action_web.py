@@ -18,15 +18,15 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
-import action_fzf
+import action_transport
 import action_web
 PLUGIN = Path(os.environ.get('CODECOMPANION_RUNTIME', str(Path.home() / '.local/share/agent-config/nix/codecompanion-nvim')))
 
 
 class Contract(unittest.TestCase):
     def test_fingerprint_covers_all_revalidation_fields(self):
-        item = {key: 'old' for key in action_fzf.REVALIDATION_FIELDS}
-        for key in action_fzf.REVALIDATION_FIELDS:
+        item = {key: 'old' for key in action_transport.REVALIDATION_FIELDS}
+        for key in action_transport.REVALIDATION_FIELDS:
             self.assertNotEqual(action_web.revision(item), action_web.revision(dict(item, **{key: 'new'})), key)
         self.assertEqual(action_web.revision(item), action_web.revision(dict(item, window='99')))
 
@@ -34,10 +34,10 @@ class Contract(unittest.TestCase):
         args = SimpleNamespace(workspace='/configured', origins='/origins')
         item = dict(id='id', origin='/one', category='decision', candidates=['literal'])
         request = dict(op='submit', id='id', revision=action_web.revision(item), choice='candidate', answer='literal')
-        with patch.object(action_fzf, 'listing', return_value=[item, dict(item, origin='/two')]):
+        with patch.object(action_transport, 'listing', return_value=[item, dict(item, origin='/two')]):
             with self.assertRaisesRegex(action_web.Error, 'ambiguous'):
                 action_web.command(args, request)
-        with patch.object(action_fzf, 'listing', return_value=[item]):
+        with patch.object(action_transport, 'listing', return_value=[item]):
             for key in ('origin', 'workspace', 'command', 'reply', 'runtime'):
                 with self.assertRaisesRegex(action_web.Error, 'Unexpected'):
                     action_web.command(args, dict(request, **{key: '/injected'}))

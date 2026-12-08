@@ -1,0 +1,90 @@
+"""Action Required transports; optional legacy Planner editor and exact Worker send."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import cockpit_actions
+
+REVALIDATION_FIELDS = ('origin', 'id', 'worker', 'destination', 'category', 'title', 'request',
+                       'candidates', 'reply', 'delivery', 'response', 'response_revision', 'execution')
+
+
+def clean(value):
+    return ' '.join(str(value).split()).translate({n: None for n in range(32)})
+
+
+def listing(args, include_sent=False):
+    items = cockpit_actions.command(dict(op='list', directory=args.origins, workspace=args.workspace))
+    return [item for item in items if include_sent or item.get('delivery') != 'sent' or (
+        item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))]
+
+
+def send(request):
+    item = request['item']
+    current = next((entry for entry in cockpit_actions.command(dict(op='list', origin=item['origin']))
+                    if entry['id'] == item['id']), None)
+    if current is None or any(current.get(key) != item.get(key) for key in REVALIDATION_FIELDS):
+        raise ValueError('Action changed; refresh before sending')
+    if item['destination']['workspace'] != request['workspace']:
+        raise ValueError('Action workspace changed')
+    if item.get('execution'):
+        return cockpit_actions.command(dict(op='worker-send', origin=item['origin'], id=item['id'],
+            execution=item['execution'], reply=item.get('reply'),
+            response=request.get('resolution') if item['category'] == 'manual' else request.get('response'),
+            response_revision=item.get('response_revision', 0),
+            expected={key: item.get(key) for key in ('category', 'request', 'candidates', 'reply')}))
+    # Planner's live FIFO and ACP stdio connection are owned by CodeCompanion.
+    # Do not start a competing owner or infer a new session when it is absent.
+    return editor_call(cockpit_owner(request['workspace']), request)
+
+
+def cockpit_owner(workspace):
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    owners = []
+    unavailable = []
+    for path in (state / 'agent-config/cockpit').glob('*.lock'):
+        if path.is_symlink() or path.stat().st_uid != os.getuid():
+            continue
+        with path.open() as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                owner = json.load(stream)
+                try:
+                    socket_owner = Path(owner['server']).stat().st_uid
+                except FileNotFoundError:
+                    unavailable.append('Editor socket unavailable')
+                    continue
+                if socket_owner != os.getuid():
+                    continue
+                expression = "luaeval(\"package.loaded.agent_config_delegate ~= nil and " + \
+                    "vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace')) == _A\", " + json.dumps(workspace) + ')'
+                expression = expression + ' && luaeval("vim.env.TMUX == _A[1] and vim.env.TMUX_PANE == _A[2]", ' + json.dumps([owner['tmux'], owner['pane']]) + ')'
+                probe = subprocess.run(['nvim', '--headless', '--server', owner['server'], '--remote-expr', expression],
+                                       capture_output=True, text=True, timeout=5)
+                if probe.returncode == 0 and probe.stdout.strip() == '1':
+                    owners.append(owner)
+                else:
+                    unavailable.append(clean(probe.stdout + probe.stderr))
+    if len(owners) != 1:
+        raise ValueError('Expected one connected cockpit for this workspace; found ' + str(len(owners)) + (' (editor unavailable)' if unavailable else ''))
+    owner = owners[0]
+    command = ['tmux', '-S', owner['tmux'].split(',')[0]]
+    pid = subprocess.check_output(command + ['display-message', '-p', '-t', owner['pane'], '#{pid}\t#{pane_id}\t#{pane_dead}'], text=True).strip()
+    if pid.split('\t') != [owner['tmux'].split(',')[1], owner['pane'], '0']:
+        raise ValueError('Cockpit tmux server identity changed')
+    return owner
+
+
+def editor_call(owner, request):
+    request = dict(request, owner={key: owner[key] for key in ('server', 'tmux', 'pane')})
+    helper = str(Path(__file__).resolve().parents[1] / 'deploy/nvim/lua/agent_config_action_reply.lua')
+    expression = 'luaeval("assert(loadfile(_A[1]))().call(_A[2])", ' + json.dumps([helper, json.dumps(request)]) + ')'
+    result = subprocess.run(['nvim', '--headless', '--server', owner['server'], '--remote-expr', expression],
+                            capture_output=True, text=True, timeout=10)
+    if result.returncode or (request.get('op') != 'titles' and result.stdout.strip() != 'ok'):
+        raise ValueError(result.stdout + result.stderr)
+    return result.stdout.strip()
+

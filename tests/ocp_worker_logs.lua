@@ -1,6 +1,12 @@
 -- Actual CodeCompanion chats + actual codex-delegate reader + persisted rollouts.
 local api = vim.api
 local module = require('agent_config_delegate')
+local open = module.open
+module.open = function(...)
+  local target = open(...)
+  if not target._cockpit.refresh_logs then require('agent_config_progress').watch(target) end
+  return target
+end
 local logs = require('agent_config_progress')
 local first = module.open()
 local notes = api.nvim_win_get_buf(first._cockpit.editor)

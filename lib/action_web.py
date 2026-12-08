@@ -1,4 +1,4 @@
-"""Display-only JSON companion to the existing Action Required editor transport."""
+"""Action Required JSON interface over durable records and exact-owner transports."""
 import argparse
 import hashlib
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-import action_fzf
+import action_transport
 
 
 class Error(ValueError):
@@ -17,7 +17,7 @@ class Error(ValueError):
 
 
 def revision(item):
-    snapshot = {key: item.get(key) for key in action_fzf.REVALIDATION_FIELDS}
+    snapshot = {key: item.get(key) for key in action_transport.REVALIDATION_FIELDS}
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False,
                                      separators=(',', ':')).encode()).hexdigest()
 
@@ -28,12 +28,12 @@ def command(args, request):
     allowed = {'op'} if request['op'] == 'list' else {'op', 'id', 'revision', 'choice', 'answer'}
     if set(request) - allowed:
         raise Error('invalid', 'Unexpected request field')
-    items = action_fzf.listing(args, include_sent=request['op'] == 'submit')
+    items = action_transport.listing(args, include_sent=request['op'] == 'submit')
     if request['op'] == 'list':
         titles = ['Owning conversation unavailable'] * len(items)
         try:
-            owner = action_fzf.cockpit_owner(args.workspace, current_server=False)
-            titles = json.loads(action_fzf.editor_call(owner, dict(
+            owner = action_transport.cockpit_owner(args.workspace)
+            titles = json.loads(action_transport.editor_call(owner, dict(
                 op='titles', workspace=args.workspace, destinations=[item['destination'] for item in items])))
         except (ValueError, KeyError, OSError, subprocess.SubprocessError):
             pass  # Durable requests remain visible when their editor is unavailable.
@@ -41,7 +41,7 @@ def command(args, request):
         for item, title in zip(items, titles):
             row = {key: item[key] for key in ('id', 'category', 'title', 'request', 'candidates',
                                               'delivery', 'response') if key in item}
-            row.update(revision=revision(item), owner=title)
+            row.update(revision=revision(item), owner='Worker' if item.get('execution') else title)
             if item['category'] in ('merge', 'permission') and item.get('reply'):
                 row['reply'] = dict(content=item['reply']['content'])
             display.append(row)
@@ -81,12 +81,11 @@ def command(args, request):
             raise Error('invalid', 'Only the registered reply may be submitted')
         if not item.get('reply'):
             raise Error('unavailable', 'No registered reply; send unavailable')
-    owner = action_fzf.cockpit_owner(args.workspace, current_server=False)
     try:
-        action_fzf.editor_call(owner, payload)
+        action_transport.send(payload)
     except ValueError as error:
-        # Lua performs the final snapshot/connection/claim checks. Do not expose
-        # its traceback, internal paths or registered authority metadata.
+        # Transports perform final snapshot/connection/claim checks. Do not expose
+        # internal paths or registered authority metadata.
         message = str(error)
         if 'pending' in message or 'already pending or sent' in message:
             raise Error('pending', 'Delivery pending; inspect the owning conversation') from error
