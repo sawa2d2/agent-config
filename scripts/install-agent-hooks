@@ -41,7 +41,7 @@ codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
 hook_dir = home / ".local/share/agent-config/hooks"
 names = ["agent-tmux-status", "agent-approval-marker", "codex-handoff-suggest", "codex-rtk-hook"]
 if not os.environ["AGENT_HOOKS_CODEX_ONLY"]:
-    names.extend(["bob-handoff-suggest", "agent-handoff-event"])
+    names.extend(["bob-handoff-suggest", "agent-handoff-event", "guard-search-root"])
 for name in names:
     source = Path(os.environ["AGENT_HOOKS_SOURCE"]) / name
     destination = hook_dir / name
@@ -115,6 +115,7 @@ rtk_targets = {
 approval_marker = hook_command("agent-approval-marker")
 extra_targets = {
     home / ".bob/settings/settings.json": {
+        "PreToolUse": [("^(grep|glob|list_files|execute_command)$", hook_command("guard-search-root"))],
         "UserPromptSubmit": [(None, hook_command("bob-handoff-suggest")), (None, approval_marker)],
         # Bob shows PostToolUse context to the model but drops PreToolUse's (Bob Shell 2.0.9).
         "PostToolUse": [(None, hook_command("bob-handoff-suggest"))]},
@@ -136,7 +137,7 @@ for path, events in (
 
 def managed_command(command):
     return (any(script in command for script in ("agent-tmux-status", "codex-rtk-hook", "bob-handoff-suggest", "codex-handoff-suggest",
-                                                    "agent-approval-marker", "agent-handoff-event"))
+                                                    "agent-approval-marker", "agent-handoff-event", "guard-search-root"))
             or command == RTK_HOOK)
 
 
@@ -172,10 +173,11 @@ for path in dict.fromkeys([*targets, *rtk_targets, *extra_targets]):
 
     updated = {event: list(unmanaged_groups(groups)) for event, groups in hooks.items()}
     entries = [(event, matcher, f"{command} {state}") for event, (matcher, state) in events.items()]
-    entries += [(event, matcher, hook) for event, pairs in extra_targets.get(path, {}).items()
-                for matcher, hook in pairs]
     if os.environ["RTK"] == "1":
         entries += [(event, matcher, hook) for event, (matcher, hook) in rtk_targets.get(path, {}).items()]
+    # Bob propagates updatedInput between hooks: guard the managed RTK rewrite.
+    entries += [(event, matcher, hook) for event, pairs in extra_targets.get(path, {}).items()
+                for matcher, hook in pairs]
     for event, matcher, hook in entries:
         group = {"matcher": matcher} if matcher else {}
         group["hooks"] = [{"type": "command", "command": hook}]

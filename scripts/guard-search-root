@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Bob PreToolUse search boundary. No shell evaluation or directory traversal."""
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+
+
+class Blocked(Exception):
+    pass
+
+
+def within(path, root):
+    return path == root or root in path.parents
+
+
+class Guard:
+    def __init__(self, cwd):
+        self.home = Path.home().resolve()
+        self.cwd = Path(cwd).resolve()
+        self.allowed = [self.cwd, Path('/tmp').resolve()]
+        self.allowed += [(self.home / p).resolve() for p in
+                         ('repo', 'worktrees', 'dotfiles', '.bob',
+                          '.local/share/agent-config', 'Downloads')]
+
+    def resolve(self, value, cwd):
+        value = value.replace('${HOME}', str(self.home)).replace('$HOME', str(self.home))
+        if any(c in value for c in '$`*?[]{}'):
+            raise Blocked(f'cannot resolve dynamic search path: {value!r}; use a literal path')
+        path = Path(os.path.expanduser(value))
+        return (cwd / path).resolve()
+
+    def check(self, value, cwd):
+        path = self.resolve(value, cwd)
+        # Denials take precedence even if cwd or /tmp contains an allowed alias.
+        if path in (self.home, Path('/'), Path('/Users')) or within(path, (self.home / 'Library').resolve()):
+            raise Blocked(f'prohibited search root: {value!r} resolves to {path}')
+        if not any(within(path, root) for root in self.allowed):
+            raise Blocked(f'search root outside allowlist: {value!r} resolves to {path}')
+        return path
+
+    def shell(self, command, cwd):
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()<>')
+        lexer.whitespace_split = True
+        lexer.commenters = '#'
+        tokens = list(lexer)
+        # This is a direct-command guard, not a shell interpreter. Reject dynamic
+        # syntax when a search is present instead of guessing its execution roots.
+        searches = {'find', 'rg', 'grep', 'egrep', 'fgrep', 'ls', 'tree', 'du'}
+        if not any(Path(t).name in searches or re.search(r'\b(find|rg|grep|ls|tree|du)\s', t) for t in tokens):
+            return
+        if (any(c in command for c in ('`', '$(', '\n'))
+                or re.search(r"(['\"])[;&|()<>]+\1", command)
+                or any(t in ('(', ')', '<', '<<', '<<<') for t in tokens)):
+            raise Blocked('unsupported search shell syntax; use direct commands and literal paths')
+        parts, part = [], []
+        for token in tokens:
+            if token in (';', '&&', '||', '|', '&'):
+                parts.append(part)
+                part = []
+            else:
+                part.append(token)
+        parts.append(part)
+        for args in parts:
+            if not args:
+                continue
+            if args[0] in ('cd', 'pushd', 'popd', 'source', '.'):
+                raise Blocked('cd with searches is unsupported; use execute_command.cwd')
+            while args and args[0] in ('command', 'env'):
+                args = args[1:]
+            if args and re.match(r'^[A-Za-z_][A-Za-z_0-9]*=', args[0]):
+                raise Blocked('environment assignments with searches are unsupported; use literal paths')
+            if not args:
+                continue
+            name = Path(args[0]).name
+            rtk = name == 'rtk'
+            if rtk:
+                args = args[1:]
+                if args and args[0] in ('proxy', 'run'):
+                    args = args[1:]
+                if not args:
+                    continue
+                name = Path(args[0]).name
+            if name in searches:
+                self.search(name, args[1:], cwd, rtk)
+            elif any(Path(t).name in searches or re.search(r'\b(find|rg|grep|ls|tree|du)\s', t) for t in args):
+                raise Blocked('unsupported search wrapper; use a direct search command')
+
+    def search(self, name, args, cwd, rtk=False):
+        if name in ('grep', 'egrep', 'fgrep', 'ls'):
+            recursive = any(a in ('--recursive', '--dereference-recursive') or
+                            (a.startswith('-') and not a.startswith('--') and
+                             any(c in a[1:] for c in ('R' if name == 'ls' else 'rR')))
+                            for a in args)
+            if name != 'ls':
+                recursive = recursive or '--directories=recurse' in args or any(
+                    a in ('-d', '--directories') and i + 1 < len(args) and args[i + 1] == 'recurse'
+                    for i, a in enumerate(args))
+            # RTK grep wraps recursive rg even without -r.
+            if not recursive and not (rtk and name == 'grep'):
+                return
+        if name == 'find':
+            roots = []
+            i = 0
+            while i < len(args):
+                a = args[i]
+                if a == '-f':  # BSD find permits explicit roots via -f.
+                    i += 1
+                    if i >= len(args):
+                        raise Blocked('missing find -f root')
+                    roots.append(args[i])
+                    i += 1
+                    continue
+                if a in ('-H', '-L', '-P'):
+                    if a == '-L':
+                        raise Blocked('following descendant symlinks is unsupported; use resolved roots')
+                    i += 1
+                    continue
+                if a == '--':
+                    i += 1
+                    continue
+                if a.startswith('-') or a in ('(', '!'):
+                    break
+                roots.append(a)
+                i += 1
+            if any(a in ('-exec', '-execdir', '-ok', '-okdir', '-files0-from') for a in args[i:]):
+                raise Blocked('find actions or indirect roots are unsupported; use a direct search')
+        else:
+            roots = []
+            pattern = name not in ('rg', 'grep', 'egrep', 'fgrep') or '--files' in args
+            value_options = {
+                'rg': {'-e', '--regexp', '-f', '--file', '-g', '--glob', '--iglob',
+                       '-t', '--type', '-T', '--type-not', '-A', '-B', '-C',
+                       '--after-context', '--before-context', '--context', '-m',
+                       '--max-count', '--max-depth', '--maxdepth', '--max-filesize',
+                       '--encoding', '--color', '--colors', '--sort', '--sortr',
+                       '--threads', '-j'},
+                'grep': {'-e', '--regexp', '-f', '--file', '-A', '-B', '-C',
+                         '--after-context', '--before-context', '--context', '-m',
+                         '--max-count', '--include', '--exclude', '--exclude-dir',
+                         '-d', '--directories', '-D', '--devices', '--color',
+                         '--binary-files', '--exclude-from'},
+                'ls': {'-I', '--ignore', '--block-size', '--time-style', '--sort',
+                       '--color', '--format', '--time', '-w', '--width', '-T', '--tabsize'},
+                'tree': {'-L', '-I', '-P', '-o', '--filelimit', '--charset', '--sort'},
+                'du': {'-B', '--block-size', '-d', '--max-depth', '--exclude', '-X',
+                       '--exclude-from', '--files0-from', '--time-style'},
+            }['grep' if name in ('egrep', 'fgrep') else name]
+            short_flags = {
+                'rg': '0acFhHiliLnNoPqsvwUxuz',
+                'grep': 'abcEFGhiHILlnoqRrsvVwxzZUy',
+                'ls': 'aAbBcCdDfFgGhHiklLmMnNopqQrRsStTuUvVxX1',
+                'tree': 'adflpugsiDFQNhHACSnrctUvJx',
+                'du': '0abcDhHkLlmsSx',
+            }['grep' if name in ('egrep', 'fgrep') else name]
+            flags = {'hidden', 'no-ignore', 'no-ignore-vcs', 'files', 'files-with-matches',
+                     'files-without-match', 'line-number', 'with-filename', 'no-heading',
+                     'heading', 'count', 'count-matches', 'fixed-strings', 'ignore-case',
+                     'word-regexp', 'invert-match', 'quiet', 'only-matching', 'recursive',
+                     'dereference-recursive', 'all', 'almost-all', 'human-readable',
+                     'summarize', 'total', 'apparent-size', 'null', 'null-data', 'no-messages',
+                     'stats', 'no-config', 'one-file-system'}
+            i, options = 0, True
+            while i < len(args):
+                a = args[i]
+                if a in ('>', '>>', '2>', '2>>'):
+                    i += 2
+                    continue
+                if a == '--' and options:
+                    options = False
+                elif options and a.startswith('-') and a != '-':
+                    key = a.split('=', 1)[0]
+                    if key in ('--follow', '--dereference', '--dereference-recursive') or (not a.startswith('--') and ((name in ('rg', 'du', 'ls') and 'L' in a[1:]) or (name == 'tree' and 'l' in a[1:]) or (name in ('grep', 'egrep', 'fgrep') and 'R' in a[1:]))):
+                        raise Blocked('following descendant symlinks is unsupported; use resolved roots')
+                    if key in value_options:
+                        if key in ('-e', '--regexp', '-f', '--file'):
+                            pattern = True
+                        if key in ('-f', '--file', '-X', '--exclude-from', '--files0-from'):
+                            raise Blocked('indirect search inputs are unsupported; use literal arguments')
+                        if '=' not in a:
+                            i += 1
+                            if i >= len(args):
+                                raise Blocked(f'missing value for {a}')
+                    elif a.startswith('--'):
+                        if key[2:] not in flags:
+                            raise Blocked(f'unsupported search option: {a}')
+                    elif not re.fullmatch(r'-[a-zA-Z0-9]+', a):
+                        raise Blocked(f'unsupported search option: {a}')
+                    elif any(c not in short_flags for c in a[1:]):
+                        raise Blocked(f'unsupported or attached-value search option: {a}; separate option values')
+                elif not pattern:
+                    pattern = True
+                else:
+                    roots.append(a)
+                i += 1
+        for root in roots or ['.']:
+            self.check(root, cwd)
+
+
+def main():
+    payload = json.load(sys.stdin)
+    name = payload.get('tool_name')
+    if name not in ('grep', 'glob', 'list_files', 'execute_command'):
+        return
+    guard = Guard(payload.get('cwd') or os.getcwd())
+    data = payload.get('tool_input', {})
+    if name == 'execute_command':
+        cwd = guard.resolve(data.get('cwd') or '.', guard.cwd)
+        guard.shell(data['command'], cwd)
+    else:
+        path = data.get('path') or '.'
+        if name == 'grep':
+            path = path.strip() or '.'
+        guard.check(path, guard.cwd)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (Blocked, ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
+        print(f'guard-search-root: {error}', file=sys.stderr)
+        sys.exit(2)

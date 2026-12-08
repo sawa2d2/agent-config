@@ -23,6 +23,7 @@ check() {
 import json, os
 bob, claude, codex = (json.load(open(os.environ[k])) for k in ('BOB', 'CLAUDE', 'CODEX'))
 relay = str(__import__('pathlib').Path(os.environ['STATUS']).with_name('agent-handoff-event'))
+guard = str(__import__('pathlib').Path(os.environ['STATUS']).with_name('guard-search-root'))
 status, suggest, approval = os.environ['STATUS'], os.environ['SUGGEST'], os.environ['APPROVAL']
 def states(settings, event):
     return [(g.get('matcher'), h['command']) for g in settings['hooks'].get(event, []) for h in g['hooks']]
@@ -41,7 +42,7 @@ check "sorted(claude['hooks']) == ['Notification', 'PostToolUse', 'PreCompact', 
 check "states(bob, 'UserPromptSubmit') == [(None, status + ' prompt'), (None, suggest), (None, approval), (None, relay)]"
 check "states(bob, 'PostToolUse') == [(None, status + ' working'), (None, suggest), (None, relay)]"
 check "states(claude, 'UserPromptSubmit') == [(None, status + ' prompt'), (None, approval), (None, relay)]"
-check "all(cmd.endswith((' prompt', ' working', ' done', ' waiting', ' clear')) for s in (bob, claude) for e in s['hooks'] for _, cmd in states(s, e) if cmd not in (suggest, approval, relay))"
+check "all(cmd.endswith((' prompt', ' working', ' done', ' waiting', ' clear')) for s in (bob, claude) for e in s['hooks'] for _, cmd in states(s, e) if cmd not in (suggest, approval, relay, guard))"
 
 check "states(codex, 'UserPromptSubmit') == [(None, status + ' prompt'), (None, approval)]"
 
@@ -66,11 +67,39 @@ out=$(install_hooks)
 # With rtk installed, its hook rewrites Claude's Bash and Bob's execute_command calls.
 install_hooks_rtk > /dev/null
 check "states(claude, 'PreToolUse') == [(None, status + ' working'), ('Bash', 'rtk hook claude')]"
-check "states(bob, 'PreToolUse') == [(None, status + ' working'), ('^execute_command$', 'rtk hook claude')]"
+check "states(bob, 'PreToolUse') == [(None, status + ' working'), ('^execute_command$', 'rtk hook claude'), ('^(grep|glob|list_files|execute_command)$', guard)]"
 check "states(codex, 'PreToolUse') == [(None, status + ' working'), ('Bash', '$stable/codex-rtk-hook')]"
 rtk_before=$(cat "$bob" "$claude" "$codex")
 out=$(install_hooks_rtk)
 [[ -z $out && $(cat "$bob" "$claude" "$codex") == "$rtk_before" ]] || fail "second rtk run changed files: $out"
+
+# Bob preserves custom handlers beside a stale guard and installs one guard.
+BOB="$bob" python3 - <<'PRESERVE'
+import json, os
+p = os.environ['BOB']
+s = json.load(open(p))
+s['custom'] = 'preserved'
+s['hooks']['PreToolUse'].insert(0, {'matcher': 'grep', 'hooks': [
+    {'type': 'command', 'command': 'echo custom-search-hook'},
+    {'type': 'command', 'command': '/old/hooks/guard-search-root'}]})
+with open(p, 'w') as f:
+    json.dump(s, f)
+PRESERVE
+install_hooks_rtk > /dev/null
+check "bob['custom'] == 'preserved' and states(bob, 'PreToolUse') == [('grep', 'echo custom-search-hook'), (None, status + ' working'), ('^execute_command$', 'rtk hook claude'), ('^(grep|glob|list_files|execute_command)$', guard)]"
+custom_bob=$(cat "$bob")
+[[ -z $(install_hooks_rtk) && $(cat "$bob") == "$custom_bob" ]] || fail 'Bob mixed hook not idempotent'
+# Restore the earlier disposable fixture for the RTK removal comparison.
+BOB="$bob" python3 - <<'RESTORE'
+import json, os
+p = os.environ['BOB']
+s = json.load(open(p))
+del s['custom']
+s['hooks']['PreToolUse'].pop(0)
+with open(p, 'w') as f:
+    json.dump(s, f, ensure_ascii=False, indent=2)
+    f.write('\n')
+RESTORE
 
 # Once rtk is gone, its entries are removed.
 install_hooks > /dev/null
@@ -189,7 +218,7 @@ for codex_only in (False, True):
     configs = (codex,) if codex_only else (bob, claude, codex)
     names = {"agent-tmux-status", "agent-approval-marker", "codex-handoff-suggest", "codex-rtk-hook"}
     if not codex_only:
-        names.update(["bob-handoff-suggest", "agent-handoff-event"])
+        names.update(["bob-handoff-suggest", "agent-handoff-event", "guard-search-root"])
     assert {p.name for p in stable.iterdir()} == names
     if codex_only:
         assert all(p.read_text() == '{"custom": true, "hooks": {}}' for p in (bob, claude))
