@@ -3,9 +3,56 @@
 Read before finalizing a branch.
 
 The installed `a` skill supplies discovery: use `$a TARGET` in Codex (or `/skills`
-then `a`), and `/a TARGET` in Bob/Claude. Codex has no custom bare `/a` slash
+then `a`) and Bob, and `/a TARGET` in Claude. Codex has no custom bare `/a` slash
 entry. Hook recognition alone does not register an input candidate; source
 changes require separately authorized installation before use in live clients.
+
+Bob Shell 2.1.0 expands `$a` before `UserPromptSubmit`. The repository wrapper
+uses `scripts/bob-launch.mjs` and synchronous Node 24 module hooks to preserve
+literal leading approval commands across that expansion. It verifies the
+package name, version, release commit, entry path and full bundle SHA256 before
+changing two in-memory expressions; it never edits the installed Bob bundle.
+Normal skill discovery and the expanded message sent to the model remain intact.
+
+The reviewed path is `sendPrompt` → `preparePrompt` → `submitTurn` / `runTurn`
+→ `applyInput` → `UserPromptSubmit`. `preparePrompt` associates its literal
+input with the fresh metadata object's identity in a private WeakMap; only that
+same object can supply the raw hook prompt. Display `meta.mask`, serialized
+metadata, model output and a pasted expansion cannot establish this association.
+Do not parse the expansion's `User request:` section or manufacture a marker.
+The existing marker hook alone resolves targets and writes the marker.
+
+The adaptation supports the reviewed `@ibm/bob` 2.1.0 release
+`8afc0007b9b524c0700762ab7d9420972ae60b03` on Node 24. Unknown/updated builds,
+alternate executables and missing Node retain their original launch behavior
+with a diagnostic, without this adaptation. Approval then depends on the
+original hook receiving a literal command; expanded text remains rejected.
+Re-review the raw-input path and digest before supporting another build.
+Direct native Bob invocations bypass the wrapper. ACP has a separate prompt
+path and is not covered by this interactive-chat adaptation. `/a` is not Bob's
+skill discovery syntax. Without a valid marker, finalization remains blocked.
+
+The history explains the integration gap: `d0efb74` introduced human-only
+approval markers; `eb8df40` changed approval to leading `/a` or `$a` and added
+the `a` skill, but tested raw hook events without Bob's preceding expansion.
+Rejecting `$a` was not an intended fence. This fix preserves the fences instead
+of treating expanded instruction text as human approval.
+
+Verification with the installed executable (Node 24):
+
+```bash
+node tests/test_bob_approval_runtime.mjs /absolute/path/to/native/bob
+node tests/test_bob_approval_runtime.mjs /absolute/path/to/native/bob --baseline
+```
+
+The first must pass; the baseline deliberately fails on the missing `$a`
+marker. The test executes the installed bundle's preparation, submission,
+task-manager and command-hook code against temporary Git worktrees. CLI
+bootstrap, authentication, storage and model execution are fixture boundaries;
+this is not an authenticated interactive UI test. It checks exact targets,
+normal skill expansion, pasted/quoted/embedded commands, default branches,
+other skills and untrusted metadata. Existing marker and wrapper tests cover
+shared approval rules and launch compatibility.
 
 Approval command syntax: `/a [TARGET] [instructions...]` or `$a [TARGET] [instructions...]` at the start of the user message (up to three leading spaces). TARGET is an exact checked-out development branch in the session's repository, or an absolute/relative worktree root path (quote paths containing spaces). For example, `/a fix/task merge after checks` or `$a "/path/to/other worktree" 検証後にマージ`. A bare command selects the session's current development worktree only; it cannot approve a default-branch cockpit. With no cached origin/HEAD, the hook conservatively treats the primary checkout's branch as the default. Natural-language descriptions that cannot resolve to one target require clarification and a new command naming the exact branch/path. The hook does not infer targets from a plan selection, worker status, or task prose. Instructions after TARGET apply only to that target; multiple explicit targets require clarification. Only the resolved worktree receives the existing path-keyed marker. Do not manufacture or transfer markers after clarification. The marker protocol, expiry, conflict retry, finalization and archive rules below remain unchanged.
 

@@ -125,8 +125,11 @@ Installed by `./install` (`scripts/`):
   immediately, run `bob chat --resume latest --max-cost 0`.
 - Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), [`/a` or `$a` merge approval](deploy/operations/codex-git.md) marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
 
-After an authorized install, the `a` skill exposes merge approval as `$a TARGET`
-in Codex (or select `a` through `/skills`), and `/a TARGET` in Bob/Claude.
+After an authorized install, discover the `a` skill with `$a TARGET` in
+Codex (or select `a` through `/skills`) and Bob, or `/a TARGET` in Claude.
+The Bob wrapper preserves leading approval commands across skill expansion
+for the verified Node 24 / Bob 2.1.0 build; see the
+[compatibility boundary and checks](deploy/operations/codex-git.md).
 Codex does not register a custom bare `/a` slash entry. The hook recognizes
 the command text; skill installation supplies discovery/completion. Neither
 candidate registration nor installed hook copies change until deployment.

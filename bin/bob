@@ -15,6 +15,18 @@ export PATH
 real_bob=$(command -v bob || true)
 [[ -n "$real_bob" ]] || { echo 'bob: original Bob Shell executable not found' >&2; exit 127; }
 
+# Adapt only the verified Bob bundle in memory, including ordinary delegate chat.
+if command -v node >/dev/null 2>&1; then
+  if node "$wrapper_dir/../scripts/bob-launch.mjs" --check "$real_bob"; then
+    real_bob=(node "$wrapper_dir/../scripts/bob-launch.mjs" "$real_bob")
+  else
+    real_bob=("$real_bob")
+  fi
+else
+  echo "bob: Node unavailable; starting original Bob without raw approval adaptation" >&2
+  real_bob=("$real_bob")
+fi
+
 # Mark this process tree as an agent: gfinish (dotfiles) then merges only after
 # scripts/agent-approval-marker recorded the user's leading /a or $a command prompt here.
 export AGENT_APPROVAL_DIR=${AGENT_APPROVAL_DIR:-${XDG_RUNTIME_DIR:-$HOME/.cache}/agent-approval}
@@ -48,7 +60,7 @@ type_prompt() {
 chat() {
   if [[ -t 0 && -t 1 ]]; then
     # exec python3 "$wrapper_dir/../scripts/agent-auto-handoff" bob "$real_bob" chat --auto-approve "$@"
-    exec "$real_bob" chat --auto-approve "$@"
+    exec "${real_bob[@]}" chat --auto-approve "$@"
   fi
   local since prompt='' status answer
   while :; do
@@ -59,7 +71,7 @@ chat() {
       type_prompt "$prompt" &
     fi
     status=0
-    "$real_bob" chat --auto-approve "$@" || status=$?
+    "${real_bob[@]}" chat --auto-approve "$@" || status=$?
     set --
     prompt=$("$wrapper_dir/bobtask" handoff --cost-limit-since "$since" --no-start) || return "$status"
     read -r -p 'bob: the task reached its cost limit. Continue in a new task? [Y/n] ' answer || answer=n
@@ -87,7 +99,7 @@ if (( $# == 0 )); then
   exit
 fi
 if [[ -n ${turn_limit[0]:-} ]]; then
-  exec "$real_bob" "$1" "${turn_limit[@]}" "${@:2}"
+  exec "${real_bob[@]}" "$1" "${turn_limit[@]}" "${@:2}"
 fi
 interactive=true
 for arg in "$@"; do
@@ -95,4 +107,4 @@ for arg in "$@"; do
 done
 # Disabled (see chat()); to re-enable, run the launcher for these cases:
 #   chat|-r|--resume|-p|--prompt) exec python3 "$wrapper_dir/../scripts/agent-auto-handoff" bob "$real_bob" "$@" ;;
-exec "$real_bob" "$@"
+exec "${real_bob[@]}" "$@"
