@@ -54,6 +54,39 @@ class Headless(unittest.TestCase):
         return self.action(dict(op='set', worker=self.identity, category=category,
                                 title='Test', request='Exact request', **extra))
 
+    def test_durable_names_without_neovim(self):
+        binary = self.base/'bin'
+        binary.mkdir()
+        nvim = binary/'nvim'
+        marker = self.base/'nvim-called'
+        nvim.write_text('#!/bin/sh\ntouch "'+str(marker)+'"\nexit 1\n')
+        nvim.chmod(0o755)
+        self.env['PATH'] = str(binary)+os.pathsep+self.env['PATH']
+        os.environ['PATH'] = self.env['PATH']
+        self.save(Path(str(self.origin)+'.display'), dict(name='Export planner'))
+        worker = self.create('decision', candidates=['Literal'])
+        planner = self.action(dict(op='set', category='decision', title='Planner', request='Choose'))
+        for item, expected in ((worker, 'feat/worker'), (planner, 'Export planner')):
+            with self.subTest(owner=expected):
+                self.assertEqual(self.row(item)['owner'], expected)
+        self.assertFalse(marker.exists(), 'Durable names must not start Neovim')
+        self.assertEqual(self.received(), 0, 'Names are display metadata only')
+        before = self.row(planner)
+        self.save(Path(str(self.origin)+'.display'), dict(name='Renamed planner'))
+        after = self.row(planner)
+        self.assertEqual(after['owner'], 'Renamed planner')
+        self.assertEqual(before['revision'], after['revision'])
+        self.assertEqual(self.submit(self.row(worker), 'candidate', 'Literal'), dict(ok=True))
+        self.wait(lambda: self.received() == 1)
+
+    def test_missing_names_keep_existing_fallbacks(self):
+        self.worker.pop('branch')
+        self.save(self.ledger, self.worker)
+        worker = self.create('decision')
+        planner = self.action(dict(op='set', category='decision', title='Planner', request='Choose'))
+        self.assertEqual(self.row(worker)['owner'], 'Worker')
+        self.assertEqual(self.row(planner)['owner'], 'Owning conversation unavailable')
+
     def test_all_reply_paths_and_duplicate_guard(self):
         count = 0
         for category, choice, answer, extra in (

@@ -28,6 +28,19 @@ function M.origin(target)
     vim.uv.fs_close(fd)
     assert(bytes, write_error)
   end
+  -- Presentation stays outside immutable routing identity and reply revisions.
+  local display = path .. '.display'
+  local cockpit = target._cockpit or {}
+  local name = cockpit.label or target.title or (cockpit.number and ('Chat ' .. cockpit.number))
+  if not name then return path end
+  local encoded = vim.json.encode({ name = name })
+  if not vim.uv.fs_stat(display) or table.concat(vim.fn.readfile(display), '\n') ~= encoded then
+    local temporary = display .. '.tmp-' .. vim.fn.getpid()
+    assert(vim.fn.writefile({ encoded }, temporary) == 0, 'Cannot save conversation display name')
+    assert(vim.fn.setfperm(temporary, 'rw-------') == 1, 'Cannot protect conversation display name')
+    local renamed, err = vim.uv.fs_rename(temporary, display)
+    assert(renamed, err)
+  end
   return path
 end
 

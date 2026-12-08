@@ -24,6 +24,34 @@ PLUGIN = Path(os.environ.get('CODECOMPANION_RUNTIME', str(Path.home() / '.local/
 
 
 class Contract(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim required to test name publication')
+    def test_planner_name_publication_preserves_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary)/'publish.lua'
+            script.write_text('''
+vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
+local origin = require('agent_config_worker_notifications').origin
+local target = { adapter = { name = 'codex' }, _cockpit = { number = 2 },
+  acp_connection = { session_id = 'exact-session', _agent_config_workspace = '/fixture' } }
+local path = origin(target)
+local identity = table.concat(vim.fn.readfile(path), '\\n')
+local function name()
+  return vim.json.decode(table.concat(vim.fn.readfile(path .. '.display'), '\\n')).name
+end
+assert(name() == 'Chat 2')
+target.title = 'Chat title'
+assert(origin(target) == path and name() == 'Chat title')
+target._cockpit.label = 'Section planner'
+assert(origin(target) == path and name() == 'Section planner')
+assert(table.concat(vim.fn.readfile(path), '\\n') == identity, 'Display changed identity')
+assert(vim.fn.getfperm(path .. '.display') == 'rw-------')
+vim.cmd('qa!')
+''')
+            result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l', str(script)],
+                env=dict(os.environ, TASK_ROOT=str(ROOT), XDG_STATE_HOME=temporary),
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+
     def test_fingerprint_covers_all_revalidation_fields(self):
         item = {key: 'old' for key in action_transport.REVALIDATION_FIELDS}
         for key in action_transport.REVALIDATION_FIELDS:
@@ -210,7 +238,7 @@ class Cockpit(unittest.TestCase):
             duplicate.seek(0); duplicate.truncate()
             json.dump(ownership, duplicate); duplicate.flush()
             row = listed(available)
-            self.assertIn('unavailable', row['owner'])
+            self.assertEqual(row['owner'], 'Mobile owner', 'Saved name survives ambiguous live owners')
             self.assertEqual(submit(row, 'other', 'answer')['code'], 'unavailable')
             fcntl.flock(duplicate, fcntl.LOCK_UN)
             fcntl.flock(owner, fcntl.LOCK_UN)

@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import action_transport
+import cockpit_actions
 
 
 class Error(ValueError):
@@ -22,6 +23,15 @@ def revision(item):
                                      separators=(',', ':')).encode()).hexdigest()
 
 
+def display_owner(item):
+    if item.get('execution'):
+        return cockpit_actions.worker(item['origin'], item['worker']).get('branch') or 'Worker'
+    try:
+        return cockpit_actions.read(Path(item['origin'] + '.display')).get('name')
+    except FileNotFoundError:
+        return None
+
+
 def command(args, request):
     if not isinstance(request, dict) or request.get('op') not in ('list', 'submit'):
         raise Error('invalid', 'Expected list or submit')
@@ -30,18 +40,25 @@ def command(args, request):
         raise Error('invalid', 'Unexpected request field')
     items = action_transport.listing(args, include_sent=request['op'] == 'submit')
     if request['op'] == 'list':
-        titles = ['Owning conversation unavailable'] * len(items)
-        try:
-            owner = action_transport.cockpit_owner(args.workspace)
-            titles = json.loads(action_transport.editor_call(owner, dict(
-                op='titles', workspace=args.workspace, destinations=[item['destination'] for item in items])))
-        except (ValueError, KeyError, OSError, subprocess.SubprocessError):
-            pass  # Durable requests remain visible when their editor is unavailable.
+        titles = [display_owner(item) for item in items]
+        missing = [index for index, title in enumerate(titles) if not title]
+        if missing:
+            for index in missing:
+                titles[index] = 'Owning conversation unavailable'
+            try:
+                owner = action_transport.cockpit_owner(args.workspace)
+                live_titles = json.loads(action_transport.editor_call(owner, dict(
+                    op='titles', workspace=args.workspace,
+                    destinations=[items[index]['destination'] for index in missing])))
+                for index, title in zip(missing, live_titles):
+                    titles[index] = title
+            except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+                pass  # Durable requests remain visible when their editor is unavailable.
         display = []
         for item, title in zip(items, titles):
             row = {key: item[key] for key in ('id', 'category', 'title', 'request', 'candidates',
                                               'delivery', 'response') if key in item}
-            row.update(revision=revision(item), owner='Worker' if item.get('execution') else title)
+            row.update(revision=revision(item), owner=title)
             if item['category'] in ('merge', 'permission') and item.get('reply'):
                 row['reply'] = dict(content=item['reply']['content'])
             display.append(row)

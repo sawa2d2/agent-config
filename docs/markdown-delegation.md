@@ -1564,11 +1564,21 @@ below calls this same command without changing its contract.
 
 `{"op":"list"}` returns `{"items":[...]}` from durable origin records, without requiring an editor. Sent replies are hidden
 except deferred Verify responses; pending replies remain visible.
-Rows contain `id`, opaque `revision`, `owner` (Planner title or `Worker`), `category`, `title`,
+Rows contain `id`, opaque `revision`, `owner` (a display string), `category`, `title`,
 `request`, and optional `candidates`, `reply: {"content":"..."}`, `delivery` and
-`response`. Internal origins and routing metadata are omitted. Missing owning
-conversations show unavailable. Merge/Permit without a registered reply omit
+`response`. Internal origins and routing metadata are omitted. Without a saved
+name, missing owning conversations show unavailable. Merge/Permit without a registered reply omit
 `reply` and cannot send.
+
+`owner` uses the authoritative task `branch` for transferred Workers (fallback
+`Worker`). Planner names are persisted beside the immutable origin as
+`ORIGIN.json.display`, with `{"name":"..."}` from the existing cockpit label,
+chat title, or `Chat N`. The origin publisher refreshes this display snapshot;
+listing reads it without Neovim. Existing origins without that snapshot retain
+the optional editor title lookup and unavailable fallback. Display names are not
+routing identity or approval/revision authority, and a saved name does not prove
+the conversation is connected. Planner submission still has the runtime
+limitation below. Enter submissions use the same `submit` operation.
 
 Submit `{"op":"submit","id":"...","revision":"...","choice":"...","answer":"..."}`.
 Decide accepts `candidate` (an exact registered literal) or nonempty `other` text.
