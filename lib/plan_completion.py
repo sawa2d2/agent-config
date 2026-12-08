@@ -468,15 +468,6 @@ def complete(task_id, delegate=None):
 def finish_binding():
     # An absent binding is ordinary non-plan work, not an error.
     _, branch, binding = context()
-    import worker_execution
-    primary = Path(git('worktree', 'list', '--porcelain').stdout.splitlines()[0][9:])
-    worktree = git('rev-parse', '--show-toplevel').stdout.strip()
-    for path in (primary / '.codex-tasks').glob('*.json'):
-        worker = json.loads(path.read_text())
-        if (worker_execution.transferred(worker) and worker.get('worktree') == worktree
-                and worker.get('branch') == branch.removeprefix('refs/heads/')):
-            import worker_review
-            worker_review.require_current(worker)
     if not binding.exists():
         return None
     with locked():
@@ -740,12 +731,6 @@ def finish(args):
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
     worker = worker_association(primary, branch, task_id)
-    if worker:
-        import worker_execution
-        data = worker[0]['read'](Path(primary) / '.codex-tasks' / (worker[2] + '.json'))
-        if worker_execution.transferred(data):
-            import worker_review
-            worker_review.require_current(data)
     # Retain executable helpers before gfinish can delete this source worktree.
     delegate = worker[0] if worker else (runpy.run_path(
         str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)

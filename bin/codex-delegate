@@ -369,9 +369,6 @@ def launch(args, context):
             'Acknowledge responsibility in your first running report with --ack-worker-ownership. '
             'The verified acknowledgment transfers execution, not provenance or additional authority. '
             'Use worker-associated Action Required records for genuine human answers. '
-            'After the completed report run codex-delegate --ocp worker-review with JSON stdin '
-            '{"origin":' + json.dumps(ocp_origin) + ',"worker":' + json.dumps(task_id) + '}. '
-            'This invokes an independent read-only Reviewer; obtain its commit-bound approval before requesting exact human merge approval. '
             'Finalize only through existing agent-task/gfinish receipt and archival procedures.')
     # Reject an oversized prompt before any task state, worktree or window.
     check_length(command)

@@ -120,7 +120,7 @@ def _command(api, action, request, selected=None):
                 raise ValueError('Unknown worker notification')
             if action == 'review':
                 if worker_execution.transferred(data):
-                    raise ValueError('Transferred workers require independent commit-bound --ocp worker-review')
+                    raise ValueError('Planner review is disabled for transferred workers; optional independent review uses --ocp worker-review')
                 reviewer = origin(api, request.get('reviewer', ''))
                 summary = request.get('summary')
                 if not isinstance(summary, str) or not summary.strip():

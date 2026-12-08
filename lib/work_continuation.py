@@ -141,7 +141,7 @@ def worker_tick(api, request):
                         start_reserved(path, flight)
                         worker_execution.send(worker,
                             'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
-                            worker_id + '. Recheck current TODO, report revision, independent review and Git evidence. ' +
+                            worker_id + '. Recheck current TODO, report revision and Git evidence. ' +
                             'Preserve exact human approval, runtime permissions and receipt-only completion. ' +
                             'Never infer completion from a finished turn or replay uncertain operations. ' +
                             'Use the existing worker Action Required route for genuine human input. No new authority is granted.' +

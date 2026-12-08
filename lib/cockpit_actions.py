@@ -164,9 +164,6 @@ def command(request):
             if (not worker_execution.transferred(task) or task.get('finalized')
                     or request.get('execution') != task['execution']):
                 raise ValueError('Worker execution route changed; refresh before sending')
-            if previous['category'] == 'merge':
-                import worker_review
-                worker_review.require_current(task)
             observed = worker_execution.evidence(task)
             if observed['state'] != 'idle':
                 raise ValueError('Worker is busy; reply was not claimed or sent')
@@ -221,9 +218,6 @@ def command(request):
             worker_id = request.get('worker', (previous or {}).get('worker'))
             if worker_id:
                 assigned = worker(name, worker_id)
-                if request['category'] == 'merge' and worker_execution.transferred(assigned):
-                    import worker_review
-                    worker_review.require_current(assigned)
             candidates = request.get('candidates')
             if candidates is not None and (request['category'] != 'decision'
                     or not isinstance(candidates, list) or any(

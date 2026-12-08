@@ -557,6 +557,24 @@ git('branch', '-D', branch)
         self.assertIn('finalized', json.loads(path.read_text()))
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
 
+    def test_transferred_finish_preflight_without_review_or_merge_action(self):
+        for bound in (False, True):
+            with self.subTest(bound=bound):
+                task_id = self.bound()['id'] if bound else None
+                path = self.worker(task_id)
+                worker = json.loads(path.read_text())
+                worker['execution'] = dict(owner='worker', route=dict(worker))
+                # No Merge action: direct explicit approval must reach the same
+                # existing gfinish approval boundary, with no Reviewer gate.
+                path.write_text(json.dumps(worker))
+                self.assertEqual(self.cli('finish-binding').stdout.strip(), task_id or '')
+                before = self.git('show-ref')
+                result = self.cli('finish', '--fail', '-y', ok=False)
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertEqual(self.git('show-ref'), before)
+                self.assertEqual(json.loads(path.read_text()), worker)
+                self.assertFalse((self.base / 'cleanup.json').exists())
+
     def test_worker_cleanup_only_after_successful_finish(self):
         task = self.bound()
         path = self.worker(task['id'])
@@ -1134,6 +1152,23 @@ git('branch', '-D', branch)
         self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
         self.cli('complete', data['id'])
         self.assertEqual(self.done.read_text().count(data['id']), 1)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH to test external implementation')
+    def test_transferred_direct_finish_without_review_still_requires_approval_marker(self):
+        (self.bin / 'gfinish').unlink()
+        (self.bin / 'gfinish').symlink_to(os.environ['REAL_GFINISH'])
+        path = self.worker()
+        worker = json.loads(path.read_text())
+        worker['execution'] = dict(owner='worker', route=dict(worker))
+        path.write_text(json.dumps(worker))
+        self.real_remote()
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
+        before = self.git('show-ref'), self.plan.read_bytes(), self.done.read_bytes()
+        result = self.cli('finish', '-y', ok=False)
+        self.assertIn('approved first', result.stderr)
+        self.assertEqual((self.git('show-ref'), self.plan.read_bytes(), self.done.read_bytes()), before)
+        self.assertEqual(json.loads(path.read_text()), worker)
+        self.assertFalse((self.base / 'cleanup.json').exists())
 
     @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH to test external implementation')
     def test_real_external_finish_approval_denial_and_human_cli_merge(self):

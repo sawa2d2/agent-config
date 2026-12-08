@@ -83,12 +83,12 @@ panes, ambiguous identity and unverifiable recovery remain actionable errors.
 
 ## Review and completion
 
-Review is independent of report delivery, report revision and worker assertion.
-Bind review to the exact commit and report revision. Software verifies Git,
-binding, checks and receipt evidence where possible; an independent subagent or
-short-lived Reviewer supplies judgment. Stale revisions require fresh review.
+Independent Reviewer judgment is optional for transferred Detached Workers.
+When requested, review binds to the exact commit and report revision; stale
+judgments remain historical. Software verifies Git, binding, checks and receipt
+evidence where applicable. Managed Planner review remains unchanged.
 
-After review the Worker requests exact human merge approval and rechecks evidence
+The Worker requests exact human merge approval and rechecks evidence
 before finalization. Reuse `agent-task`/`gfinish` finish-binding, finish-record,
 finish-success/complete and complete-worker as applicable. Preserve editor-owned
 plan/archive protection and receipt-only retry. Reports, push and branch
@@ -177,15 +177,19 @@ rejected for transferred actions. A handled response still requires the Worker
 to resolve the action; sending does not resolve it. An uncertain send is retained,
 never replayed or silently cleared.
 
-Run `codex-delegate --ocp worker-review` with JSON
+Optionally run `codex-delegate --ocp worker-review` with JSON
 `{"origin":"/exact/origin.json","worker":"EXACT_ID"}` from the assigned
 repository after the completed report. A separate read-only Codex Reviewer
 checks the committed change. Review records bind notification revision, HEAD,
-verdict and Reviewer thread. Merge registration, delivery and finalization
-recheck those bindings. Reviewer runs persist an attempt and process identities;
+verdict and Reviewer thread. Merge registration, delivery and finalization do
+not require a current independent verdict, including when the human supplies
+direct explicit approval without a Merge action. Exact approval syntax, the
+trusted approval hook and marker, routing and duplicate-delivery guards remain
+required. Reviewer runs persist an attempt and process identities;
 a retry is permitted after recorded owner/reviewer processes have died. An
 uncertain startup without recorded child evidence blocks duplicate review.
-Failures and changed revisions remain visible and require fresh review.
+Failures and changed revisions remain visible; a new optional judgment requires
+fresh review. Existing Reviewer/report history is retained.
 
 Existing `agent-task`/`gfinish` still owns receipts and editor-safe archive writes.
 The timer verifies receipt plus archive before saying done. Incomplete archive

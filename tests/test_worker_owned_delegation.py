@@ -299,7 +299,26 @@ class WorkerOwned(unittest.TestCase):
             report=report, reported_at='one', delivery='pending', review=review)])
         self.save(self.ledger, self.worker)
 
-    def test_merge_rechecks_independent_review_at_send(self):
+    def test_merge_registration_without_current_independent_verdict(self):
+        self.review_fixture()
+        reply = dict(target=str(self.origin), content='$a "' + str(self.repo) + '"', worktree=str(self.repo))
+        original_review = self.worker['notifications'][0]['review']
+        for verdict in (None, 'changes-required', 'stale'):
+            with self.subTest(verdict=verdict):
+                notification = self.worker['notifications'][0]
+                if verdict is None:
+                    notification.pop('review')
+                else:
+                    notification['review'] = dict(original_review, **(
+                        dict(commit='0' * 40) if verdict == 'stale' else dict(verdict=verdict)))
+                self.save(self.ledger, self.worker)
+                before = self.ledger.read_bytes()
+                item = self.action(dict(op='set', worker=self.identity, title='Exact merge', category='merge',
+                                        request='Approve this exact change', reply=reply))
+                self.assertEqual(item['reply'], reply)
+                self.assertEqual(self.ledger.read_bytes(), before, 'Keep optional review/report history')
+
+    def test_merge_delivery_without_current_independent_verdict(self):
         self.review_fixture()
         reply = dict(target=str(self.origin), content='$a "' + str(self.repo) + '"', worktree=str(self.repo))
         item = self.action(dict(op='set', worker=self.identity, title='Exact merge', category='merge',
@@ -308,10 +327,26 @@ class WorkerOwned(unittest.TestCase):
         result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
             input=json.dumps(dict(op='worker-send', origin=str(self.origin), id=item['id'],
                 execution=self.worker['execution'], reply=reply)), env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.wait(lambda: self.received() == 1)
+        self.assertEqual((self.base / 'received').read_text().strip(), reply['content'])
+        self.assertEqual(self.action(dict(op='list'))[0]['delivery'], 'sent')
+        duplicate = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
+            input=json.dumps(dict(op='worker-send', origin=str(self.origin), id=item['id'],
+                execution=self.worker['execution'], reply=reply)), env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn('already pending or sent', duplicate.stdout + duplicate.stderr)
+        self.assertEqual(self.received(), 1)
+
+    def test_merge_registration_rejects_wrong_worktree_without_review(self):
+        reply = dict(target=str(self.origin), content='$a "' + str(self.base) + '"', worktree=str(self.base))
+        result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
+            input=json.dumps(dict(origin=str(self.origin), op='set', worker=self.identity,
+                title='Wrong target', category='merge', request='Approve', reply=reply)),
+            env=self.env, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('exact HEAD commit', result.stdout + result.stderr)
-        self.assertEqual(self.received(), 0)
-        self.assertNotIn('delivery', self.action(dict(op='list'))[0])
+        self.assertIn('exact assigned worker worktree', result.stdout + result.stderr)
+        self.assertEqual(self.action(dict(op='list')), [])
 
     def test_reviewer_crash_recovery_and_running_fence(self):
         self.review_fixture()
