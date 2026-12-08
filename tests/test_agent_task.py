@@ -326,6 +326,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['TASK_NORMAL_REVIEW'] = '1'
         self.headless_nvim([('codex', 'clear-delegate-normal')])
 
+    def test_plan_normal_delegate_cancel(self):
+        self.env['TASK_NORMAL_CANCEL'] = '1'
+        self.headless_nvim([('codex', 'clear-delegate-normal')])
+
     def test_saved_default_reset(self):
         self.headless_nvim([('bob', 'reset'), ('bob', 'reset-failure'), ('codex', 'reset'), ('claude', 'reset')])
 
@@ -497,6 +501,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     expected_prompts = 1
                 if scenario in ('selection-timer-ready', 'clear-delegate-normal'):
                     expected_prompts = 1
+                if scenario == 'clear-delegate-normal' and self.env.get('TASK_NORMAL_CANCEL') == '1':
+                    expected_prompts = 0
                 if scenario == 'clear-delegate-success':
                     expected_prompts = 2
                     prompts = [event['params'] for event in events if event['method'] == 'session/prompt']

@@ -807,10 +807,10 @@ function M.route_existing(target, result)
   end
 end
 
-local function confirm_or_send(request, task, target, adapter, session, ticket, entry, clear_confirmed)
+local function confirm_or_send(request, task, target, adapter, session, ticket, entry, confirmed)
   local buffer
   local consumed = false
-  local reviewing = not clear_confirmed and vim.env.AGENT_CONFIG_DELEGATE_CONFIRM == '1'
+  local reviewing = not confirmed and vim.env.AGENT_CONFIG_DELEGATE_CONFIRM == '1'
   local function answer(yes)
     if consumed then return end
     consumed = true
@@ -883,7 +883,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
   end
 end
 
-function M.visual(clear_context)
+function M.visual(clear_context, current_planner)
   if vim.b.agent_config_human_only then
     notify('Worker logs are human-only and cannot be submitted'); return
   end
@@ -924,9 +924,11 @@ function M.visual(clear_context)
   local last_row = b[2]
   if mode == 'v' and last_row > a[2] and end_col == 0 then last_row = last_row - 1 end
   local function delegate()
-    local routed, destination = pcall(M.route, source_buffer, a[2], last_row)
-    if not routed then notify(tostring(destination)); return end
-    target = destination
+    if not current_planner or not target then
+      local routed, destination = pcall(M.route, source_buffer, a[2], last_row)
+      if not routed then notify(tostring(destination)); return end
+      target = destination
+    end
     request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
     local adapter = target.adapter
     local ticket = target._cockpit.submission
@@ -942,7 +944,7 @@ function M.visual(clear_context)
         if task.prompt ~= table.concat(selected, '\n') then
           failed(target, entry, 'Selection could not be represented exactly'); return
         end
-        confirm_or_send(request, task, target, adapter, session, ticket, entry, clear_context)
+        confirm_or_send(request, task, target, adapter, session, ticket, entry, clear_context or current_planner)
       end, function(err) failed(target, entry, err) end)
     end
     local timer = vim.uv.new_timer()
@@ -988,8 +990,8 @@ function M.visual(clear_context)
       end
     end))
   end
-  if not clear_context then delegate(); return end
-  vim.api.nvim_echo({ { 'Clear context and delegate? [Y/n]' } }, false, {})
+  if not clear_context and not current_planner then delegate(); return end
+  vim.api.nvim_echo({ { current_planner and 'Delegate to current Planner? [Y/n]' or 'Clear context and delegate? [Y/n]' } }, false, {})
   vim.cmd('redraw')
   local ok, key = pcall(vim.fn.getcharstr)
   vim.api.nvim_echo({ { '' } }, false, {})

@@ -30,10 +30,14 @@ Initial discovery requires ACP `session/list` and `session/load`; a saved associ
 timestamps are resolved by session ID. Other workspaces are excluded.
 
 Select a sentence with `V` (or characters with `v`) and press `<Space>aD` in the plan buffer to
-submit only that selection to its subsection conversation without confirmation by default. Set
-`AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
-selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
-`n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
+show `Delegate to current Planner? [Y/n]` on one command-line row. Enter or a
+single lowercase `y` submits the selection to the currently open Planner's existing
+FIFO; selection from another subsection does not switch conversations. If no Planner
+is open, confirmation lazily opens the selection's section conversation through the
+existing route. Cancellation leaves it closed; `--no-llm` still disables delegation. Existing bound
+tasks still route to their exact owning conversation, retaining explicit task IDs.
+Unsent drafts are preserved. `n`, Escape, Ctrl+C, `q` and other unrecognized keys
+cancel without changing tasks or conversations.
 Plan-buffer visual-mode `<Space>ad` asks `Clear context and delegate? [Y/n]` on one command-line
 row without opening a split. Enter or a single lowercase `y`
 starts an empty Planner ACP session, then submits the preserved selection through
@@ -44,7 +48,9 @@ route; no handoff or old context is sent. A failed clear stops submission; `n`,
 Escape, Ctrl+C, `q` and other unrecognized keys cancel without changing tasks,
 section markers, or conversations. These buffer-local mappings preserve general Dotfiles mappings
 outside the plan. Accepting the clear confirmation skips the optional full send
-review even with `AGENT_CONFIG_DELEGATE_CONFIRM=1`; normal `<Space>aD` retains it.
+review even with `AGENT_CONFIG_DELEGATE_CONFIRM=1`; Plan `<Space>aD` also bypasses
+it after its one-key confirmation. General mappings outside Plan retain their
+existing routing and optional preview behavior.
 Reselecting an already bound plan task checks its explicitly associated work in
 its owning conversation through the existing continuation queue. Stalled work
 requests reconciliation; active workers, explicit pauses, human waits and uncertain

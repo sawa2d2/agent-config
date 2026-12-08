@@ -3,6 +3,7 @@ return function(module, chat, original, keys, wait_for, messages)
   local normal = scenario == 'clear-delegate-normal'
   local single_confirmation = vim.env.TASK_CLEAR_REVIEW == '1'
   local normal_review = vim.env.TASK_NORMAL_REVIEW == '1'
+  local normal_cancel = normal and vim.env.TASK_NORMAL_CANCEL == '1'
   local source = vim.api.nvim_buf_get_lines(original, 0, -1, false)
   original = vim.fn.bufnr(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
   vim.api.nvim_win_set_buf(0, original)
@@ -11,7 +12,7 @@ return function(module, chat, original, keys, wait_for, messages)
   if single_confirmation then
     vim.api.nvim_buf_set_lines(original, 7, -1, false, { '- second TODO' })
   end
-  if scenario == 'clear-delegate-cancel' then
+  if scenario == 'clear-delegate-cancel' or normal then
     -- A section selection would register an ocp marker if routing ran early.
     vim.api.nvim_buf_set_lines(original, 0, 1, false, { '## Target' })
   end
@@ -86,7 +87,7 @@ return function(module, chat, original, keys, wait_for, messages)
     local getcharstr, echo = vim.fn.getcharstr, vim.api.nvim_echo
     local prompted, reads = false, 0
     vim.api.nvim_echo = function(chunks, history, opts)
-      if chunks[1] and chunks[1][1] == 'Clear context and delegate? [Y/n]' then
+      if chunks[1] and chunks[1][1] == (normal and 'Delegate to current Planner? [Y/n]' or 'Clear context and delegate? [Y/n]') then
         prompted = true
         assert(#chunks == 1 and not chunks[1][1]:find('\n', 1, true))
       end
@@ -102,29 +103,33 @@ return function(module, chat, original, keys, wait_for, messages)
       if key == '<C-c>' then error('Vim:Interrupt') end
       return vim.api.nvim_replace_termcodes(key, true, false, true)
     end
-    keys(single_confirmation and 'V2j<Space>ad' or 'Vj<Space>ad')
+    keys(normal and 'Vj<Space>aD' or (single_confirmation and 'V2j<Space>ad' or 'Vj<Space>ad'))
     vim.fn.getcharstr, vim.api.nvim_echo = getcharstr, echo
     assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), 'Confirmation must not create a split')
     assert(prompted and reads == 1, 'Read exactly one key from command-line confirmation')
   end
-  if normal then
-    local getcharstr = vim.fn.getcharstr
-    vim.fn.getcharstr = function() error('Normal delegation must not ask to clear context') end
-    keys('Vj<Space>aD')
-    vim.fn.getcharstr = getcharstr
-    if normal_review then
-      wait_for(function()
-        return (vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] or ''):find('Send to cockpit?', 1, true)
-      end)
-      assert(sent == 0 and vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Normal opt-in review must wait for acceptance')
-      keys('<CR>')
-    end
+  if normal and not normal_cancel then
+    vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { 'Unsent Planner draft' })
+    chat._cockpit.sending = true
+    local existing = { state = 'Preparing', prompt = 'Earlier pending entry' }
+    table.insert(chat._cockpit.queue, existing)
+    confirm('<CR>')
+    wait_for(function() return sent == 1 and #chat._cockpit.queue == 2 and chat._cockpit.queue[2].state == 'Queued' end)
+    assert(chat._cockpit.queue[1] == existing, 'Keep the existing FIFO head')
+    assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Do not bypass earlier queued work')
+    table.remove(chat._cockpit.queue, 1)
+    chat._cockpit.sending = false
     wait_for(function() return sent == 1 and vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
-    assert(routed == 1 and prepared == 1 and not cleared and not successor)
+    assert(routed == 0 and prepared == 1 and not cleared and not successor)
     assert(chat.acp_connection.session_id == 'previous')
+    assert(vim.api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Unsent Planner draft')
+    local saved = vim.fn.readfile(vim.api.nvim_buf_get_name(original))
+    assert(saved[6]:match('agent%-task:([%da-f]+)'), 'Persist the explicit selected task ID')
+    assert(not table.concat(saved, '\n'):find('ocp:', 1, true), 'Do not register the other section')
     local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
     assert(logged:find('- selected 日本語\n  child details', 1, true), logged)
-  elseif scenario == 'clear-delegate-cancel' then
+    assert(not logged:find('Unsent Planner draft', 1, true), 'Never send the draft')
+  elseif scenario == 'clear-delegate-cancel' or normal_cancel then
     for _, key in ipairs({ 'n', '<Esc>', '<C-c>', 'q', 'Y' }) do
       vim.api.nvim_set_current_win(chat._cockpit.editor)
       vim.api.nvim_win_set_cursor(0, { 6, 0 })

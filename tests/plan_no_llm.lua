@@ -30,6 +30,16 @@ for i, line in ipairs(before) do assert(after[i] == line, 'Preserve unsaved edit
 assert(after[#after - 1] == '# Uncategorized' and after[#after] == '- new task')
 assert(vim.bo[notes].modified)
 assert(vim.deep_equal(vim.fn.readfile(api.nvim_buf_get_name(notes)), initial), 'Do not save unrelated edits')
+-- The actual Plan mappings must not enable models in explicit notes-only mode.
+local getcharstr, reads = vim.fn.getcharstr, 0
+vim.fn.getcharstr = function() reads = reads + 1; return 'n' end
+for _, mapping in ipairs({ 'aD', 'ad' }) do
+  api.nvim_win_set_cursor(editor, { 3, 0 })
+  api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>' .. mapping .. '<Esc>', true, false, true), 'xt', false)
+  assert(vim.deep_equal(api.nvim_buf_get_lines(notes, 0, -1, false), after))
+end
+vim.fn.getcharstr = getcharstr
+assert(reads == 0, 'Disabled delegation must not ask for confirmation')
 vim.cmd('tabnew')
 api.nvim_win_set_buf(0, notes)
 require('agent_config_actions').watch(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, api.nvim_get_current_win())

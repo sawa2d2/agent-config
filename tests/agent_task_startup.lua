@@ -42,18 +42,38 @@ vim.api.nvim_create_autocmd('VimEnter', {
           end
           assert(actions and api.nvim_win_get_position(actions)[1] > api.nvim_win_get_position(editor)[1])
           local original = api.nvim_buf_get_lines(buffer, 0, -1, false)
-          vim.keymap.set('x', '<Space>ad', require('agent_config_delegate').visual)
           vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '1'
-          api.nvim_win_set_cursor(editor, { 2, 0 })
-          api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>ad', true, false, true), 'xt', false)
-          assert(vim.wait(5000, function()
-            return (api.nvim_buf_get_lines(0, 0, 1, false)[1] or ''):find('Send to cockpit', 1, true)
-          end, 10), 'First explicit selection must reach review without a preopened chat')
-          local chat = require('codecompanion').last_chat()
-          assert(chat and chat.acp_connection:is_connected())
-          assert(api.nvim_buf_is_valid(api.nvim_win_get_buf(actions)))
+          local function select(key)
+            local getcharstr, echo = vim.fn.getcharstr, api.nvim_echo
+            local prompted, reads = false, 0
+            api.nvim_echo = function(chunks, history, opts)
+              if chunks[1] and chunks[1][1] == 'Delegate to current Planner? [Y/n]' then
+                prompted = true
+                assert(#chunks == 1 and not chunks[1][1]:find('\n', 1, true))
+              end
+              return echo(chunks, history, opts)
+            end
+            vim.fn.getcharstr = function()
+              reads = reads + 1
+              assert(prompted and not require('codecompanion').last_chat(), 'Confirm before lazy opening')
+              assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2)
+              return api.nvim_replace_termcodes(key, true, false, true)
+            end
+            api.nvim_win_set_cursor(editor, { 2, 0 })
+            api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>aD', true, false, true), 'xt', false)
+            vim.fn.getcharstr, api.nvim_echo = getcharstr, echo
+            assert(prompted and reads == 1, 'Actual Plan aD must ask exactly once')
+          end
+          select('n')
+          assert(not require('codecompanion').last_chat(), 'Cancellation must not open a Planner')
           assert(vim.deep_equal(original, api.nvim_buf_get_lines(buffer, 0, -1, false)))
-          api.nvim_feedkeys('y', 'xt', false)
+          select('<CR>')
+          assert(vim.wait(5000, function()
+            local chat = require('codecompanion').last_chat()
+            return chat and chat.acp_connection and chat.acp_connection:is_connected()
+          end, 10), 'Confirmed first aD must lazily open the Planner')
+          local chat = require('codecompanion').last_chat()
+          assert(api.nvim_buf_is_valid(api.nvim_win_get_buf(actions)))
           assert(vim.wait(5000, function()
             return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request
           end, 10), 'Lazy selection must submit exactly once')
