@@ -29,17 +29,22 @@ class WorkerOwned(unittest.TestCase):
             id=self.thread, cwd=str(self.repo)))) + '\n')
         self.event('task_complete', 'initial')
         dummy = self.base / 'codex'
-        dummy.write_text('import sys, json, os\n'
+        dummy.write_text('import sys, json, os, subprocess\n'
             'from pathlib import Path\n'
             'path = Path(sys.argv[1])\n'
             'Path(sys.argv[2]).write_text(str(os.getpid()))\n'
             'for number, line in enumerate(sys.stdin):\n'
+            ' if line.strip() == "RECOVER":\n'
+            '  request=json.loads((Path(sys.argv[2]).parent/"recovery.json").read_text())\n'
+            '  result=subprocess.run(request["args"],env=request["env"],capture_output=True,text=True)\n'
+            '  (Path(sys.argv[2]).parent/"recovery-result").write_text(json.dumps({"code":result.returncode,"error":result.stderr}))\n'
+            '  continue\n'
             ' with path.open("a") as stream:\n'
             '  stream.write(json.dumps({"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":line}]}})+"\\n")\n'
             '  for kind in ("task_started", "task_complete"):\n'
             '   stream.write(json.dumps({"type":"event_msg","payload":{"type":kind,"turn_id":str(number)}})+"\\n")\n'
             ' with open(sys.argv[3], "a") as stream: stream.write(line)\n')
-        cmd = shlex.join(['python3', str(dummy), str(self.rollout), str(self.base / 'pid'), str(self.base / 'received')])
+        cmd = shlex.join(['python3', str(dummy), str(self.rollout), str(self.base / 'pid'), str(self.base / 'received'), 'resume', self.thread])
         result = subprocess.run(['tmux', '-S', self.socket, 'new-session', '-d', '-s', 'isolated',
                                  '-c', str(self.repo), '-P', '-F', '#{pane_id}', cmd], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -161,6 +166,49 @@ class WorkerOwned(unittest.TestCase):
         self.tmux('kill-pane', '-t', self.pane)
         self.assertEqual(self.tick()[0]['state'], 'blocked')
         self.assertEqual(self.received(), 1)
+
+    def test_disconnected_worker_exposes_exact_recovery_without_send(self):
+        self.bind_todo()
+        self.worker['execution']['route']['process']['started'] = 'stopped process'
+        self.save(self.ledger, self.worker)
+        result = self.tick()[0]
+        self.assertEqual(result['state'], 'blocked')
+        self.assertIn('resume ' + self.thread, result['reason'])
+        self.assertIn('--ack-worker-ownership', result['reason'])
+        self.assertIn(self.worker['worktree'], result['reason'])
+        self.assertEqual(self.received(), 0)
+
+    def test_resumed_exact_worker_reack_preserves_uncertain_delivery(self):
+        self.bind_todo()
+        self.worker['execution_policy'] = 'worker'
+        self.worker['orchestration'] = dict(mode='detached')
+        self.worker['role_sessions'] = dict(reviewers=[dict(id='retained-reviewer', home='/fixture')])
+        self.worker['execution']['route']['process']['started'] = 'dead original process'
+        self.save(self.ledger, self.worker)
+        path = Path(str(self.origin) + '.actions/.continuations-' + self.identity)
+        flight = dict(state='sending', token='unconfirmed', offset=self.rollout.stat().st_size)
+        self.save(path, flight)
+        self.assertEqual(self.tick()[0]['state'], 'blocked')
+        self.save(self.base / 'recovery.json', dict(args=[str(ROOT / 'bin/codex-delegate'),
+            '--report', self.identity, 'running', '--ack-worker-ownership', '--summary', 'Exact dummy resumed'],
+            env=dict(self.env, CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))))
+        self.tmux('send-keys', '-t', self.pane, 'RECOVER', 'Enter')
+        self.wait(lambda: (self.base / 'recovery-result').exists())
+        result = json.loads((self.base / 'recovery-result').read_text())
+        self.assertEqual(result['code'], 0, result['error'])
+        updated = json.loads(self.ledger.read_text())
+        self.assertIn('recovered_at', updated['execution'])
+        self.assertEqual(updated['role_sessions']['reviewers'], self.worker['role_sessions']['reviewers'])
+        self.assertEqual(updated['role_sessions']['worker'], self.worker['codex_session'])
+        self.assertEqual(json.loads(path.read_text()), flight)
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.assertEqual(self.received(), 0)
+        # Only independent delivery + terminal lifecycle evidence releases the fence.
+        with self.rollout.open('a') as stream:
+            stream.write(json.dumps(dict(type='response_item', payload=dict(role='user', content=['unconfirmed']))) + '\n')
+        self.event('task_complete', 'recovered-turn')
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 1)
 
     def test_action_resolution_unblocks_same_worker(self):
         self.bind_todo()
@@ -317,7 +365,10 @@ class WorkerOwned(unittest.TestCase):
             return json.loads(result.stdout)
         result = usage()
         self.assertFalse(result['completed'])
+        self.assertEqual(result['completed_groups'], 0)
+        self.assertIsNone(result['per_completed_group']['requests'])
 
+        self.worker['orchestration'] = dict(mode='managed', evaluation_owner='planner', reason='Compare output')
         self.worker['role_sessions'] = dict(review_attempts=[dict(attempt='unknown-startup')])
         self.save(self.ledger, self.worker)
         result = usage()
@@ -334,6 +385,8 @@ class WorkerOwned(unittest.TestCase):
         result = usage()
         self.assertEqual(result['roles']['worker']['requests'], 1)
         self.assertEqual(result['roles']['worker']['weighted'], 122)
+        self.assertEqual(result['mode'], 'managed')
+        self.assertEqual(result['policy'], self.worker['orchestration'])
         self.assertIsNone(result['requests'])
         self.assertFalse(result['completed'])
 
@@ -362,6 +415,30 @@ class WorkerOwned(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(self.received(), 100)
         self.assertEqual(json.loads(task_path.read_text()), task)
+
+    def test_scan_error_does_not_suppress_managed_watcher(self):
+        task_path, task = self.bind_todo()
+        # A broken independent Worker must not prevent Managed restoration.
+        self.save(Path(str(self.origin) + '.workers') / ('d' * 32 + '.json'), {})
+        script = self.base / 'restore.lua'
+        script.write_text('package.path = ' + json.dumps(str(ROOT / 'deploy/nvim/lua/?.lua')) + ' .. ";" .. package.path\n' +
+            'vim.notify=function() end\n' +
+            'local b=vim.api.nvim_get_current_buf()\n' +
+            'vim.api.nvim_buf_set_lines(b,0,-1,false,{' + json.dumps('- Detached <!-- agent-task:' + task['id'] + ' -->') + '})\n' +
+            'local plan=require("agent_config_plan")\n' +
+            'assert(not plan.has_assigned_tasks(b), "Detached-only plan restored Planner")\n' +
+            'vim.api.nvim_buf_set_lines(b,-1,-1,false,{' + json.dumps('- Managed <!-- agent-task:' + 'e' * 32 + ' -->') + '})\n' +
+            'assert(plan.has_assigned_tasks(b), "Worker scan error suppressed unrelated Managed restoration")\n' +
+            'local clock=require("agent_config_continuation").plan_watch(b,' + json.dumps(str(self.base)) + ')\n' +
+            'clock.tick()\n' +
+            'assert(vim.wait(5000,function() return not clock.polling end,20))\n' +
+            'vim.cmd("qa!")\n')
+        env = dict(self.env, PATH=str(ROOT / 'bin') + ':' + os.environ['PATH'],
+                   AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.base))
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-l', str(script)],
+                                env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait(lambda: self.received() == 1)
 
 
 if __name__ == '__main__':

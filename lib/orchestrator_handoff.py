@@ -107,6 +107,8 @@ def open_actions(api, scope):
             raise ValueError('Action origin association changed')
         if action['status'] == 'open':
             if action.get('worker'):
+                if scope['workers'] is not None and action['worker'] not in scope['workers']:
+                    continue
                 import cockpit_actions
                 import worker_execution
                 if worker_execution.transferred(cockpit_actions.worker(scope['origin'], action['worker'])):

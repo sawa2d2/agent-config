@@ -14,7 +14,7 @@ return function(f)
   })
   api.nvim_set_current_win(chat._cockpit.editor)
   vim.cmd('write')
-  local binding = vim.env.TASK_REPO .. '/.git/reselection-binding.json'
+  local binding = vim.env.TASK_REPO .. '/.git/plan-task-' .. vim.fn.sha256('refs/heads/feat/worker') .. '.json'
   f.json(binding, { id = id })
   f.json(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. id .. '.json', {
     id = id, source = source, done = vim.env.HOME .. '/cockpit-workspace/done.md', repo = vim.env.TASK_REPO,
@@ -34,12 +34,12 @@ return function(f)
     if args[3] == 'continue' then checks = checks + 1 end
     return system(args, opts, callback)
   end
-  local function reselect()
+  local function reselect(forwarded)
     local previous = checks
     api.nvim_set_current_win(chat._cockpit.editor)
     api.nvim_win_set_cursor(0, { 5, 0 })
     api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>ad', true, false, true), 'xt', false)
-    f.wait(function() return checks > previous end)
+    f.wait(function() return forwarded and f.prompts() == 1 or not forwarded and checks > previous end)
     f.settle()
   end
   -- An explicit pause remains authoritative even after manual reselection.
@@ -61,22 +61,27 @@ return function(f)
   reselect()
   assert(f.prompts() == 0 and #chat._cockpit.queue == 0, 'busy coordinator interrupted')
   chat.current_request = nil
+  assert(not vim.uv.fs_stat(origin .. '.actions/.questions'), 'owning reselection created a question')
   -- A newly selected subsection conversation must not adopt existing work.
   local selected = assert(module.new())
   f.wait(function() return selected.acp_connection:is_connected() end)
   local route = module.route
   module.route = function() return selected end
-  -- The running label has no active worker evidence. Resume inspection using
-  -- the existing continuation claim/start/check flow, retaining the exact origin.
-  reselect()
+  -- A different conversation forwards the original request exactly once to
+  -- the verified owner, rather than adopting its continuation or authority.
+  reselect(true)
   module.route = route
   assert(#selected._cockpit.queue == 0 and not selected.current_request, 'selection conversation adopted work')
   f.wait(function() return f.prompts() == 1 and not chat.current_request and #chat._cockpit.queue == 0 end)
   assert(sends == 5, 'selection did not use the real send protocol')
   local events = table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), '\n')
-  assert(events:find('reconcile', 1, true), 'stalled worker must request inspection first')
-  assert(events:find(id, 1, true) and events:find(f.worker, 1, true), 'explicit association lost')
-  assert(not vim.uv.fs_stat(origin .. '.actions/.questions'), 'reselection created a new selected-question obligation')
-  assert(vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_REPO .. '/.codex-tasks/' .. f.worker .. '.json'), '\n')).ocp_origin == origin)
+  assert(events:find('Continue the assigned task', 1, true), 'original request was not forwarded')
+  assert(events:find(id, 1, true), 'explicit plan selection lost')
+  local questions = vim.json.decode(table.concat(vim.fn.readfile(origin .. '.actions/.questions'), '\n'))
+  local key, question = next(questions)
+  assert(key and not next(questions, key) and question.scope == 'answer/investigate only', 'forwarded question scope changed')
+  assert(question.text:find('Continue the assigned task', 1, true), 'forwarded question text lost')
+  local stored = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_REPO .. '/.codex-tasks/' .. f.worker .. '.json'), '\n'))
+  assert(stored.ocp_origin == origin and stored.plan_task == id, 'worker association changed')
   vim.system = system
 end

@@ -199,10 +199,13 @@ prompt += "\t\x1b[31m\x7f\\end"
 model = "model;$(touch injected3) with spaces"
 ocp_origin = base / 'origin.json'
 ocp_origin.write_text(json.dumps(dict(workspace=str(base), adapter='codex', session='orchestrator')))
-second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), '--user-request', '履歴を読みやすくしてほしい', cwd=worker)
+second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), '--evaluation-owner', 'planner', '--orchestration-reason', 'Planner compares evidence across workers', '--user-request', '履歴を読みやすくしてほしい', cwd=worker)
 assert second['user_request'] == '履歴を読みやすくしてほしい'
 assert second['task_description'] is None
 assert second['ocp_origin'] == str(ocp_origin)
+assert second['orchestration'] == dict(mode='managed', evaluation_owner='planner', reason='Planner compares evidence across workers')
+assert second['execution_policy'] == 'planner' and not second.get('execution')
+assert not first.get('orchestration') and not first.get('execution')
 reference = json.loads(Path(str(ocp_origin) + '.workers', second['id'] + '.json').read_text())
 assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
@@ -514,10 +517,10 @@ assert not any(e[0] in ('new-window', 'split-window') for e in events)
 # Select from an independent cockpit, then use --repo with an explicit prompt.
 plan_repo = base / 'plan target'
 git('clone', '-q', '--no-hardlinks', str(primary), str(plan_repo))
-cockpit = base / 'cockpit'; cockpit.mkdir()
+cockpit = Path(env['HOME']) / 'cockpit-workspace'; cockpit.mkdir()
 plan = cockpit / 'plan.md'
 plan.write_text('# Target\n```agent-target\npath: ' + str(plan_repo) + '\n```\n- dev→ts Update\n  detail\n- untouched\n')
-env.update(AGENT_CONFIG_DELEGATE_WORKSPACE=str(cockpit), XDG_STATE_HOME=str(base / 'plan-state'))
+env.update(XDG_STATE_HOME=str(base / 'plan-state'))
 agent_task = str(root / 'bin/agent-task')
 request = dict(lines=plan.read_text().splitlines(), source=str(plan), kind='line', start=[4, 0], end=[5, 0])
 def task_command(action, data):

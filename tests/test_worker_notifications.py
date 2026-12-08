@@ -128,7 +128,7 @@ class Notifications(unittest.TestCase):
                     calls.append(payload.get('arguments', payload.get('input', '')))
         self.assertTrue(any('answer-outcome' in call for call in calls), 'No actual outcome tool execution')
         print('Real isolated cockpit: two independent research TODOs answered across', result['turns'],
-              'automatic turns at 60 seconds; inconsistent progress reconciled; subsequent tick sent nothing; no archival.')
+              'automatic turns at 30 seconds; inconsistent progress reconciled; subsequent tick sent nothing; no archival.')
 
     def test_transition_and_delivery_errors(self):
         self.prepare()

@@ -45,13 +45,12 @@ function M.has_assigned_tasks(buffer)
       return vim.json.decode(response.stdout)
     end)
     if not ok then
-      vim.notify('Worker ownership could not be read; Planner not restored: ' .. tostring(result), vim.log.levels.ERROR)
-      return false
+      vim.notify('Worker ownership could not be read: ' .. tostring(result), vim.log.levels.ERROR)
+      result = {}
     end
     for _, worker in ipairs(result) do
       if worker.state == 'blocked' then
-        vim.notify('Worker ownership needs recovery; Planner not restored: ' .. worker.reason, vim.log.levels.ERROR)
-        return false
+        vim.notify('Worker ownership needs recovery: ' .. worker.reason, vim.log.levels.ERROR)
       end
       if worker.state == 'transferred' then for _, id in ipairs(worker.plans) do owned[id] = true end end
     end

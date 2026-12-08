@@ -29,7 +29,8 @@ def usage(api, request):
     archived = False
     receipt = worker.get('finalized')
     if receipt:
-        plans.verify_worker_receipt(receipt, cwd=worker['execution']['route']['repo'])
+        plans.verify_worker_receipt(receipt, cwd=worker.get('execution', {}).get('route', {}).get('repo') or
+                                   cockpit_actions.read(Path(request['origin'] + '.workers') / (worker['id'] + '.json'))['repo'])
         ids = plans.worker_plan_ids(worker)
         if ids:
             archived = all(api.read(plans.record(identity, create=False)).get('completed') is True for identity in ids)
@@ -41,8 +42,14 @@ def usage(api, request):
     # visible, but never charge the whole shared session to each task.
     refs = list(Path(request['origin'] + '.workers').glob('*.json'))
     shared = len(refs) > 1
+    completed = bool(receipt and archived)
+    requests = None if shared else codex.total(role['requests'] for role in roles.values())
+    weighted = None if shared else codex.total(role['weighted'] for role in roles.values())
     return dict(worker=worker['id'], plans=plans.worker_plan_ids(worker), roles=roles,
+        mode=(worker.get('orchestration') or {}).get('mode', 'detached' if worker.get('execution_policy') == 'worker' else 'legacy'),
+        policy=worker.get('orchestration'), completion_unit='delegation group with verified receipt and archive',
+        completed_groups=int(completed),
+        per_completed_group=dict(requests=requests if completed else None, weighted=weighted if completed else None),
         completed=bool(receipt and archived), attribution=('unknown: shared Planner session' if shared else
             'unknown: missing role records' if any(r['requests'] is None for r in roles.values()) else 'explicit sessions'),
-        requests=None if shared else codex.total(role['requests'] for role in roles.values()),
-        weighted=None if shared else codex.total(role['weighted'] for role in roles.values()))
+        requests=requests, weighted=weighted)

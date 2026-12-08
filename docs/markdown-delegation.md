@@ -1,5 +1,13 @@
 # Plan cockpit
 
+New Codex OCP branch delegates use the existing Planner's requirements-based
+[Managed/Detached policy](worker-owned-delegation.md). Evaluation responsibility
+and its reason are recorded per delegation; confirmed Worker execution remains a
+separate verified acknowledgment. Legacy and other-agent/directory routes,
+agent-target and plan markup retain their existing behavior. Both modes reuse
+the loaded-plan 30-second watcher, exact owner routing and existing completion
+receipts; a failed Worker scan cannot suppress unrelated Managed restoration.
+
 `plan` opens the existing CodeCompanion.nvim ACP client on the left
 and the shared `~/cockpit-workspace/plan.md` buffer on the right. The ACP chat hides line numbers
 and uses Ctrl+C in Normal, Insert and Visual mode to cancel a queued submission

@@ -112,6 +112,8 @@ def update(context, task_id, **fields):
         data = read(path)
         if "report" in fields:
             worker_notifications.record(data, fields["report"])
+        if 'role_sessions' in fields:
+            fields['role_sessions'] = dict(data.get('role_sessions', {}), **fields['role_sessions'])
         data.update(fields, updated_at=now())
         replace(path, data)
 
@@ -311,6 +313,24 @@ def validate_session(args):
             raise ValueError(f"tmux session {args.session} is unavailable; no fallback")
 
 
+def delegation_policy(args, origin):
+    """The existing Planner supplies semantic judgment; the launcher records it."""
+    evaluator = args.evaluation_owner
+    reason = args.orchestration_reason
+    if evaluator or reason:
+        if not evaluator or not reason or not reason.strip():
+            raise ValueError('Evaluation owner and a concrete orchestration reason are required together')
+        if not origin or read(Path(origin))['adapter'] != 'codex':
+            raise ValueError('Adaptive orchestration requires an exact Codex OCP origin')
+        if args.worker_owned and evaluator != 'worker':
+            raise ValueError('--worker-owned conflicts with Planner evaluation')
+        return dict(mode='detached' if evaluator == 'worker' else 'managed',
+                    evaluation_owner=evaluator, reason=reason.strip())
+    if args.worker_owned:
+        return dict(mode='detached', evaluation_owner='worker', reason='Explicit --worker-owned launch')
+    return None
+
+
 def launch(args, context):
     root, common, worktrees = context
     if not os.environ.get("TMUX"):
@@ -332,6 +352,8 @@ def launch(args, context):
     ocp_origin = worker_log.origin(sys.modules[__name__], args.ocp_origin) if args.ocp_origin else worker_log.inherited_origin(sys.modules[__name__], os.environ)
     if args.worker_owned and (not ocp_origin or read(Path(ocp_origin))['adapter'] != 'codex'):
         raise ValueError('--worker-owned requires an exact Codex OCP origin')
+    policy = delegation_policy(args, ocp_origin)
+    args.worker_owned = bool(policy and policy['mode'] == 'detached')
     worker_log.validate_plan_kickoff(ocp_origin, args.plan_task)
     if args.plan_task:
         for identity in args.plan_task:
@@ -359,8 +381,9 @@ def launch(args, context):
                 user_request=args.user_request, task_description=args.task_description, worktree=None,
                 session=None, pane=None, tmux_server=None, launch="starting", report=None,
                 created_at=now(), updated_at=now())
-    if args.worker_owned:
-        data['execution_policy'] = 'worker'
+    if policy:
+        data['orchestration'] = policy
+        data['execution_policy'] = 'worker' if args.worker_owned else 'planner'
         data['permissions'] = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
         planner = worker_log.binding(os.environ)
         data['role_sessions'] = dict(planner=planner if planner and planner['id'] == read(Path(ocp_origin))['session'] else None)
@@ -471,7 +494,9 @@ def main():
     parser.add_argument("--worktree-subdir", default=".", help="start in this relative directory inside the new worktree")
     parser.add_argument("--ocp-origin", help="explicit OCP conversation identity file")
     parser.add_argument('--worker-owned', action='store_true', help='opt in a NEW OCP branch worker to execution ownership after explicit acknowledgment')
-    parser.add_argument('--ack-worker-ownership', action='store_true', help='acknowledge execution responsibility from the assigned worker process with its first running report')
+    parser.add_argument('--evaluation-owner', choices=('worker', 'planner'), help='Planner choice from requirements: worker evaluates internally, or planner evaluates/replans/coordinates')
+    parser.add_argument('--orchestration-reason', help='concrete requirements behind the evaluation-owner choice')
+    parser.add_argument('--ack-worker-ownership', action='store_true', help='acknowledge startup or independently verified exact-session recovery in a running report')
     parser.add_argument("--plan-task", metavar="ID", action="append", help="bind an explicit saved plan item; repeat for a shared implementation branch")
     description = parser.add_mutually_exclusive_group()
     description.add_argument("--user-request", help="original user wording for history, only when actually available")
@@ -496,13 +521,13 @@ def main():
     argv = sys.argv[1:]
     prefix = []
     while argv:
-        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--ocp-origin", "--user-request", "--task-description"):
+        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--ocp-origin", "--user-request", "--task-description", "--evaluation-owner", "--orchestration-reason"):
             option = "--model" if argv[0] == "-m" else argv[0]
             if len(argv) < 2 or not argv[1]:
                 parser.error(f"{option} requires a nonempty value")
             prefix.append(option + "=" + argv[1])
             argv = argv[2:]
-        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--ocp-origin=", "--user-request=", "--task-description=")):
+        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--ocp-origin=", "--user-request=", "--task-description=", "--evaluation-owner=", "--orchestration-reason=")):
             prefix.append(argv[0])
             argv = argv[1:]
         elif argv[0] in ("--pane", "--worker-owned"):
@@ -515,6 +540,8 @@ def main():
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
+    if (args.evaluation_owner or args.orchestration_reason) and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):
+        parser.error('Orchestration policy applies only to NEW OCP branch launches')
     if args.worker_owned and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):
         parser.error('--worker-owned applies only to NEW branch launches')
     if args.ack_worker_ownership and (not args.report or args.branch != 'running'):
@@ -620,12 +647,25 @@ def main():
             if data.get('execution_policy') == 'worker' and session != data.get('codex_session', session):
                 raise ValueError('Worker Codex thread changed; no inferred responsibility transfer')
             if args.ack_worker_ownership:
-                if data.get('execution_policy') != 'worker' or data.get('execution'):
-                    raise ValueError('Only a newly opted-in worker may acknowledge responsibility')
-                route = worker_execution.acknowledgment(data, root, session)
-                update(context, task_id, execution_ack=dict(at=now(), route=route))
+                if data.get('execution_policy') != 'worker':
+                    raise ValueError('Only an opted-in worker may acknowledge responsibility')
+                if data.get('execution'):
+                    import cockpit_actions
+                    # Share the send lock; preserve all in-flight delivery reservations.
+                    with cockpit_actions.locked(data['ocp_origin']), writing(*context) as folder:
+                        path = folder / (task_id + '.json')
+                        current = read(path)
+                        route = worker_execution.reacknowledgment(current, root, session)
+                        current['execution'] = dict(current['execution'], route=route, recovered_at=now())
+                        current['updated_at'] = now()
+                        replace(path, current)
+                else:
+                    route = worker_execution.acknowledgment(data, root, session)
+                    update(context, task_id, execution_ack=dict(at=now(), route=route))
             if session and not data.get("codex_session"):
                 update(context, task_id, codex_session=session)
+            if session and data.get('orchestration'):
+                update(context, task_id, role_sessions=dict(worker=session))
             update(context, task_id, report=dict(state=args.branch, summary=args.summary,
                    checks=args.checks, commits=args.commit, reported_at=now()))
             print(f"codex-delegate: {task_id} reported {args.branch}")

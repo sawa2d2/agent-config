@@ -51,6 +51,36 @@ class Handoff(unittest.TestCase):
             self.call('acquire', plan_targets='nearby-worker')
         self.assertIsNone(handoff.read_execution(str(self.origin)))
 
+    def test_late_uninherited_action_does_not_block_managed_send(self):
+        self.active()
+        # A newly delegated source worker is outside the committed manifest.
+        late = dict(self.worker, id='f' * 32)
+        self.save(self.ledger.parent / (late['id'] + '.json'), late)
+        self.save(Path(str(self.origin) + '.workers') / (late['id'] + '.json'),
+                  dict(id=late['id'], repo=str(self.root)))
+        self.save(Path(str(self.origin) + '.actions') / ('e' * 32 + '.json'),
+                  dict(id='e' * 32, origin=str(self.origin), worker=late['id'],
+                       status='open', category='manual', request='Late independent worker input'))
+        result = continuation.command(api, 'continue', dict(origin=str(self.successor)))
+        self.assertTrue(result['items'], 'Uninherited action suppressed Managed continuation')
+        self.assertNotIn(late['id'], json.dumps(result['items']))
+
+    def test_mixed_mode_handoff_retains_only_managed_work(self):
+        detached = dict(self.worker, id='d' * 32, execution=dict(owner='worker'),
+                        orchestration=dict(mode='detached', evaluation_owner='worker', reason='Internal checks'))
+        self.save(self.ledger.parent / (detached['id'] + '.json'), detached)
+        self.save(Path(str(self.origin) + '.workers') / (detached['id'] + '.json'),
+                  dict(id=detached['id'], repo=str(self.root)))
+        self.save(Path(str(self.origin) + '.actions') / ('e' * 32 + '.json'),
+                  dict(id='e' * 32, origin=str(self.origin), worker=detached['id'],
+                       status='open', category='manual', request='Detached human inspection'))
+        self.active()
+        result = continuation.command(api, 'continue', dict(origin=str(self.successor)))
+        self.assertTrue(result['items'])
+        self.assertNotIn(detached['id'], json.dumps(self.state['scopes']))
+        self.assertNotIn(detached['id'], json.dumps(result['items']))
+        self.assertEqual(json.loads((self.ledger.parent / (detached['id'] + '.json')).read_text()), detached)
+
     def save_note(self):
         result = subprocess.run([str(ROOT/'bin/agent-backlog'), 'save', self.task], cwd=self.root,
                                 text=True, input='Goal: fixture\nOCP handoff: '+self.state['id']+'\n', capture_output=True)

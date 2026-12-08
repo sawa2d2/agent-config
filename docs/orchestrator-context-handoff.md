@@ -7,6 +7,12 @@ Compatibility baseline includes main `f590160` (cockpit spinner), `0fdfaa2`
 (continuation reservations and explicit coordinator ownership), and `02da605`.
 See [cockpit behavior](markdown-delegation.md) and [CLI handoff](automatic-handoff.md).
 
+New Codex OCP branch delegation uses the requirements-based Managed/Detached
+choice in [worker-owned delegation](worker-owned-delegation.md). Only confirmed
+Detached execution is excluded from Planner renewal, actions and continuation;
+policy selection alone is not a transfer. Mixed-mode successors inherit the
+committed Managed scope, never later source Workers or their action waits.
+
 ## Measurement and trigger
 
 [agent_config_usage.lua](../deploy/nvim/lua/agent_config_usage.lua) displays ACP

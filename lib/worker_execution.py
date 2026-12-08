@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import uuid
 
@@ -40,6 +41,23 @@ def acknowledgment(worker, repo, session):
     return route
 
 
+def reacknowledgment(worker, repo, session):
+    """A resumed native Worker may replace only its dead process identity."""
+    old = worker['execution']['route']
+    process = old['process']
+    if processes().get(process['pid'], (None, None))[1] == process['started']:
+        raise ValueError('Recorded Worker process still exists; no replacement permitted')
+    route = acknowledgment(worker, repo, session)
+    if any(route[key] != value for key, value in old.items() if key != 'process'):
+        raise ValueError('Recovery changed the immutable Worker route; no replacement permitted')
+    # The report environment alone is not independent proof of a resumed thread.
+    argv = shlex.split(subprocess.check_output(
+        ['ps', '-p', str(route['process']['pid']), '-o', 'args='], text=True))
+    if 'resume' not in argv or argv[argv.index('resume') + 1:][:1] != [session['id']]:
+        raise ValueError('Native Worker process does not prove resume of the exact recorded thread')
+    return route
+
+
 def evidence(worker):
     """Missing/disconnected/uncertain is an error, never an idle result."""
     route = worker['execution']['route']
@@ -65,7 +83,13 @@ def evidence(worker):
     process = route['process']
     current = processes()
     if current.get(process['pid'], (None, None))[1] != process['started']:
-        raise ValueError('Worker process missing or replaced; recover the exact recorded session before sending')
+        session = route['codex_session']
+        command = 'CODEX_HOME=' + shlex.quote(session['home']) + ' codex resume ' + shlex.quote(session['id'])
+        raise ValueError('Worker process missing or replaced; inspect pane ' + pane +
+            ' and resume only in the recorded worktree ' + route['worktree'] + ': ' + command +
+            '. Then the resumed Worker must report --report ' + worker['id'] +
+            ' running --ack-worker-ownership --summary "Resumed exact Worker". '
+            'No send or uncertain delivery is replayed; a changed pane requires explicit recovery diagnosis.')
     if delegate_startup.agent_process(pane, 'codex') != process['pid']:
         raise ValueError('Worker process ownership changed; no send permitted')
     session = route['codex_session']

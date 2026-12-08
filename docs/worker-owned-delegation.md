@@ -5,9 +5,18 @@ target contract, not a claim that every path is implemented or live-validated.
 
 ## Scope and authority
 
-Enable this policy explicitly for **new OCP Codex branch launches only**. Do not
-migrate existing workers. Claude, Bob, directory launches and legacy Codex keep
-their current behavior. This implementation task has no plan association.
+For **new OCP Codex branch launches only**, the existing Planner automatically
+chooses `--evaluation-owner worker` (Detached) when the Worker can evaluate and
+iterate internally, or `--evaluation-owner planner` (Managed) when the Planner
+must evaluate evidence, replan or coordinate multiple Workers. Supply a concrete
+requirements-based `--orchestration-reason`. Difficulty alone does not select
+Managed. This is judgment in the existing delegation turn, not another model
+call or a keyword classifier. The launcher records `orchestration.mode`,
+`evaluation_owner` and `reason` separately from confirmed `execution` ownership.
+`--worker-owned` remains an explicit Detached compatibility option. Launches
+without the new options retain legacy behavior. Do not migrate existing workers.
+Claude, Bob, directory launches, agent-target and plan format remain unchanged.
+This implementation task has no plan association.
 
 Keep immutable `ocp_origin` provenance in the existing worker ledger. Execution
 responsibility is separate: persist its exact route only after verified startup
@@ -17,6 +26,11 @@ The existing launch prompt and permissions are the immutable authority snapshot.
 Never infer a transfer, duplicate a worker, or expand that authority.
 
 ## Planner and Worker responsibilities
+
+In Managed mode the Planner retains existing scoped notifications/continuation,
+requests reasoning only for actionable assigned work, and records a positive
+goal outcome using the existing progress/answer-outcome/receipt paths. A finished
+turn alone is not an outcome. No new monitoring model or state store is added.
 
 The Planner retains requirements, design, delegation, pre-delegation actions,
 `###`, manual clear, context renewal and handoff. After confirmed transfer it may
@@ -51,6 +65,22 @@ with sufficient evidence; otherwise expose the reason without Planner wakeup.
 Preserve pause, withdrawal, human waits, send and lease protections and all
 mandatory AGENTS liveness requirements. Keep the timer alive after work ends.
 
+An unrelated malformed Worker registry entry reports its own diagnostic without
+suppressing Managed plan restoration. Only positively identified transferred
+plan IDs are excluded from that restoration. A successor sees only the Workers
+in its committed handoff manifest; later source Workers' actions do not block it.
+
+When a recorded process is gone, the diagnostic names the exact worktree, pane,
+Codex home and `codex resume THREAD` command. It does not launch a replacement
+blindly. A resumed Worker may submit its running report with
+`--ack-worker-ownership`. Recovery requires the old process to be absent, the
+same immutable route, a report descended from the native process, matching
+thread lifecycle metadata, and that process's independent exact `resume THREAD`
+arguments. Only the process identity is replaced under the existing send lock.
+Pending/uncertain delivery reservations remain intact; the watcher still needs
+the submitted token and terminal turn evidence before releasing them. Changed
+panes, ambiguous identity and unverifiable recovery remain actionable errors.
+
 ## Review and completion
 
 Review is independent of report delivery, report revision and worker assertion.
@@ -70,7 +100,16 @@ requirements remain unchanged. This development branch has no merge approval.
 Reuse aistats Codex records with explicit Planner, Worker and Reviewer session
 associations. Show request counts and weighted tokens per role and totals per
 task completed through receipt plus archive. Unknown attribution and incomplete
-work remain visible. Ordinary Worker reports must cause zero Planner requests.
+work remain visible. Running reports cause zero Planner requests; confirmed
+Detached reports also bypass Planner delivery. Managed terminal reports retain
+the existing evidence-review obligation and scoped delivery.
+`worker-usage` reports mode/policy and `completed_groups`, with
+`per_completed_group` counts only after the existing receipt verifier and all
+bound archives (or the unbound Worker archive) succeed. One delegation containing
+multiple plan IDs is one completion group. Zero completed groups has a null
+denominator result, never zero cost. Shared Planner attribution remains unknown;
+per-role observed totals remain visible. This accounting does not claim a cost
+improvement from incomplete or differently scoped runs.
 
 ## Verification contract
 
@@ -94,9 +133,12 @@ merge while implementing this branch.
 
 ## Implemented interfaces and flow
 
-Opt in with `codex-delegate --worker-owned --ocp-origin /exact/origin.json
-[--plan-task EXPLICIT_ID] feature-branch 'authorized instructions'`. The origin
-must be Codex. Directory launches reject this flag. The Worker reports from its
+The Planner launches with `codex-delegate --evaluation-owner worker
+--orchestration-reason 'Concrete internal evaluation requirement'
+--ocp-origin /exact/origin.json [--plan-task EXPLICIT_ID] feature-branch
+'authorized instructions'` for Detached (use `planner` for Managed).
+The explicit compatibility flag `--worker-owned` also selects Detached. The origin
+must be Codex. Directory launches reject orchestration options. The Worker reports from its
 assigned worktree with `--report ID running --ack-worker-ownership --summary ...`.
 The launch parent verifies that acknowledgment before committing `execution`.
 The report must descend from the exact native Codex process in the assigned pane.
@@ -124,7 +166,8 @@ and incomplete/ambiguous lifecycle or changed identity produces a visible error.
 A sent reservation releases only after the unique continuation token appears in
 that thread's user message and the matching turn has ended. Ending a turn never
 completes the TODO. A stopped/replaced native process is not automatically
-relaunched or rebound; it remains a visible exact-identity recovery error.
+relaunched or rebound; it exposes the exact recovery operation above, requiring
+an independently verified resumed Worker acknowledgment.
 
 Action `worker-send` reuses the existing action lock and pending/sent record.
 The UI supplies genuine human text or the literal registered Merge/Permit reply,
@@ -227,3 +270,85 @@ missing process evidence, incomplete lifecycle writes, exact-route rejection,
 expired leases, uncertain sends, pause persistence, human answer delivery,
 withdrawal and progress reconciliation, stale review rejection, Reviewer process
 recovery, and known/unknown role usage. No production Bash script changed.
+
+
+## Adaptive revision validation (2026-12-08)
+
+The assigned baseline is `0403b368edef38b145ee3dcdcc37d686cba89472`, which
+already includes opt-in Worker ownership. A pristine archive at
+`/tmp/adaptive-baseline-x7qajxvy` reproduces the Managed scan suppression and
+late out-of-scope action failures before production edits. The focused commands
+are `python3 tests/test_worker_owned_delegation.py
+WorkerOwned.test_scan_error_does_not_suppress_managed_watcher -q` and
+`python3 tests/test_orchestrator_handoff.py
+Handoff.test_late_uninherited_action_does_not_block_managed_send -q`.
+Both pass after this revision. The missing-process recovery diagnostic also
+failed on that baseline before its production fix (`baseline-recovery.log`).
+The subsequent exact-resume watcher-to-send regression fails on baseline
+(`baseline-reack.log`) and passes here, preserving an uncertain reservation
+until independently observed delivery and terminal evidence permit continuation.
+This last reproduction was made after the recovery implementation.
+
+The existing real-model check,
+`OCP_REAL_MODEL=1 python3 tests/test_worker_notifications.py
+Notifications.test_real_continuation -q`, passed in 141.980 seconds: two independent
+authorized research TODOs were answered in two automatic turns at the production
+30-second cadence, inconsistent progress was reconciled, and a further 65 seconds
+produced no request after positive outcomes. No task was archived. The captured
+stdout still says 60 seconds because that process loaded the old description;
+the timer and Lua fixture already use 30 seconds. The stale description is fixed.
+
+A separate new native Detached launch retained at `/tmp/adaptive-live-pqx6iv69`
+reached the genuine Hooks need review prompt and timed out waiting for startup.
+No trust or human reply was manufactured; execution ownership is unconfirmed.
+Manual action `929c3a8588de40f7aef514c305305da2` on the original owning OCP
+requests human hook review in the isolated fixture. After any genuine trust
+response, inspect the late startup evidence before further action; do not duplicate
+the launch or infer confirmed ownership. This blocks native Detached post-change
+continuation, mixed-mode renewal/restart, native resumed-process recovery and
+human approval-hook delivery validation. Unit and dummy-process proofs do not
+establish those live results. Merge/finalization was not authorized for this branch.
+
+Recomputing prior native usage with this revision preserves 1/13/3 requests and
+4,109/58,453/24,877 weighted tokens (87,439 total). The new hook-blocked run has
+unknown role counts, not zero usage. Both have zero completed groups and null
+completion-normalized cost. The retained `adaptive-usage.json` in each fixture
+records this comparison; it does not demonstrate a cost improvement.
+
+Focused post-change checks:
+
+| Command | Observed result |
+| --- | --- |
+| `python3 tests/test_worker_owned_delegation.py -q` | 19 passed, including 100 consecutive timer-driven sends and exact resumed-process delivery fencing |
+| `python3 tests/test_work_continuation.py -q` | 39 passed |
+| `python3 tests/test_orchestrator_handoff.py Handoff -q` | 21 passed, including mixed-mode manifest/action isolation |
+| `python3 tests/test_plan_completion.py -q` | 70 run, 8 skipped, success |
+| `python3 tests/test_cockpit_actions.py -q` | 3 passed |
+| `python3 tests/test_orchestration_policy.py -q` | 3 passed |
+| `bash tests/run tests/test_codex_delegate.sh` | 1 passed after fixture correction |
+| `/tmp/agent-config-bash32/install/bin/bash tests/test_codex_delegate.sh` | PASS with actual Bash 3.2 |
+
+The Codex CLI fixture initially failed with `KeyError: completion` on both this
+revision and pristine baseline. It relied on a removed workspace environment
+override; the existing product uses `~/cockpit-workspace`. The fixture now uses
+that directory under its disposable HOME. No product routing, plan format or
+expected completion behavior changed. Independent read-only production review
+found no concrete correctness defect. Python compilation and `git diff --check`
+also passed. Detailed check logs are in `/tmp/adaptive-checks-20261208-075650`.
+
+The supplemental `python3 tests/test_worker_notifications.py Notifications -q`
+ran 12 tests: 2 skipped and 1 pre-existing reselection-fixture failure (9 passed).
+The exact failing `Notifications.test_bound_task_reselection` also failed on
+pristine baseline. Its arbitrary binding filename violated the existing
+branch-derived binding check; after correcting that path it exposed older
+expectations that another conversation would poll continuation rather than
+forward the original request. The fixture now follows the existing routing
+specification: owning reselection respects pause/human waits/busy, another
+conversation forwards once to the verified owner, and the resulting question
+is answer/investigate-only with the original plan/Worker association preserved.
+The corrected exact test passed in 2.563 seconds. No product routing changed;
+the other passing tests were not rerun after this fixture-only correction.
+An earlier unqualified notifications run accidentally discovered the imported
+TaskFixture suite and was interrupted (exit 130); it is not a passing check.
+The real Managed test cleans its disposable sessions at teardown, so its usage
+records were not retained and are not included in the cost comparison.
