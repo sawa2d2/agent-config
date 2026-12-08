@@ -29,19 +29,20 @@ Listing/loading failures stop explicitly; they never fall back to a fresh sessio
 Initial discovery requires ACP `session/list` and `session/load`; a saved association requires `session/load`. Equal update
 timestamps are resolved by session ID. Other workspaces are excluded.
 
-Select a sentence with `V` (or characters with `v`) and press `<Space>ad` to
+Select a sentence with `V` (or characters with `v`) and press `<Space>aD` in the plan buffer to
 submit only that selection to its subsection conversation without confirmation by default. Set
 `AGENT_CONFIG_DELEGATE_CONFIRM=1` before launching the editor to show the
 selection and routing for confirmation: Enter, `y` or `yes` at `[Y/n]` sends;
 `n`, `no`, Escape, Ctrl+C and `q` cancel. Unset or `0` skips confirmation.
-Visual-mode `<Space>aD` asks `Clear context and delegate? [y/N]` on one command-line
-row without opening a split. A single lowercase `y`
+Plan-buffer visual-mode `<Space>ad` asks `Clear context and delegate? [Y/n]` on one command-line
+row without opening a split. Enter or a single lowercase `y`
 starts an empty Planner ACP session, then submits the preserved selection through
 the same delegation flow after session creation and configuration succeed. The
 previous conversation stays live for its existing Workers and exact notification
-route; no handoff or old context is sent. A failed clear stops submission; `n` or
-Escape, Ctrl+C, Enter or `q` cancels without changing tasks, section markers, or
-conversations. The optional full send review remains separate.
+route; no handoff or old context is sent. A failed clear stops submission; `n`,
+Escape, Ctrl+C, `q` and other unrecognized keys cancel without changing tasks,
+section markers, or conversations. These buffer-local mappings preserve general Dotfiles mappings
+outside the plan. The optional full send review remains separate.
 Reselecting an already bound plan task checks its explicitly associated work in
 its owning conversation through the existing continuation queue. Stalled work
 requests reconciliation; active workers, explicit pauses, human waits and uncertain
@@ -471,8 +472,10 @@ The dotfiles Visual callback loads that runtime only on invocation and calls
 A missing module, CodeCompanion, or ACP adapter is reported; there is no terminal-agent fallback.
 
 Before merge, run `./bin/agent-task edit` from this development checkout. It supplies its own CLI and `AGENT_CONFIG_DELEGATE_RUNTIME` to that editor
-process. The corresponding dotfiles runtime-override change is required for
-`<Space>ad`. For a manual mapping in that editor, use:
+process. The plan buffer supplies `<Space>ad` (clear and delegate) and
+`<Space>aD` (delegate). Outside the plan, the corresponding dotfiles
+runtime-override change is required for the general `<Space>ad` mapping.
+For a manual mapping outside the plan buffer in that editor, use:
 
 ```vim
 :lua vim.keymap.set('x', '<Space>ad', require('agent_config_delegate').visual)

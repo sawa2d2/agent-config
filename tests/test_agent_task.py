@@ -304,6 +304,19 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_clear_context_delegate(self):
         self.headless_nvim([('codex', 'clear-delegate-' + case) for case in ('success', 'cancel', 'failure')])
 
+    def test_clear_context_delegate_enter(self):
+        self.env['TASK_CLEAR_CONFIRM'] = '<CR>'
+        self.headless_nvim([('codex', 'clear-delegate-success')])
+
+    def test_plan_delegate_mappings(self):
+        result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                 str(ROOT / 'tests/plan_delegate_mappings.lua')],
+                                cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_plan_normal_delegate(self):
+        self.headless_nvim([('codex', 'clear-delegate-normal')])
+
     def test_saved_default_reset(self):
         self.headless_nvim([('bob', 'reset'), ('bob', 'reset-failure'), ('codex', 'reset'), ('claude', 'reset')])
 
@@ -473,7 +486,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     expected_prompts = 8
                 if scenario == 'model-resume':
                     expected_prompts = 1
-                if scenario == 'selection-timer-ready':
+                if scenario in ('selection-timer-ready', 'clear-delegate-normal'):
                     expected_prompts = 1
                 if scenario == 'clear-delegate-success':
                     expected_prompts = 2

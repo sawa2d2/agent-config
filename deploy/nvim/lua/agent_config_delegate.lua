@@ -989,11 +989,11 @@ function M.visual(clear_context)
     end))
   end
   if not clear_context then delegate(); return end
-  vim.api.nvim_echo({ { 'Clear context and delegate? [y/N]' } }, false, {})
+  vim.api.nvim_echo({ { 'Clear context and delegate? [Y/n]' } }, false, {})
   vim.cmd('redraw')
   local ok, key = pcall(vim.fn.getcharstr)
   vim.api.nvim_echo({ { '' } }, false, {})
-  if ok and key == 'y' then delegate() end
+  if ok and (key == 'y' or key == '\r') then delegate() end
 end
 
 return M

@@ -1,5 +1,6 @@
 return function(module, chat, original, keys, wait_for, messages)
   local scenario = vim.env.ACP_SCENARIO
+  local normal = scenario == 'clear-delegate-normal'
   local source = vim.api.nvim_buf_get_lines(original, 0, -1, false)
   original = vim.fn.bufnr(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
   vim.api.nvim_win_set_buf(0, original)
@@ -40,7 +41,8 @@ return function(module, chat, original, keys, wait_for, messages)
   end
   vim.system = function(command, opts, done)
     if command[1] == 'agent-task' and (command[2] == 'prepare' or command[2] == 'send') then
-      assert(cleared and successor.acp_connection.session_id == 'fresh' and not successor.current_request,
+      assert((normal and not cleared and not successor and chat.acp_connection.session_id == 'previous') or
+        (cleared and successor.acp_connection.session_id == 'fresh' and not successor.current_request),
         'Delegation must follow confirmed fresh ACP session and Planner configuration')
       if command[2] == 'prepare' then prepared = prepared + 1 else sent = sent + 1 end
       local request = vim.json.decode(opts.stdin).request
@@ -77,7 +79,7 @@ return function(module, chat, original, keys, wait_for, messages)
     local getcharstr, echo = vim.fn.getcharstr, vim.api.nvim_echo
     local prompted, reads = false, 0
     vim.api.nvim_echo = function(chunks, history, opts)
-      if chunks[1] and chunks[1][1] == 'Clear context and delegate? [y/N]' then
+      if chunks[1] and chunks[1][1] == 'Clear context and delegate? [Y/n]' then
         prompted = true
         assert(#chunks == 1 and not chunks[1][1]:find('\n', 1, true))
       end
@@ -93,13 +95,23 @@ return function(module, chat, original, keys, wait_for, messages)
       if key == '<C-c>' then error('Vim:Interrupt') end
       return vim.api.nvim_replace_termcodes(key, true, false, true)
     end
-    keys('Vj<Space>aD')
+    keys('Vj<Space>ad')
     vim.fn.getcharstr, vim.api.nvim_echo = getcharstr, echo
     assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), 'Confirmation must not create a split')
     assert(prompted and reads == 1, 'Read exactly one key from command-line confirmation')
   end
-  if scenario == 'clear-delegate-cancel' then
-    for _, key in ipairs({ 'n', '<Esc>', '<C-c>', '<CR>', 'q', 'Y' }) do
+  if normal then
+    local getcharstr = vim.fn.getcharstr
+    vim.fn.getcharstr = function() error('Normal delegation must not ask to clear context') end
+    keys('Vj<Space>aD')
+    vim.fn.getcharstr = getcharstr
+    wait_for(function() return sent == 1 and vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request end)
+    assert(routed == 1 and prepared == 1 and not cleared and not successor)
+    assert(chat.acp_connection.session_id == 'previous')
+    local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
+    assert(logged:find('- selected 日本語\n  child details', 1, true), logged)
+  elseif scenario == 'clear-delegate-cancel' then
+    for _, key in ipairs({ 'n', '<Esc>', '<C-c>', 'q', 'Y' }) do
       vim.api.nvim_set_current_win(chat._cockpit.editor)
       vim.api.nvim_win_set_cursor(0, { 6, 0 })
       confirm(key)
@@ -111,7 +123,7 @@ return function(module, chat, original, keys, wait_for, messages)
       assert(vim.fn.glob(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/*.json') == '')
     end
   else
-    confirm('y')
+    confirm(vim.env.TASK_CLEAR_CONFIRM or 'y')
     if scenario == 'clear-delegate-failure' then
       wait_for(function() return table.concat(messages, '\n'):find('Context clear failed', 1, true) end)
       assert(chat.acp_connection.session_id == 'previous')
