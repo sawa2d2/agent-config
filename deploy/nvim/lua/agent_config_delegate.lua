@@ -84,6 +84,65 @@ function M.scope(choice)
     '; select another item to change target, or :CockpitScope chat for independent work') or 'Scope: independent chat')
 end
 
+-- Only durable active handoff sources are retired. Titles and missing ACP
+-- processes are never evidence that a conversation is safe to close.
+local function cleanup_eligible(target)
+  local state, connection = target._cockpit, target.acp_connection
+  if target == active() or target == default_chat then return false end
+  for _, routed in pairs(routes) do if routed == target then return false end end
+  if not vim.api.nvim_tabpage_is_valid(state.tab) or not vim.api.nvim_buf_is_valid(target.bufnr)
+      or not connection or not connection.session_id or target.current_request or target.tool_orchestrator
+      or connection._active_prompt or state.sending or state.execution or state.handoff_staging
+      or state.recovery_pending or #state.queue > 0 or #(state.cancelled or {}) > 0
+      or vim.trim(table.concat(state.draft or {}, '\n')) ~= ''
+      or require('agent_config_input').message(target) then return false end
+  -- An additional user window could contain valuable state outside this layout.
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.tab)) do
+    local buffer = vim.api.nvim_win_get_buf(win)
+    if win ~= state.editor and buffer ~= target.bufnr and not vim.b[buffer].agent_config_human_only then
+      return false
+    end
+    if win == state.editor and buffer ~= plan_buffer then return false end
+  end
+  local status = require('agent_config_handoff').call({ op = 'cleanup-status',
+    origin = require('agent_config_worker_notifications').origin(target) })
+  return status.eligible == true
+end
+
+function M.refresh()
+  local candidates = {}
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    local target = conversations[tab]
+    if target then
+      if target._cockpit.refresh_logs then target._cockpit.refresh_logs() end
+      local ok, eligible = pcall(cleanup_eligible, target)
+      if not ok then notify('Planner cleanup unavailable: ' .. tostring(eligible))
+      elseif eligible then candidates[#candidates + 1] = target end
+    end
+  end
+  vim.cmd('redrawtabline')
+  if #candidates == 0 then return end
+  vim.ui.select(candidates, { prompt = 'Close a retired Planner tab (cancel to keep all):',
+    format_item = function(target)
+      return target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)
+    end,
+  }, function(target)
+    if not target then return end
+    local ok, err = pcall(function()
+      assert(cleanup_eligible(target), 'Planner changed; tab retained')
+      local tab = target._cockpit.tab
+      -- Remove the layout association before close() deletes its chat window;
+      -- the ordinary WinClosed path otherwise invokes editor-wide confirm qall.
+      conversations[tab] = nil
+      target:close()
+      if vim.api.nvim_tabpage_is_valid(tab) then
+        vim.cmd('tabclose ' .. vim.api.nvim_tabpage_get_number(tab))
+      end
+    end)
+    if not ok then notify('Planner cleanup: ' .. tostring(err)) end
+  end)
+end
+
 local function run(action, data, callback, failure)
   local ok, err = pcall(vim.system, { 'agent-task', action }, {
     stdin = vim.json.encode(data), text = true,

@@ -99,7 +99,7 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if scenario.startswith('section-navigation-') or scenario in ('tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid())
+        if scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid())
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)

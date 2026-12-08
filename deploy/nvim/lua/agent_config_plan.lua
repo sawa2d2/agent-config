@@ -15,7 +15,25 @@ function M.select_brackets(first_row, first_col, last_row, last_col)
   end
 end
 
+function M.refresh(buffer)
+  if not vim.bo[buffer].modified then
+    local autoread = vim.bo[buffer].autoread
+    vim.bo[buffer].autoread = true
+    -- checktime reloads in place; edit would unload the Plan and stop its clock.
+    local ok, err = pcall(vim.cmd, 'silent checktime ' .. buffer)
+    vim.bo[buffer].autoread = autoread
+    if not ok then vim.notify(tostring(err), vim.log.levels.ERROR); return end
+  else
+    vim.notify('Plan has unsaved edits; kept the draft without reloading disk', vim.log.levels.INFO)
+  end
+  require('agent_config_actions').refresh()
+  require('agent_config_delegate').refresh()
+  vim.cmd('redraw!')
+end
+
 function M.setup(buffer)
+  vim.keymap.set('n', '<Space>ar', function() M.refresh(buffer) end,
+    { buffer = buffer, desc = 'Refresh Plan and select retired Planner tabs to close' })
   vim.keymap.set('x', '<Space>af', M.manual_visual,
     { buffer = buffer, desc = 'Confirm manual completion of one Git-unbound task' })
   vim.keymap.set('x', '<Space>ad', function()

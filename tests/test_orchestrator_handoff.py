@@ -35,6 +35,37 @@ class Handoff(unittest.TestCase):
         request.update(fields)
         return handoff.command(api, request)
 
+    def test_retired_cleanup_checks_authoritative_pending_state(self):
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        self.active()
+        self.assertTrue(self.call('cleanup-status')['eligible'])
+        folder = Path(str(self.origin) + '.actions')
+        for name, value in (
+            ('.execution', dict(token='live')),
+            ('.continuations', dict(state='sending')),
+            ('late.json', dict(origin=str(self.origin), status='open', category='merge')),
+            ('.questions', {'q': dict(id='q', origin=str(self.origin), delivery='pending')}),
+        ):
+            with self.subTest(name=name):
+                path = folder / name
+                before = path.read_bytes() if path.exists() else None
+                self.save(path, value)
+                self.assertFalse(self.call('cleanup-status')['eligible'])
+                self.assertEqual(json.loads(path.read_text()), value, 'Cleanup inspection preserves pending state')
+                if before is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(before)
+        self.worker['notifications'][0]['delivery'] = 'sending'
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        self.worker['notifications'][0]['delivery'] = 'delivered'
+        self.save(self.ledger, self.worker)
+        self.assertTrue(self.call('cleanup-status')['eligible'])
+        self.save(folder / '.questions', {'late': dict(id='late', origin=str(self.origin), delivery='delivered')})
+        self.assertFalse(self.call('cleanup-status')['eligible'], 'Late requests were not transferred to the successor')
+        self.assertFalse(self.call('cleanup-status', origin=str(self.successor))['eligible'])
+
     def test_selection_is_scoped_to_execution_lease(self):
         selected = ['a' * 32]
         lease = self.call('acquire', plan_targets=selected)

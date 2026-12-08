@@ -1047,6 +1047,20 @@ not stopped, restarted or duplicated when the plan editor exits. No pane
 existence or disappearance is used to infer completion. If work has no new
 terminal report, no extra model turn is started just to ask whether it finished.
 
+Normal-mode `<Space>ar` in the Plan buffer refreshes the Plan in place with
+Neovim's `checktime` reload and updates Action Required, worker logs and the
+screen. Unsaved Plan edits are retained without a disk reload; composer drafts
+are retained too. The Plan's 30-second watcher and conversation callbacks remain
+running. Disk reload uses Neovim's file timestamp detection.
+
+If eligible retired Planner tabs exist, refresh offers an explicit tab selection;
+cancel keeps all tabs, and one selection closes only that tab. Retirement requires
+an activated durable context handoff. The current/default/routed Planner, drafts,
+live requests, queues, pending delivery/reservations, open approvals/actions and
+requests not transferred to the successor prevent cleanup. State is checked again
+after selection. Cleanup uses the existing chat close lifecycle without the
+editor-wide quit path; it does not archive tasks or alter session ownership.
+
 Recovery covers the default association and saved sections still present in
 the plan. Anonymous `+` tabs are not automatically reconstructed; their origins
 and pending notifications remain stored, but require their exact session to be

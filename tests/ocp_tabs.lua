@@ -75,6 +75,81 @@ function M.setup()
 end
 
 function M.check(module, first, keys, wait_for)
+  if vim.env.ACP_SCENARIO == 'tab-refresh-cleanup' then
+    assert(type(module.refresh) == 'function', 'Plan refresh must offer explicit retired Planner cleanup')
+    local handoff = require('agent_config_handoff')
+    local statuses = {}
+    local original = handoff.call
+    handoff.call = function(request)
+      if request.op == 'cleanup-status' then return { eligible = statuses[request.origin] == true } end
+      return original(request)
+    end
+    local function retired()
+      local target = module.new()
+      wait_for(function() return target.acp_connection:is_connected() end)
+      require('agent_config_input').clear(target)
+      statuses[require('agent_config_worker_notifications').origin(target)] = true
+      return target
+    end
+    local eligible = retired()
+    local log_refreshes = 0
+    local refresh_logs = eligible._cockpit.refresh_logs
+    eligible._cockpit.refresh_logs = function() log_refreshes = log_refreshes + 1; refresh_logs() end
+    local draft = retired()
+    draft.ui:unlock_buf()
+    api.nvim_buf_set_lines(draft.bufnr, draft.header_line, -1, false, { 'Unsent composer draft' })
+    local queued = retired()
+    queued._cockpit.queue = { { state = 'Failed', prompt = 'Keep pending work' } }
+    local live = retired()
+    live.current_request = { protected = true }
+    local pending = retired()
+    pending.acp_connection._active_prompt = true
+    local denied = retired()
+    statuses[require('agent_config_worker_notifications').origin(denied)] = false
+    api.nvim_set_current_win(first._cockpit.editor)
+    api.nvim_buf_set_lines(plan, 0, -1, false, { '# Unsaved Plan draft' })
+    local continuation = require('agent_config_continuation')
+    local clock = continuation.plan_watch(plan, '')
+    assert(clock.callbacks[first] and clock.callbacks[eligible])
+    local before = #api.nvim_list_tabpages()
+    local select, selection = vim.ui.select
+    vim.ui.select = function(items, _, callback) selection = { items = items, callback = callback } end
+    module.refresh()
+    assert(log_refreshes == 1, 'Refresh must update Planner worker logs')
+    assert(#api.nvim_list_tabpages() == before, 'Refresh must not close tabs without explicit selection')
+    assert(selection and #selection.items == 1 and selection.items[1] == eligible,
+      'Only retired idle tabs without drafts, requests or pending work may be offered')
+    selection.callback(nil)
+    assert(api.nvim_tabpage_is_valid(eligible._cockpit.tab), 'Cancellation retains eligible tab')
+    module.refresh()
+    statuses[require('agent_config_worker_notifications').origin(eligible)] = false
+    selection.callback(eligible)
+    assert(api.nvim_tabpage_is_valid(eligible._cockpit.tab), 'Recheck authoritative state after selection')
+    statuses[require('agent_config_worker_notifications').origin(eligible)] = true
+    module.refresh()
+    eligible._cockpit.draft = { 'Draft arrived during selection' }
+    selection.callback(eligible)
+    assert(api.nvim_tabpage_is_valid(eligible._cockpit.tab), 'Recheck input after selection')
+    eligible._cockpit.draft = nil
+    module.refresh()
+    selection.callback(eligible)
+    assert(vim.wait(1000, function() return not api.nvim_tabpage_is_valid(eligible._cockpit.tab) end, 10),
+      'Explicit selection must close the eligible tab without quitting the editor')
+    assert(#api.nvim_list_tabpages() == before - 1)
+    assert(api.nvim_get_current_tabpage() == first._cockpit.tab, 'Preserve current Planner')
+    assert(vim.bo[plan].modified and api.nvim_buf_get_lines(plan, 0, -1, false)[1] == '# Unsaved Plan draft')
+    assert(continuation.plan_watch(plan, '') == clock and clock.callbacks[first]
+      and not clock.callbacks[eligible], 'Keep Plan watcher and other callbacks; retire only the closed chat callback')
+    assert(require('agent_config_input').message(draft).content == 'Unsent composer draft')
+    for _, target in ipairs({ first, draft, queued, live, pending, denied }) do
+      assert(api.nvim_tabpage_is_valid(target._cockpit.tab), 'Preserve protected Planner tabs')
+    end
+    live.current_request, pending.acp_connection._active_prompt = nil, nil
+    queued._cockpit.queue = {}
+    vim.ui.select = select
+    handoff.call = original
+    return
+  end
   if next(kept) then
     assert(#api.nvim_list_tabpages() == 3, 'Keep unrelated tabs and plan tabs with other windows')
     for tab, windows in pairs(kept) do

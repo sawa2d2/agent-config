@@ -98,6 +98,7 @@ function M.watch(target)
     if not started then busy = false; show({ 'Worker logs unavailable: ' .. tostring(err) }) end
   end
   show({ 'Worker logs unavailable: waiting for the exact ACP conversation.' })
+  target._cockpit.refresh_logs = refresh
   timer:start(0, 3000, vim.schedule_wrap(refresh))
 end
 

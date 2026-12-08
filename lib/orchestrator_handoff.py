@@ -225,7 +225,7 @@ def command(api, request):
         lease_path = Path(origin + '.actions') / '.execution'
         lease = read(lease_path) if lease_path.exists() else None
         import work_continuation
-        if work_continuation.stopped_execution(lease, request.get('editor_pid')):
+        if op != 'cleanup-status' and work_continuation.stopped_execution(lease, request.get('editor_pid')):
             lease = lease.get('uncertain')
             save(origin, '.execution', lease)
         if op == 'bind-task':
@@ -310,6 +310,32 @@ def command(api, request):
             else:
                 save(origin, '.execution', None)
             return dict(summary=request['summary'])
+        if op == 'cleanup-status':
+            # Reuse the handoff's authoritative safety checks without claiming,
+            # releasing or changing ownership, approval or notification state.
+            if not state or state['phase'] != 'active' or lease:
+                return dict(eligible=False)
+            parent = predecessor(state['successor'])
+            if not parent or parent['origin'] != origin or parent['id'] != state['id']:
+                raise ValueError('Retired Planner successor identity changed')
+            for path in Path(origin + '.actions').glob('*.json'):
+                action = api.read(path)
+                if action['origin'] != origin:
+                    raise ValueError('Action origin association changed')
+                if action['status'] == 'open':
+                    return dict(eligible=False)
+            scope = dict(origin=origin, workers=None)
+            inherited = next(s for s in state['scopes'] if s['origin'] == origin)
+            # Requests/bindings created after activation were never transferred.
+            if (any(b['id'] not in inherited['workers'] for b, w in workers(api, scope) if not w.get('finalized')) or
+                    any(q['id'] not in inherited['questions'] for q in questions(api, scope)) or
+                    any(t['id'] not in inherited['coordinator_plans'] for t in coordinator_tasks(api, scope))):
+                return dict(eligible=False)
+            try:
+                fingerprint(api, [scope])
+            except ValueError as error:
+                return dict(eligible=False, reason=str(error))
+            return dict(eligible=True)
         if op == 'status':
             allowed = scopes(api, origin)
             # Inherited user waits require original conversation recovery, not reply retargeting.

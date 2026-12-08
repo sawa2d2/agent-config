@@ -3,6 +3,9 @@ local M = {}
 local categories = { merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify', manual = 'Manual' }
 
 local shared
+function M.refresh()
+  if M._refresh then M._refresh() end
+end
 function M.watch(workspace, editor)
   local api = vim.api
   local function display(buffer)
@@ -267,6 +270,7 @@ function M.watch(workspace, editor)
     end)
     if not ok then busy = false; show({ 'Actions unavailable: ' .. tostring(err) }) end
   end
+  M._refresh = refresh
   show({ 'Loading actions...' })
   timer:start(0, 3000, vim.schedule_wrap(refresh))
 end
