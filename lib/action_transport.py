@@ -21,6 +21,27 @@ def listing(args, include_sent=False):
         item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))]
 
 
+def status():
+    """Print the legacy tmux badge without opening any action interface."""
+    from types import SimpleNamespace
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    app = os.environ.get('NVIM_APPNAME') or 'nvim'
+    origins = Path(os.environ.get('AGENT_CONFIG_OCP_ORIGINS') or
+                   state / app / 'agent-config/cockpit/origins').expanduser().resolve()
+    try:
+        # Unlike glob, scandir reports inaccessible directories. Only an unused
+        # host's absent origins directory means there is nothing to display.
+        with os.scandir(origins) as entries:
+            list(entries)
+    except FileNotFoundError:
+        return 0
+    args = SimpleNamespace(origins=str(origins), workspace=str((Path.home() / 'cockpit-workspace').resolve()))
+    count = len(listing(args))
+    if count:
+        print(f'● {count}')
+    return 0
+
+
 def send(request):
     item = request['item']
     current = next((entry for entry in cockpit_actions.command(dict(op='list', origin=item['origin']))
