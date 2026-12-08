@@ -1,6 +1,18 @@
 -- Exercise the CLI's real startup ordering, including a saved editor layout.
 vim.opt.runtimepath:prepend(vim.env.CODECOMPANION_RUNTIME)
 vim.opt.runtimepath:prepend(vim.env.PLENARY_RUNTIME)
+local unavailable = vim.env.TASK_RESTORE == 'unconfigured' or vim.env.TASK_RESTORE == 'missing-plugin'
+local messages, clock = {}, nil
+if unavailable then
+  vim.notify = function(message) table.insert(messages, message) end
+  package.preload.codecompanion = function() error('CodeCompanion unavailable in this fixture') end
+  local continuation = require('agent_config_continuation')
+  local watch = continuation.plan_watch
+  continuation.plan_watch = function(...)
+    clock = watch(...)
+    return clock
+  end
+end
 vim.api.nvim_create_autocmd('VimEnter', {
   once = true,
   callback = function()
@@ -11,6 +23,9 @@ vim.api.nvim_create_autocmd('VimEnter', {
       local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
       for i, line in ipairs(lines) do lines[i] = line:gsub('^%- %[%s%] Assigned', '- Assigned') end
       vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    end
+    if vim.env.TASK_RESTORE == 'fresh' then
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { '# Fresh', '- [ ] Select this' })
     end
     if vim.env.TASK_RESTORE == 'zero' then
       -- Disk still has assigned work: startup must inspect the loaded buffer.
@@ -30,11 +45,42 @@ vim.api.nvim_create_autocmd('VimEnter', {
     end
     vim.defer_fn(function()
       local ok, err = pcall(function()
-        if vim.env.TASK_RESTORE == 'zero' then
+        if unavailable then
+          local diagnostic = vim.env.TASK_RESTORE == 'unconfigured'
+            and 'set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}' or 'CodeCompanion.nvim is required'
+          assert(table.concat(messages, '\n'):find(diagnostic, 1, true), 'Keep the ACP diagnostic')
+          assert(vim.fn.maparg('iw', 'o', false, true).buffer == 1, 'Keep Plan text objects')
+          for _, mapping in ipairs({ { '<Space>ar', 'n' }, { '<Space>aD', 'x' }, { '<Space>ad', 'x' } }) do
+            assert(vim.fn.maparg(mapping[1], mapping[2], false, true).buffer == 1, 'Keep Plan mappings')
+          end
+          assert(clock and not clock.paused, 'Start the Plan watcher without ACP')
+          assert(clock.workspace == vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE)
+          vim.cmd('CockpitPause')
+          assert(clock.paused, 'Pause the Plan watcher without ACP')
+          vim.cmd('CockpitResume')
+          assert(not clock.paused, 'Resume the Plan watcher without ACP')
+          assert(#vim.api.nvim_list_tabpages() == 1 and #vim.api.nvim_list_wins() == 1)
+          assert(not package.loaded.agent_config_cockpit, 'No conversation starts without ACP')
+          vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
+          return
+        end
+        if vim.env.TASK_RESTORE == 'zero' or vim.env.TASK_RESTORE == 'fresh' then
           local api = vim.api
-          local editor, buffer = api.nvim_get_current_win(), api.nvim_get_current_buf()
-          assert(not require('codecompanion').last_chat(), 'Zero assigned IDs must not open a chat')
-          assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 1)
+          local chat = require('codecompanion').last_chat()
+          assert(chat and api.nvim_win_is_valid(chat.ui.winnr), 'No assigned TODOs must still open Default OCP')
+          assert(vim.wait(5000, function() return chat.acp_connection:is_connected() end, 10))
+          assert(chat._cockpit.label == 'Default', 'Startup must open Default')
+          local editor = chat._cockpit.editor
+          local buffer = api.nvim_win_get_buf(editor)
+          assert(api.nvim_get_current_win() == editor, 'Startup must focus the plan editor')
+          assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2,
+            'No assigned TODOs must open only Default and notes, without saved subsection tabs')
+          assert(api.nvim_win_get_position(chat.ui.winnr)[2] < api.nvim_win_get_position(editor)[2])
+          if vim.env.TASK_RESTORE == 'zero' then
+            local text = table.concat(api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n')
+            assert(chat.acp_connection.session_id == 'previous', 'Resume the saved Default session')
+            assert(text:find('Previous workspace answer ' .. chat.acp_connection.session_id, 1, true))
+          end
           assert(vim.fn.maparg('iw', 'o', false, true).buffer == 1)
           local actions
           for _, win in ipairs(api.nvim_list_wins()) do
@@ -55,8 +101,8 @@ vim.api.nvim_create_autocmd('VimEnter', {
             end
             vim.fn.getcharstr = function()
               reads = reads + 1
-              assert(prompted and not require('codecompanion').last_chat(), 'Confirm before lazy opening')
-              assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 1)
+              assert(prompted and require('codecompanion').last_chat() == chat, 'Confirm before submitting')
+              assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2)
               return api.nvim_replace_termcodes(key, true, false, true)
             end
             api.nvim_win_set_cursor(editor, { 2, 0 })
@@ -65,18 +111,15 @@ vim.api.nvim_create_autocmd('VimEnter', {
             assert(prompted and reads == 1, 'Actual Plan aD must ask exactly once')
           end
           select('n')
-          assert(not require('codecompanion').last_chat(), 'Cancellation must not open a Planner')
+          assert(require('codecompanion').last_chat() == chat, 'Cancellation must preserve Default')
+          assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Cancellation must not submit')
           assert(vim.deep_equal(original, api.nvim_buf_get_lines(buffer, 0, -1, false)))
           select('<CR>')
-          assert(vim.wait(5000, function()
-            local chat = require('codecompanion').last_chat()
-            return chat and chat.acp_connection and chat.acp_connection:is_connected()
-          end, 10), 'Confirmed first aD must lazily open the Planner')
-          local chat = require('codecompanion').last_chat()
-          assert(#api.nvim_list_wins() == 2, 'Lazy opening keeps only Planner and notes')
+          assert(require('codecompanion').last_chat() == chat, 'Selection must reuse Default')
+          assert(#api.nvim_list_wins() == 2)
           assert(vim.wait(5000, function()
             return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request
-          end, 10), 'Lazy selection must submit exactly once')
+          end, 10), 'Selection must submit exactly once')
           local sent = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
           assert(sent:find('Selected text:\n- [ ] Select this', 1, true), 'Preserve selected text')
           vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')

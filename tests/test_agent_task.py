@@ -231,22 +231,53 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                    TASK_REPO=str(self.repo), TASK_SESSION=str(session), ACP_SCENARIO='restart-resume')
         env.pop('TMUX', None)
         env.pop('TMUX_PANE', None)
-        for restore in ('0', '1', 'plain', 'zero'):
+        for restore in ('0', '1', 'plain', 'zero', 'fresh'):
             with self.subTest(restore=restore):
                 marker = self.base / 'startup-checked'
                 marker.unlink(missing_ok=True)
                 selected_env = dict(env, TASK_RESTORE=restore,
-                                    ACP_SCENARIO='new' if restore == 'zero' else 'restart-resume')
+                                    ACP_SCENARIO='new' if restore == 'fresh' else 'restart-resume')
+                if restore == 'fresh':
+                    selected_env['XDG_STATE_HOME'] = str(self.base / 'fresh-state')
+                    (self.base / 'sent').unlink(missing_ok=True)
+                prior_events = len((self.base / 'acp.log').read_text().splitlines())
                 result = subprocess.run([str(CLI), 'edit'], env=selected_env,
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue(marker.exists(), 'Editor exited before checking the restored cockpit')
                 self.assertEqual(plan.read_text(), saved_plan)
-                events = [json.loads(line)['method'] for line in (self.base/'acp.log').read_text().splitlines()]
-                self.assertEqual(events.count('session/new'), 4 if restore == 'zero' else 3,
-                                 'Only explicit lazy selection may create a session')
-                self.assertEqual(events.count('session/prompt'), 1 if restore == 'zero' else 0)
+                events = [json.loads(line)['method'] for line in
+                          (self.base / 'acp.log').read_text().splitlines()[prior_events:]]
+                self.assertEqual(events.count('session/new'), 1 if restore == 'fresh' else 0,
+                                 'Only a fresh Default may create a session')
+                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 1 if restore == 'zero' else 4)
+                self.assertEqual(events.count('session/prompt'), int(restore in ('zero', 'fresh')))
                 self.assertEqual(session.read_text(), 'silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
+
+    def test_edit_initializes_plan_without_acp(self):
+        nvim = shutil.which('nvim')
+        self.script('nvim', f"os.execv({nvim!r}, [{nvim!r}, '--headless', '-u', "
+                    "os.environ['TASK_ROOT'] + '/tests/agent_task_startup.lua', '-i', 'NONE', '-n'] + sys.argv[1:])")
+        plan = self.workspace / 'plan.md'
+        plan.write_text('# Fresh\n- [ ] Unassigned\n')
+        env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent / 'plenary-nvim'),
+                   XDG_DATA_HOME=str(self.base / 'data'), XDG_CONFIG_HOME=str(self.base / 'config'),
+                   XDG_CACHE_HOME=str(self.base / 'cache'))
+        for key in ('TMUX', 'TMUX_PANE', 'AGENT_CONFIG_ACP_AGENT'):
+            env.pop(key, None)
+        for mode in ('unconfigured', 'missing-plugin'):
+            with self.subTest(mode=mode):
+                marker = self.base / 'startup-checked'
+                marker.unlink(missing_ok=True)
+                selected_env = dict(env, TASK_RESTORE=mode)
+                if mode == 'missing-plugin':
+                    selected_env['AGENT_CONFIG_ACP_AGENT'] = 'bob'
+                result = subprocess.run([str(CLI), 'edit'], env=selected_env,
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(marker.exists(), 'Editor exited before checking Plan initialization')
+                self.assertEqual(plan.read_text(), '# Fresh\n- [ ] Unassigned\n')
 
     def test_section_identities(self):
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',

@@ -68,7 +68,7 @@ if vim.env.ACP_SCENARIO:find('duplicate-', 1, true) == 1 then
     '- [ ] Assigned <!-- agent-task:' .. string.rep('a', 32) .. ' -->',
     '### Second <!-- ocp:duplicate -->', 'body' }
   if vim.env.ACP_SCENARIO == 'duplicate-open' then
-    assert(module.start() == nil, 'Unassigned notes start without a chat')
+    assert(module.start(), 'Unassigned notes start with Default')
   end
   api.nvim_buf_set_lines(plan, 0, -1, false, lines)
   local chat = assert(vim.env.ACP_SCENARIO == 'duplicate-start' and module.start() or module.open(),

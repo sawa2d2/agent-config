@@ -772,10 +772,11 @@ function M.focus_origin(identity)
   return target
 end
 
--- Only assigned work restores conversations at startup; notes open without a chat.
+-- Always open Default; only assigned work restores saved subsection tabs.
 function M.start()
-  if vim.env.AGENT_CONFIG_NO_LLM == '1' or
-      not require('agent_config_plan').has_assigned_tasks(vim.api.nvim_get_current_buf()) then
+  local restore_sections = vim.env.AGENT_CONFIG_NO_LLM ~= '1'
+    and require('agent_config_plan').has_assigned_tasks(vim.api.nvim_get_current_buf())
+  if not restore_sections then
     workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
     if vim.env.AGENT_CONFIG_NO_LLM == '1' then
       plan_buffer = vim.api.nvim_get_current_buf()
@@ -793,10 +794,10 @@ function M.start()
       end, {})
     end
     vim.api.nvim_set_current_win(editor)
-    return
+    if vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
   end
   local chat = M.open()
-  if not chat then return end
+  if not chat or not restore_sections then return chat end
   local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
   if not ok then
     notify(tostring(sections))
