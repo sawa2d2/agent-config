@@ -9,8 +9,9 @@ These govern all coding and maintenance work and override the process any skill,
 - Read the relevant code, interfaces, tests, and conventions first; verify behavior from the repository or a command instead of guessing.
 - Clarify ambiguous requirements with meaningful consequences; otherwise state the assumption briefly and proceed.
 
-### Keep changes minimal
-- Make the smallest change that satisfies the user request and fixes confirmed defects.
+### Keep the finished design simple
+- Start with the existing path that owns the operation. Prefer fewer user steps, responsibilities, execution paths, dependencies and failure points, even when replacement takes a larger diff. Use the `keep-it-simple` skill when deciding whether to replace a failing mechanism or extend it.
+- For a reported failure, verify the original user operation across the affected boundary before and after the change. Identify fixture substitutions and any real-world behavior still unverified.
 - When a few edits to existing code solve the problem, do not introduce a new mechanism.
 - Do not add defenses against hypothetical problems, generalization, fallbacks, or unrelated cleanup.
 - Keep tests focused on the behavior changed in this task and prefer existing verification methods.
