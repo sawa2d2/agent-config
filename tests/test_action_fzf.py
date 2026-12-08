@@ -3,6 +3,9 @@ import base64
 from contextlib import ExitStack
 import json
 import os
+import pty
+import select
+import struct
 from pathlib import Path
 import shlex
 import shutil
@@ -10,11 +13,38 @@ import subprocess
 import tempfile
 import time
 import unittest
+import fcntl
+import termios
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class Workspace(unittest.TestCase):
+    def test_status_distinguishes_source_errors_from_empty_registry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            origins = Path(temporary) / 'origins'
+            env = dict(os.environ, HOME=temporary, AGENT_CONFIG_OCP_ORIGINS=str(origins))
+
+            def status():
+                return subprocess.run([str(ROOT / 'bin/agent-task'), 'actions-status'],
+                                      capture_output=True, text=True, env=env)
+
+            for source in ('missing', 'file', 'malformed'):
+                with self.subTest(source=source):
+                    if source == 'file':
+                        origins.write_text('not a directory')
+                    elif source == 'malformed':
+                        origins.unlink()
+                        origins.mkdir()
+                        (origins / 'broken.json').write_text('{broken')
+                    result = status()
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertTrue(json.loads(result.stdout)['error'])
+            (origins / 'broken.json').unlink()
+            result = status()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, '')
+
     def test_fixed_public_workspace_and_resolved_internal_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -40,10 +70,11 @@ class Workspace(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('[decision] ' + workspace.name + ' |', result.stdout)
                 self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
-            result = subprocess.run([str(ROOT / 'bin/agent-task'), 'actions', '--workspace', str(workspaces[2])],
-                                    capture_output=True, text=True, env=env)
-            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-            self.assertIn('unrecognized arguments: --workspace', result.stderr)
+            for command in ('actions', 'actions-status'):
+                result = subprocess.run([str(ROOT / 'bin/agent-task'), command, '--workspace', str(workspaces[2])],
+                                        capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('unrecognized arguments: --workspace', result.stderr)
 
     def test_origins_follow_neovim_state_and_cockpit_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -75,6 +106,119 @@ class Workspace(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('tmux') and shutil.which('fzf'), 'tmux and fzf required')
 class Pane(unittest.TestCase):
+    def test_status_and_popup_are_read_only(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            base = Path(temporary)
+            (base / 'cockpit-workspace').mkdir()
+            origins = base / 'origins'
+            origins.mkdir()
+            env = dict(os.environ, HOME=temporary, AGENT_CONFIG_OCP_ORIGINS=str(origins),
+                       AGENT_CONFIG_DELEGATE_WORKSPACE=str(base / 'other'), TERM='xterm-256color')
+            origin = origins / 'owner.json'
+            other = origins / 'other.json'
+            for path, workspace in ((origin, base / 'cockpit-workspace'), (other, base / 'other')):
+                path.write_text(json.dumps(dict(workspace=str(workspace), adapter='codex', session=path.stem)))
+
+            def action(**request):
+                result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'], env=env,
+                                        input=json.dumps(dict({'origin': str(origin)}, **request)),
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return json.loads(result.stdout)
+
+            def snapshot():
+                return {str(path): path.read_bytes() for path in origins.rglob('*') if path.is_file()}
+
+            def status(expected):
+                before = snapshot()
+                result = subprocess.run([str(ROOT / 'bin/agent-task'), 'actions-status'], env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, expected)
+                self.assertEqual(snapshot(), before)
+
+            status('')
+            action(op='set', origin=str(other), title='FOREIGN POPUP', category='manual', request='Other workspace')
+            status('')
+            item = action(op='set', title='POPUP FIXTURE', category='verification', request='Check fixture')
+            status('● 1\n')
+            response = dict(id=item['id'], response='これからやる', response_revision=0,
+                            expected={key: item.get(key) for key in ('category', 'request', 'candidates', 'reply')})
+            action(op='claim', **response)
+            status('● 1\n')
+            action(op='sent', **response)
+            status('● 1\n')
+            second = action(op='set', title='SECOND_POPUP', category='decision', request='Choose fixture')
+            status('● 2\n')
+
+            socket = str(base / 'tmux.sock')
+            def tmux(*args):
+                return subprocess.check_output(['tmux', '-S', socket, *args], text=True).strip()
+            tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'popup', '-x', '160', '-y', '40')
+            cleanup.callback(subprocess.run, ['tmux', '-S', socket, 'kill-server'], capture_output=True)
+            master, slave = pty.openpty()
+            cleanup.callback(os.close, master)
+            cleanup.callback(os.close, slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))
+            client = subprocess.Popen(['tmux', '-S', socket, 'attach-session', '-t', 'popup'],
+                                      stdin=slave, stdout=slave, stderr=slave, env=env)
+            cleanup.callback(client.wait, timeout=5)
+            cleanup.callback(client.terminate)
+            output = b''
+            def wait_for(text):
+                nonlocal output
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if text.encode() in output:
+                        return
+                    if select.select([master], [], [], .05)[0]:
+                        output += os.read(master, 65536)
+                self.fail('Timed out waiting for ' + text + ': ' + repr(output[-4000:]))
+            wait_for('[popup]')
+            original_panes = tmux('list-panes', '-a', '-F', '#{pane_id}')
+            prefix = ['env', 'HOME=' + temporary, 'AGENT_CONFIG_OCP_ORIGINS=' + str(origins)]
+            status_command = shlex.join([*prefix, str(ROOT / 'bin/agent-task'), 'actions-status'])
+            tmux('set-option', 'status-interval', '1')
+            tmux('set-option', 'status-right', '#(' + status_command + ')')
+            before = snapshot()
+            wait_for('● 2')
+            closed = base / 'closed'
+            command = shlex.join([*prefix, str(ROOT / 'bin/agent-task'), 'actions']) + '; touch ' + shlex.quote(str(closed))
+            # Exercise the documented binding through a real terminal client.
+            tmux('bind-key', 'A', 'display-popup', '-E', '-w', '90%', '-h', '80%', command)
+            for close in ('escape', 'display-popup -C'):
+                output = b''
+                os.write(master, b'\x02A')
+                wait_for('POPUP FIXTURE')
+                wait_for('SECOND_POPUP')
+                self.assertNotIn(b'FOREIGN POPUP', output)
+                self.assertEqual(snapshot(), before)
+                output = b''
+                if close == 'escape':
+                    os.write(master, b'\x1b')
+                    deadline = time.monotonic() + 10
+                    while not closed.exists() and time.monotonic() < deadline:
+                        if select.select([master], [], [], .05)[0]:
+                            output += os.read(master, 65536)
+                    self.assertTrue(closed.exists(), 'Esc must exit fzf before reopening')
+                else:
+                    tmux('display-popup', '-C')
+                wait_for('[popup]')
+                self.assertEqual(snapshot(), before)
+                self.assertEqual(tmux('list-panes', '-a', '-F', '#{pane_id}'), original_panes)
+            action(op='resolve', id=second['id'], resolution='Fixture handled')
+            status('● 1\n')
+            output = b''
+            wait_for('● 1')
+            response.update(response='動いた', response_revision=1)
+            response['expected'] = {key: item.get(key) for key in ('category', 'request', 'candidates', 'reply')}
+            action(op='claim', **response)
+            status('● 1\n')
+            action(op='sent', **response)
+            status('')
+            action(op='resolve', id=item['id'], resolution='Fixture complete')
+            status('')
+
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim required')
     def test_vim_keys_and_category_actions(self):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:

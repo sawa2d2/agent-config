@@ -193,6 +193,14 @@ def main(mode=None, argv=None):
     app = os.environ.get('NVIM_APPNAME') or 'nvim'
     args.origins = str(Path(os.environ.get('AGENT_CONFIG_OCP_ORIGINS') or
                            state / app / 'agent-config/cockpit/origins').expanduser().resolve())
+    if mode == 'status':
+        # Path.glob in the shared listing treats unavailable directories as empty.
+        with os.scandir(args.origins) as entries:
+            list(entries)
+        count = len(listing(args))
+        if count:
+            print(f'● {count}')
+        return 0
     if mode == 'rows':
         rows(args)
         return 0

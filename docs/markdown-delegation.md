@@ -842,6 +842,33 @@ Esc/Ctrl-C exits fzf and stops
 refreshing, returning to the shell in the same pane. There is no daemon, setting
 installation or Planner routing change.
 
+For an optional tmux status indicator and popup, adapt these examples in your
+tmux configuration (requires tmux with `display-popup` and `agent-task` on the
+tmux server's PATH):
+
+```tmux
+set -g status-interval 3
+set -g status-right '#(agent-task actions-status)'
+bind-key A display-popup -E -w 90% -h 80% 'agent-task actions'
+```
+
+The status example replaces `status-right`; include the `#(...)` expression in
+your existing format to keep other indicators. `agent-task actions-status` is
+read-only and needs neither tmux nor fzf. It uses the same fixed workspace,
+origin discovery and visibility rule as `actions`, including deferred Verify,
+and prints `● N` only when the visible count is nonzero; zero
+produces no output. An unavailable origins directory or invalid registry data
+prints a JSON error and exits nonzero instead of reporting zero actions.
+tmux refreshes it on `status-interval`. Custom Neovim state
+or origin environment variables must also be available to the tmux server.
+
+Prefix + Shift-A opens the existing fzf interface inside a popup. Esc/Ctrl-C
+closes it; `tmux display-popup -C` closes the current client's popup externally.
+Displaying the count, opening the popup and closing it submit no reply and do
+not resolve actions. The existing explicit category keys still perform actions.
+These are configuration examples only; running either CLI command installs no
+settings.
+
 Focused real tmux/fzf verification (isolated server and durable fixture records,
 no model calls or user settings): `python3 tests/test_action_fzf.py -q`.
 When testing a combined snapshot with the English Decide/API change, run
