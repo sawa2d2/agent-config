@@ -117,6 +117,7 @@ done
 
 # Operational references live outside auto-loaded instruction/skill directories.
 # Their fixed HOME path works from any repository, including linked worktrees.
+# Link the whole directory, including codex-git.md for already deployed a skills.
 dest="$HOME/.local/share/agent-config/operations"
 source="$repo_dir/deploy/operations"
 [[ -d "$source" ]] || { printf 'Missing operational references: %s\n' "$source" >&2; exit 1; }

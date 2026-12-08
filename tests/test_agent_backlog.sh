@@ -47,15 +47,40 @@ git init --bare -q "$tmp/package-remote.git"
 git -C "$package" remote add origin "$tmp/package-remote.git"
 git -C "$package" push -qu origin HEAD
 
+# Operations update immediately through the directory link, while deployed skills
+# remain copies until reinstall. An old a skill must still find the procedure.
+mkdir -p "$HOME/.local/share/agent-config"
+ln -s "$package/deploy/operations" "$HOME/.local/share/agent-config/operations"
+python3 - "$HOME" "$package" <<'PYTHON'
+import pathlib, re, sys
+home, package = map(pathlib.Path, sys.argv[1:])
+canonical = home / '.local/share/agent-config/operations/merge-approval.md'
+assert canonical.is_file(), 'neutral merge procedure missing from distribution'
+for agent in ('.bob', '.claude', '.codex'):
+    skill = home / agent / 'skills/a'
+    skill.mkdir(parents=True)
+    old = (package / 'deploy/skills/a/SKILL.md').read_text().replace('merge-approval.md', 'codex-git.md')
+    (skill / 'SKILL.md').write_text(old)
+    (skill / '.agent-config-managed').touch()
+    reference, = re.findall(r'`\$HOME/([^`]+\.md)`', old)
+    compatibility = home / reference
+    assert compatibility.is_file(), 'deployed old a skill reference broken'
+    assert '`$HOME/.local/share/agent-config/operations/merge-approval.md`' in compatibility.read_text(), 'old path must route to canonical procedure'
+    assert 'Only an actual user message' not in compatibility.read_text(), 'compatibility must not duplicate approval rules'
+PYTHON
+
 # An existing managed shared Codex link migrates to the Codex-specific file.
 mkdir -p "$HOME/.codex"
 ln -s "$package/deploy/AGENTS.md" "$HOME/.codex/AGENTS.md"
-bash "$package/install" > /dev/null
-bash "$package/install" > /dev/null
+"${INSTALL_TEST_BASH:-bash}" "$package/install" > /dev/null
+"${INSTALL_TEST_BASH:-bash}" "$package/install" > /dev/null
 for agent in .bob .claude .codex; do
   for skill in backlog a; do
     cmp "$root/deploy/skills/$skill/SKILL.md" "$HOME/$agent/skills/$skill/SKILL.md"
     [[ -f "$HOME/$agent/skills/$skill/.agent-config-managed" ]]
+    if [[ "$skill" == a ]]; then
+      grep -q 'operations/merge-approval.md' "$HOME/$agent/skills/$skill/SKILL.md"
+    fi
   done
 done
 cmp "$root/deploy/skills/a/agents/openai.yaml" "$HOME/.codex/skills/a/agents/openai.yaml"
@@ -80,23 +105,25 @@ for repository in repositories:
             assert text.startswith(shared.rstrip() + '\n\n')
             assert 'only a user message beginning with a standalone `/a` or `$a` command' in text
             assert 'codex-deleted-worktree.md' in text
+            assert 'operations/merge-approval.md' in text
+            assert 'codex-git.md' not in text
         else:
             assert text == shared
             assert '## Codex' not in text
-            assert 'codex-git.md' not in text
+            assert 'merge-approval.md' not in text
             assert 'codex-deleted-worktree.md' not in text
         for reference in references:
             installed = home / reference
             assert installed.read_bytes() == (root / 'deploy/operations' / installed.name).read_bytes()
     assert not (repository / '.local/share/agent-config/operations').exists()
 PY
-# Existing foreign targets remain protected; broken-link repair is covered
-# by test_install_worktree_links.sh.
+# Force output checks past the unchanged-input cache. Existing foreign targets
+# remain protected; broken-link repair is covered by test_install_worktree_links.sh.
 codex_global="$HOME/.codex/AGENTS.md"
 rm "$codex_global"
 printf 'user instructions\n' > "$tmp/foreign-codex"
 ln -s "$tmp/foreign-codex" "$codex_global"
-bash "$package/install" > /dev/null 2>&1 && { echo 'foreign Codex global link overwritten' >&2; exit 1; }
+"${INSTALL_TEST_BASH:-bash}" "$package/install" --force > /dev/null 2>&1 && { echo 'foreign Codex global link overwritten' >&2; exit 1; }
 [[ $(readlink "$codex_global") == "$tmp/foreign-codex" ]]
 rm "$codex_global"
 ln -s "$package/deploy/codex/AGENTS.md" "$codex_global"
@@ -105,11 +132,11 @@ references="$HOME/.local/share/agent-config/operations"
 rm "$references"
 mkdir "$tmp/foreign"
 ln -s "$tmp/foreign" "$references"
-bash "$package/install" > /dev/null 2>&1 && { echo 'foreign reference symlink overwritten' >&2; exit 1; }
+"${INSTALL_TEST_BASH:-bash}" "$package/install" --force > /dev/null 2>&1 && { echo 'foreign reference symlink overwritten' >&2; exit 1; }
 [[ $(readlink "$references") == "$tmp/foreign" ]]
 rm "$references"
 mkdir "$references"
-bash "$package/install" > /dev/null 2>&1 && { echo 'foreign reference directory overwritten' >&2; exit 1; }
+"${INSTALL_TEST_BASH:-bash}" "$package/install" --force > /dev/null 2>&1 && { echo 'foreign reference directory overwritten' >&2; exit 1; }
 [[ -d "$references" && ! -L "$references" ]]
 [[ -x "$HOME/.local/bin/agent-backlog" ]]
 [[ -x "$HOME/.local/bin/backlog" && -x "$HOME/.local/bin/handoff" ]]

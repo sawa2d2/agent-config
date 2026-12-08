@@ -123,17 +123,17 @@ Installed by `./install` (`scripts/`):
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
   preserving other explicit values. To clear an existing task limit and resume
   immediately, run `bob chat --resume latest --max-cost 0`.
-- Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), [`/a` or `$a` merge approval](deploy/operations/codex-git.md) marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
+- Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), [`/a` or `$a` merge approval](deploy/operations/merge-approval.md) marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
 
 After an authorized install, discover the `a` skill with `$a TARGET` in
 Codex (or select `a` through `/skills`) and Bob, or `/a TARGET` in Claude.
 The Bob wrapper preserves leading approval commands across skill expansion
 for the verified Node 24 / Bob 2.1.0 build; see the
-[compatibility boundary and checks](deploy/operations/codex-git.md).
+[compatibility boundary and checks](deploy/operations/merge-approval.md).
 Codex does not register a custom bare `/a` slash entry. The hook recognizes
 the command text; skill installation supplies discovery/completion. Neither
 candidate registration nor installed hook copies change until deployment.
-See [approval syntax and target isolation](deploy/operations/codex-git.md).
+See [approval syntax and target isolation](deploy/operations/merge-approval.md).
 
 Further documentation:
 
@@ -602,9 +602,18 @@ are not a new skill or automatically invoked workflow.
 `$HOME/.local/share/agent-config/operations/`, outside all agents' auto-loaded
 instruction and skill directories. This fixed path works from arbitrary
 repositories and linked worktrees; it does not depend on the session CWD or
-resolving the global instruction symlink. Existing foreign links/directories
-are refused. Installation from a linked development worktree is rejected before
-pull or HOME changes, so finalizing that branch cannot break global links.
+resolving the global instruction symlink.
+
+`merge-approval.md` contains the shared Bob, Codex and Claude approval procedure.
+The former `codex-git.md` is a compatibility pointer for already deployed `a`
+skill copies: operation references update immediately through the directory
+link, while skills are refreshed by `./install`. Keep the pointer so an old
+skill can reach the current procedure before reinstallation. Approval conditions
+and marker hooks are unchanged.
+
+Existing foreign links/directories are refused. Installation from a linked
+development worktree is rejected before pull or HOME changes, so finalizing
+that branch cannot break global links.
 Reinstall from the persistent original checkout to repair links left by older
 installers. Deleted worktrees are recognized while their Git registration remains;
 dangling symlinks can also be repaired after removal/pruning. Existing regular
