@@ -155,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = json.loads(self.rfile.read(int(lengths[0])))
+            # Local action-web also supports cleanup; never proxy it over HTTP.
             if not isinstance(data, dict) or data.get('op') not in ('list', 'submit'):
                 raise ValueError()
             allowed = {'op'} if data['op'] == 'list' else {'op', 'id', 'revision', 'choice', 'answer'}

@@ -800,20 +800,12 @@ The former Action Required fzf commands (`actions` and `actions-status`) and the
 tmux status/popup entry points have been removed. Unrelated fzf features remain.
 Existing user tmux configuration is not modified automatically.
 
-For workspace-scoped manual cleanup, run
-`agent-task action-popup --workspace /absolute/workspace` inside tmux. This is a
-separate curses popup, without the former fzf reply/navigation behavior. An
-optional binding example for your own tmux configuration is:
-
-```tmux
-bind-key a run-shell 'agent-task action-popup --workspace "/absolute/workspace"'
-```
-
-Replace the workspace with the exact cockpit workspace, then use **prefix+a**.
-No binding is installed or loaded automatically. Up/Down (or j/k) selects a row;
-**x** opens **Withdraw**, **Report done**, **Free-form result**, **Cancel**.
-Cancel is selected initially; Enter on Cancel or Esc changes nothing. Free-form
-result requires nonempty text; Esc cancels its input. `r` refreshes and `q` closes.
+The dotfiles tmux **prefix+a** entry point opens its Action Required fzf picker.
+Press **x** on the selected row to open the cleanup menu for **Withdraw**,
+**Report done**, or **Free-form result**; Cancel closes the menu without writing. This entry
+point is owned by dotfiles; agent-config does not install or reload tmux bindings.
+The legacy interactive curses `action-popup` launcher is retired. Calling it
+without `--json` returns a usage error and never opens tmux.
 
 Cleanup reuses durable `resolve`, checking the exact origin, ID, selected revision,
 open status and workspace under the existing per-origin lock. It retains the
@@ -842,11 +834,10 @@ ID and revision, then `{"op":"resolve","origin":"...","id":"...",
 "revision":"...","choice":"withdraw","answer":"..."}`.
 Choices are `withdraw`, `done`, `result`, `cancel`; Cancel performs no write.
 
-Focused checks (fixture records and an isolated attached tmux client only):
+Focused checks (fixture records only):
 
 ```sh
 python3 tests/test_action_cleanup.py -q
-python3 tests/test_action_popup_tmux.py -q
 ```
 
 ## Durable Codex progress
@@ -1609,7 +1600,7 @@ restoration protocol; this change does not claim that protection.
 stdin and writes one JSON response. The trusted caller configures the workspace;
 request bodies cannot select origins, runtime paths, commands or reply content.
 The JSON command remains a local companion transport. The standalone HTTP host
-below calls this same command without changing its contract.
+below proxies only `list` and `submit`; local cleanup is never exposed over HTTP.
 
 `{"op":"list"}` returns `{"items":[...]}` from durable origin records, without requiring an editor. Sent replies are hidden
 except deferred Verify responses; pending replies remain visible.
@@ -1637,6 +1628,19 @@ Merge/Permit accept only `registered`, with no answer, using the stored reply.
 Cancel stays browser-local. Success is `{"ok":true}`; expected errors return
 `{"error":"...","code":"stale|pending|unavailable|invalid"}` and exit nonzero.
 Refresh after stale results; uncertain pending delivery must not be retried blindly.
+
+Local callers may also send
+`{"op":"cleanup","id":"...","revision":"...","choice":"withdraw","answer":"..."}`.
+Required fields are `op`, `id`, `revision`, and `choice` (strings); `answer` is
+optional text, defaulting to empty. Choices are `withdraw`, `done`, and `result`;
+`result` requires nonempty text. No other request fields are accepted. The ID must
+identify exactly one open record in the configured workspace, including sent rows
+that normal `list` hides. Resolution uses the same cleanup guards and audit as
+`action-popup --json`, under the existing per-origin lock. Success returns
+`{"ok":true,"item":RESOLVED_RECORD}` with the full retained record for local owner
+review; errors use the JSON error envelope above. The popup JSON list/resolve
+interface remains available, including its no-write `cancel` choice. Browser HTTP
+requests with `op=cleanup` are rejected before invoking the local command.
 
 The fingerprint includes exact origin, execution route, and all reply revalidation
 fields. IDs must be unique in the configured workspace. Transferred Worker actions

@@ -27,8 +27,9 @@ class Cleanup(unittest.TestCase):
         path.write_text(json.dumps(dict(workspace=workspace or str(self.base), adapter='codex', session=name)))
         return str(path)
 
-    def cli(self, request, popup=False, ok=True):
-        args = ['action-popup', '--workspace', str(self.base), '--json'] if popup else ['action']
+    def cli(self, request, popup=False, ok=True, web=False):
+        args = (['action-web', '--workspace', str(self.base)] if web else
+                ['action-popup', '--workspace', str(self.base), '--json'] if popup else ['action'])
         result = subprocess.run([str(ROOT / 'bin/agent-task'), *args], input=json.dumps(request),
                                 text=True, capture_output=True, env=self.env, timeout=10)
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
@@ -44,6 +45,60 @@ class Cleanup(unittest.TestCase):
     def close(self, row, choice='withdraw', answer='', ok=True):
         return self.cli(dict(op='resolve', origin=row['origin'], id=row['id'], revision=row['revision'],
                              choice=choice, answer=answer), popup=True, ok=ok)
+
+    def test_interactive_popup_is_retired_without_opening_tmux(self):
+        binary = self.base / 'bin'
+        binary.mkdir()
+        marker = self.base / 'tmux-called'
+        tmux = binary / 'tmux'
+        tmux.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\n')
+        tmux.chmod(0o755)
+        env = dict(self.env, TMUX='retired-popup-fixture',
+                   PATH=str(binary) + os.pathsep + self.env['PATH'])
+        result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action-popup',
+                                 '--workspace', str(self.base)],
+                                capture_output=True, text=True, env=env, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('retired', result.stderr)
+        self.assertIn('prefix+a', result.stderr)
+        self.assertIn('--json', result.stderr)
+        self.assertFalse(marker.exists(), 'Retired interactive invocation must not start tmux')
+
+    def test_web_cleanup_integration(self):
+        foreign = self.add(self.foreign)
+        for choice in ('withdraw', 'done', 'result'):
+            action = self.add()
+            row = next(r for r in self.cli(dict(op='list'), web=True)['items'] if r['id'] == action['id'])
+            request = dict(op='cleanup', id=row['id'], revision=row['revision'], choice=choice)
+            if choice == 'result':
+                self.cli(request, web=True, ok=False)
+                request['answer'] = 'Actual fixture result'
+            result = self.cli(request, web=True)
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['item']['cleanup']['choice'], choice)
+            self.assertEqual(result['item']['cleanup']['revision'], row['revision'])
+            self.assertEqual(result['item']['status'], 'resolved')
+            self.assertNotIn('delivery', result['item'])
+            self.cli(request, web=True, ok=False)
+        self.cli(dict(op='cleanup', id=foreign['id'], revision='irrelevant', choice='done'), web=True, ok=False)
+        first = self.add()
+        row = next(r for r in self.rows() if r['id'] == first['id'])
+        request = dict(op='cleanup', id=row['id'], revision=row['revision'], choice='done')
+        path = Path(self.owner + '.actions') / (first['id'] + '.json')
+        for update in (dict(request='Changed'), dict(category='permission'), dict(category='merge'),
+                       dict(delivery='pending'), dict(delivery='sent')):
+            path.write_text(json.dumps(dict(first, **update)))
+            current = next(r for r in self.rows() if r['id'] == first['id'])
+            before = path.read_bytes()
+            self.cli(dict(request, revision=current['revision'] if 'request' not in update else row['revision']),
+                     web=True, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        path.write_text(json.dumps(first))
+        folder = Path(self.other + '.actions')
+        folder.mkdir(exist_ok=True)
+        (folder / (first['id'] + '.json')).write_text(json.dumps(dict(first, origin=self.other)))
+        self.assertIn('ambiguous', self.cli(request, web=True, ok=False)['error'])
+        self.assertEqual(json.loads(path.read_text())['status'], 'open')
 
     def test_exact_scope_audit_results_and_cancel(self):
         reply = dict(target=self.owner, content='Fixture registered text; must never execute')
@@ -104,16 +159,25 @@ class Cleanup(unittest.TestCase):
         self.assertTrue(any(r['id'] == first['id'] and r['origin'] == self.owner for r in self.rows()))
 
     def test_revalidate_after_waiting_for_existing_lock(self):
+        for web in (False, True):
+            with self.subTest(web=web):
+                self.check_lock_revalidation(web)
+
+    def check_lock_revalidation(self, web):
         action = self.add()
-        row = self.rows()[0]
+        row = next(r for r in self.rows() if r['id'] == action['id'])
         folder = Path(self.owner + '.actions')
         path = folder / (action['id'] + '.json')
         with (folder / '.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             request = dict(op='resolve', origin=self.owner, id=row['id'], revision=row['revision'],
                            choice='done', answer='')
-            child = subprocess.Popen([str(ROOT / 'bin/agent-task'), 'action-popup', '--workspace',
-                str(self.base), '--json'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            if web:
+                request.pop('origin')
+                request['op'] = 'cleanup'
+            arguments = ['action-web'] if web else ['action-popup', '--json']
+            child = subprocess.Popen([str(ROOT / 'bin/agent-task'), *arguments, '--workspace',
+                str(self.base)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, env=self.env)
             child.stdin.write(json.dumps(request))
             child.stdin.close()
@@ -153,6 +217,7 @@ class Cleanup(unittest.TestCase):
         before = flight.read_bytes()
         row = next(r for r in self.rows() if r['id'] == action['id'])
         self.close(row, ok=False)
+        self.cli(dict(op='cleanup', id=row['id'], revision=row['revision'], choice='done'), web=True, ok=False)
         self.assertEqual(flight.read_bytes(), before)
         self.assertTrue(any(r['id'] == action['id'] for r in self.rows()))
         flight.write_text('null')
@@ -161,6 +226,7 @@ class Cleanup(unittest.TestCase):
                             dict(state='idle', uncertain=dict(token='legacy'))):
             owner_flight.write_text(json.dumps(reservation))
             self.close(row, ok=False)
+            self.cli(dict(op='cleanup', id=row['id'], revision=row['revision'], choice='done'), web=True, ok=False)
         owner_flight.write_text(json.dumps(dict(state='idle')))
         self.close(row)
         self.assertFalse(any(r['id'] == action['id'] for r in self.rows()))

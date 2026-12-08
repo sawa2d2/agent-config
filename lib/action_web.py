@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import action_cleanup
 import action_transport
 import cockpit_actions
 
@@ -33,12 +34,12 @@ def display_owner(item):
 
 
 def command(args, request):
-    if not isinstance(request, dict) or request.get('op') not in ('list', 'submit'):
-        raise Error('invalid', 'Expected list or submit')
+    if not isinstance(request, dict) or request.get('op') not in ('list', 'submit', 'cleanup'):
+        raise Error('invalid', 'Expected list, submit or cleanup')
     allowed = {'op'} if request['op'] == 'list' else {'op', 'id', 'revision', 'choice', 'answer'}
     if set(request) - allowed:
         raise Error('invalid', 'Unexpected request field')
-    items = action_transport.listing(args, include_sent=request['op'] == 'submit')
+    items = action_transport.listing(args, include_sent=request['op'] != 'list')
     if request['op'] == 'list':
         titles = [display_owner(item) for item in items]
         missing = [index for index, title in enumerate(titles) if not title]
@@ -71,6 +72,8 @@ def command(args, request):
     item = matches[0]
     if revision(item) != request['revision']:
         raise Error('stale', 'Action changed; refresh')
+    if request['op'] == 'cleanup':
+        return action_cleanup.resolve(args, item, request)
     category = item['category']
     if item.get('delivery') and not (category == 'verification' and item['delivery'] == 'sent'
             and item.get('response') in ('I will do it now', 'これからやる')):

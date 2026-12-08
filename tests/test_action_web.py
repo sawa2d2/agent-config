@@ -66,9 +66,10 @@ vim.cmd('qa!')
             with self.assertRaisesRegex(action_web.Error, 'ambiguous'):
                 action_web.command(args, request)
         with patch.object(action_transport, 'listing', return_value=[item]):
-            for key in ('origin', 'workspace', 'command', 'reply', 'runtime'):
-                with self.assertRaisesRegex(action_web.Error, 'Unexpected'):
-                    action_web.command(args, dict(request, **{key: '/injected'}))
+            for op in ('submit', 'cleanup'):
+                for key in ('origin', 'workspace', 'command', 'reply', 'runtime'):
+                    with self.assertRaisesRegex(action_web.Error, 'Unexpected'):
+                        action_web.command(args, dict(request, op=op, **{key: '/injected'}))
             with self.assertRaisesRegex(action_web.Error, 'not valid'):
                 action_web.command(args, dict(request, answer='unregistered'))
 
@@ -178,6 +179,9 @@ class Cockpit(unittest.TestCase):
                 return subprocess.check_output(['nvim', '--server', editor_socket, '--remote-expr', expression], text=True).strip()
             decision = action(op='set', category='decision', title='Choose', request='Pick literal', candidates=['CSV', 'JSON'])
             row = listed(decision)
+            if self.http:
+                self.assertEqual(web(op='cleanup', id=row['id'], revision=row['revision'], choice='done')['code'], 'invalid')
+                self.assertEqual(listed(decision), row, 'HTTP cleanup must not mutate the action')
             self.assertEqual(row['owner'], 'Mobile owner')
             self.assertNotIn(temporary, json.dumps(row))
             self.assertEqual(submit(row, 'candidate', 'not registered')['code'], 'invalid')
