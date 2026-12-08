@@ -30,7 +30,7 @@ local function check_tabline(targets)
         'Inactive cockpit tabs must use their own lighter background')
       local name = target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)
       local spinner = target._cockpit.spinner
-      assert(text == ' ' .. name .. (spinner and (' [' .. spinner .. ']') or '') .. ' ',
+      assert(text == ' ' .. name .. (spinner and (' ' .. spinner) or '') .. ' ',
         'Render only the title and optional active spinner: ' .. text)
       local colors = api.nvim_get_hl(0, { name = span.group, link = false })
       assert(colors.bg == (selected and 0x393939 or 0xbcbcbc))

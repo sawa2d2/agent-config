@@ -153,7 +153,7 @@ end
 local function tab_spinner(target)
   local number = vim.api.nvim_tabpage_get_number(target._cockpit.tab)
   local label = assert(module.tabline():match('%%' .. number .. 'T(.-)%%T'))
-  return label:match('%[([|/%-\\])%]')
+  return label:match(' ([|/%-\\]+) $')
 end
 if scenario == 'message-boundaries' then
   local previous = 'Previous workspace question\n## Me\n```markdown\n## Assistant\n```\nStill same message'
@@ -634,7 +634,7 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   chat:submit({ auto_submit = true })
   assert(vim.wo[chat.ui.winnr].winbar:find(' | Thinking...', 1, true))
   local spinner = vim.wo[chat.ui.winnr].statusline
-  assert(spinner:find('[|]', 1, true), spinner)
+  assert(spinner == '%f |%r %= %l:%c', spinner)
   assert(tab_spinner(chat), 'Submission must start the tab spinner immediately')
   wait_for(function() return vim.wo[chat.ui.winnr].statusline ~= spinner end)
   assert(chat.ui:is_following(), 'Submission must show the bottom even for auto_submit')

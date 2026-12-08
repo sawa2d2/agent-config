@@ -29,7 +29,7 @@ local function presentation(chat)
           format = vim.api.nvim_win_call(ui.winnr, vim.fn.DotfilesStatusline)
           vim.g.statusline_winid = previous
         end
-        vim.wo[ui.winnr].statusline = format:gsub('%%m', '[' .. frames[frame] .. ']')
+        vim.wo[ui.winnr].statusline = format:gsub('%%m', frames[frame])
       elseif original then
         vim.wo[ui.winnr].statusline = original
         original = nil

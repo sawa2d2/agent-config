@@ -40,7 +40,7 @@ function M.tabline()
       name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
       local selected = tab == vim.api.nvim_get_current_tabpage()
       table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'AgentCockpitTab') .. '# ' ..
-        name .. (target._cockpit.spinner and (' [' .. target._cockpit.spinner .. ']') or '') ..
+        name .. (target._cockpit.spinner and (' ' .. target._cockpit.spinner) or '') ..
         ' %T')
     end
   end
