@@ -56,4 +56,22 @@ assert(labels[4].label == 'Nearest_Next', 'Use nearest level-2 parent')
 assert(labels[5].label == 'Orphan', 'Level-1 heading ends parent scope')
 local nearest = sections.register(hierarchy, 8, 8)
 assert(nearest.label == 'Nearest' and nearest.key ~= direct.key, 'Sibling level-2 defaults are independent')
+-- Cursor lookup shares a scan across rows and caches invalid scans too.
+local get_lines, reads = vim.api.nvim_buf_get_lines, 0
+vim.api.nvim_buf_get_lines = function(...)
+  reads = reads + 1
+  return get_lines(...)
+end
+assert(sections.at(hierarchy, 2).key == direct.key)
+assert(sections.at(hierarchy, 5).key == direct.key and reads == 1)
+local heading = get_lines(hierarchy, 6, 7, false)[1]
+vim.api.nvim_buf_set_lines(hierarchy, 6, 7, false, { (heading:gsub('ocp:child', 'ocp:alone')) })
+assert(sections.at(hierarchy, 2) == nil and reads == 2, 'Invalid edits disable navigation')
+assert(sections.at(hierarchy, 5) == nil and reads == 2, 'Do not rescan unchanged invalid notes')
+assert(not pcall(sections.saved, hierarchy), 'Explicit identity reads must retain duplicate errors')
+vim.api.nvim_buf_set_lines(hierarchy, 6, 7, false, { heading })
+local after_error = reads
+assert(sections.at(hierarchy, 7).id == 'child' and reads == after_error + 1, 'Recover after marker repair')
+assert(sections.at(other, 4).key ~= first.key and reads == after_error + 2, 'Do not reuse another document scan')
+vim.api.nvim_buf_get_lines = get_lines
 vim.cmd('qa!')

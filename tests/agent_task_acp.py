@@ -94,12 +94,12 @@ for line in sys.stdin:
     elif method == 'session/new':
         model, effort = 'gpt-6.1', 'high'
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
+        assert scenario.startswith('section-navigation-') or scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
         if scenario in ('reset-failure', 'clear-delegate-failure') or os.environ.get('HANDOFF_CASE') == 'newfailure':
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if scenario in ('tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid())
+        if scenario.startswith('section-navigation-') or scenario in ('tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid())
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)

@@ -61,6 +61,38 @@ if vim.env.ACP_SCENARIO:find('tab-', 1, true) == 1 then
   tab_checks.setup()
   plan_window = vim.api.nvim_get_current_win()
 end
+if vim.env.ACP_SCENARIO:find('duplicate-', 1, true) == 1 then
+  local api = vim.api
+  local plan = api.nvim_get_current_buf()
+  local lines = { '## First <!-- ocp:duplicate -->',
+    '- [ ] Assigned <!-- agent-task:' .. string.rep('a', 32) .. ' -->',
+    '### Second <!-- ocp:duplicate -->', 'body' }
+  if vim.env.ACP_SCENARIO == 'duplicate-open' then
+    assert(module.start() == nil, 'Unassigned notes start without a chat')
+  end
+  api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+  local chat = assert(vim.env.ACP_SCENARIO == 'duplicate-start' and module.start() or module.open(),
+    'Duplicate markers must retain the default editor')
+  wait_for(function() return chat.acp_connection:is_connected() end)
+  assert(api.nvim_get_current_win() == plan_window and chat._cockpit.editor == plan_window)
+  assert(#api.nvim_list_tabpages() == 1)
+  if vim.env.ACP_SCENARIO == 'duplicate-start' then
+    assert(table.concat(messages, '\n'):find('Duplicate ocp ID', 1, true),
+      'Startup must retain the existing saved-section diagnostic')
+  end
+  local notices = #messages
+  for _ = 1, 3 do
+    for row = 1, #lines do
+      api.nvim_win_set_cursor(plan_window, { row, 0 })
+      api.nvim_exec_autocmds('CursorMoved', { buffer = plan })
+    end
+  end
+  assert(#messages == notices, 'Cursor tracking must fail closed without notification spam')
+  assert(vim.deep_equal(api.nvim_buf_get_lines(plan, 0, -1, false), lines))
+  assert(#chat._cockpit.queue == 0 and chat._cockpit.plan_scope == nil)
+  vim.cmd('qa!')
+  return
+end
 local chat = assert(vim.env.ACP_SCENARIO == 'restart-resume' and module.start() or module.open())
 if vim.env.ACP_SCENARIO == 'restart-resume' then
   assert(#vim.api.nvim_list_tabpages() == 4, 'Normal startup must restore section tabs without selecting or resending')
@@ -149,6 +181,11 @@ if scenario == 'tab-usage' then
 end
 if tab_checks then
   tab_checks.check(module, chat, keys, wait_for)
+  vim.cmd('qa!')
+  return
+end
+if scenario:find('section-navigation-', 1, true) == 1 then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_section_navigation.lua')(module, chat, keys, wait_for)
   vim.cmd('qa!')
   return
 end

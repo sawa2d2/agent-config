@@ -1,5 +1,6 @@
 -- Conversation identities belong to Markdown sections, independently of tasks.
 local M = {}
+local cursor_scan
 
 local function scan(buffer)
   local lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
@@ -58,6 +59,21 @@ function M.saved(buffer)
     if section.id then table.insert(saved, identify(buffer, section)) end
   end
   return saved
+end
+
+-- Cursor navigation fails closed on ambiguous notes. Reuse both successful and
+-- failed scans until the buffer changes; explicit saved/register calls still
+-- report malformed identities to the user.
+function M.at(buffer, row)
+  local tick = vim.api.nvim_buf_get_changedtick(buffer)
+  if not cursor_scan or cursor_scan.buffer ~= buffer or cursor_scan.tick ~= tick then
+    local ok, _, owners = pcall(scan, buffer)
+    cursor_scan = { buffer = buffer, tick = tick, owners = ok and owners or nil }
+  end
+  if not cursor_scan.owners then return nil end
+  local section = cursor_scan.owners[row]
+  if section and not section.id then return nil end
+  return identify(buffer, section or { title = 'Default' })
 end
 
 function M.register(buffer, first, last)

@@ -5,6 +5,23 @@ local conversations = {}
 local serial = 0
 local routes = {}
 local default_chat
+local internal_tab_switch = false
+local cursor_sections = {}
+local function select_tab(tab)
+  internal_tab_switch = true
+  vim.api.nvim_set_current_tabpage(tab)
+  internal_tab_switch = false
+end
+
+local function cursor_section(window)
+  if not vim.api.nvim_win_is_valid(window) or vim.api.nvim_win_get_buf(window) ~= plan_buffer then return end
+  local section = require('agent_config_sections').at(plan_buffer, vim.api.nvim_win_get_cursor(window)[1])
+  return section and section.key
+end
+
+local function remember_cursor(window)
+  cursor_sections[window] = cursor_section(window) or false
+end
 local function pending(target)
   local queue = target._cockpit.queue
   return #queue - (queue[1] and queue[1].state == 'Sending' and 1 or 0)
@@ -292,7 +309,7 @@ function M.stage(source)
     -- buffer has not yielded to the user; subsequent input is never cleared.
     require('agent_config_input').clear(successor)
   end
-  vim.api.nvim_set_current_tabpage(tab)
+  select_tab(tab)
   if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
   return successor
 end
@@ -306,7 +323,7 @@ function M.activate(source, successor)
   successor._cockpit.label = source._cockpit.label
   source._cockpit.label = (source._cockpit.label or 'Source') .. ' (retained)'
   if vim.api.nvim_get_current_tabpage() == source._cockpit.tab then
-    vim.api.nvim_set_current_tabpage(successor._cockpit.tab)
+    select_tab(successor._cockpit.tab)
     vim.api.nvim_set_current_win(successor._cockpit.editor)
   end
 end
@@ -316,6 +333,53 @@ local function setup_plan()
     plan_buffer = vim.api.nvim_get_current_buf()
     require('agent_config_plan').setup(plan_buffer)
     require('agent_config_continuation').plan_watch(plan_buffer, workspace)
+    remember_cursor(vim.api.nvim_get_current_win())
+    vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
+      buffer = plan_buffer,
+      callback = function(event)
+        local window = vim.api.nvim_get_current_win()
+        local source = active()
+        if not source or window ~= source._cockpit.editor then return end
+        local ok, key = pcall(cursor_section, window)
+        if not ok then cursor_sections[window] = nil; return end
+        key = key or false
+        local previous = cursor_sections[window]
+        cursor_sections[window] = key
+        if event.event ~= 'CursorMoved' or vim.fn.mode() ~= 'n' then return end
+        if previous == nil or previous == key then return end
+        local target = routes[key]
+        if not target or target == source or not vim.api.nvim_buf_is_valid(target.bufnr) or
+            not vim.api.nvim_tabpage_is_valid(target._cockpit.tab) or
+            not vim.api.nvim_win_is_valid(target._cockpit.editor) or
+            vim.api.nvim_win_get_buf(target._cockpit.editor) ~= plan_buffer then return end
+        local position = vim.api.nvim_win_get_cursor(window)
+        select_tab(target._cockpit.tab)
+        vim.api.nvim_set_current_win(target._cockpit.editor)
+        vim.api.nvim_win_set_cursor(target._cockpit.editor, position)
+        remember_cursor(target._cockpit.editor)
+      end,
+    })
+    vim.api.nvim_create_autocmd('TabEnter', {
+      callback = function()
+        local target = active()
+        if not target then return end
+        local editor = target._cockpit.editor
+        if not editor or not vim.api.nvim_win_is_valid(editor) or
+            vim.api.nvim_win_get_buf(editor) ~= plan_buffer then return end
+        if not internal_tab_switch and vim.fn.mode() == 'n' then
+          local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
+          if not ok then notify(tostring(sections)); return end
+          for _, section in ipairs(sections) do
+            if routes[section.key] == target then
+              vim.api.nvim_win_set_cursor(editor, { section.row, 0 })
+              break
+            end
+          end
+        end
+        -- TabEnter can produce a later CursorMoved; it is not a boundary crossing.
+        remember_cursor(editor)
+      end,
+    })
     vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufWritePost' }, {
       buffer = plan_buffer,
       callback = function()
@@ -609,6 +673,7 @@ function M.open(fresh, section_key, resume_origin)
   })
   vim.cmd('lcd ' .. vim.fn.fnameescape(workspace))
   vim.api.nvim_set_current_win(editor)
+  remember_cursor(editor)
   return chat
 end
 
@@ -636,7 +701,7 @@ function M.focus_origin(identity)
   end
   local existing, tab = origin_chat(identity)
   if existing then
-    vim.api.nvim_set_current_tabpage(tab)
+    select_tab(tab)
     vim.api.nvim_set_current_win(existing.ui.winnr)
     return existing
   end
@@ -690,7 +755,7 @@ function M.start()
       end
     end
   end
-  vim.api.nvim_set_current_tabpage(chat._cockpit.tab)
+  select_tab(chat._cockpit.tab)
   vim.api.nvim_set_current_win(chat._cockpit.editor)
   return chat
 end
@@ -707,7 +772,7 @@ function M.route(buffer, first, last)
   routes[section.key] = target
   if not section.id then default_chat = target end
   target._cockpit.label = section.label or section.title
-  vim.api.nvim_set_current_tabpage(target._cockpit.tab)
+  select_tab(target._cockpit.tab)
   vim.api.nvim_win_set_buf(target._cockpit.editor, buffer)
   vim.api.nvim_set_current_win(target._cockpit.editor)
   vim.cmd('redrawtabline')
