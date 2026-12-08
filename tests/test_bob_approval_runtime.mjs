@@ -1,5 +1,5 @@
 // Opt-in integration with the installed, digest-verified Bob 2.1.0 bundle.
-// Usage: node tests/test_bob_approval_runtime.mjs /absolute/path/to/bob [--baseline]
+// Usage: node tests/test_bob_approval_runtime.mjs /absolute/path/to/bob
 // Optional GFINISH_TEST_EXECUTABLE checks its approval gate, stopping at the
 // fixture's missing origin (no merge, remote, installation or settings changes).
 // Authentication/model/storage are fixture boundaries; prompt preparation,
@@ -12,16 +12,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { registerHooks } from 'node:module';
-import { adaptApprovalPrompt, registerApprovalAdapter } from '../lib/bob_approval.mjs';
-
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const entry = fs.realpathSync(process.argv[2]);
-const baseline = process.argv.includes('--baseline');
-const source = fs.readFileSync(entry, 'utf8');
-assert.throws(() => adaptApprovalPrompt(source + '\n'), /unsupported Bob bundle/);
-const url = baseline ? pathToFileURL(entry).href : registerApprovalAdapter(entry);
+const source = fs.readFileSync(entry);
+assert.equal(createHash('sha256').update(source).digest('hex'),
+  'aacb0eb6541cf9a79a778d39a884cf2e8aca34d379c1bc223a9f8a802f10f2d2', 'This fixture requires the reviewed Bob 2.1.0 bundle');
+const url = pathToFileURL(entry).href;
 // Suppress ONLY the CLI bootstrap, expose actual classes for an isolated host.
-// nextLoad runs the production guard/transform first in the adapted run.
 registerHooks({ load(target, context, nextLoad) {
   const loaded = nextLoad(target, context);
   if (target !== url) return loaded;
@@ -41,30 +38,6 @@ process.env.AGENT_APPROVAL_DIR = markers;
 const git = (...args) => execFileSync('git', args, { stdio: 'pipe' });
 const markerName = path => createHash('sha256').update(path).digest('hex');
 try {
-  // Unknown/native entrypoints keep literal argv and their original exit code.
-  const nativeDir = join(temp, 'native');
-  fs.mkdirSync(nativeDir);
-  const native = join(nativeDir, 'bob');
-  fs.writeFileSync(native, '#!/bin/sh\nprintf \'%s\\n\' "$@"\nexit 23\n', { mode: 0o755 });
-  function checkFallback() {
-    const fallback = spawnSync(process.env.BOB_TEST_BASH || 'bash', [join(root, 'bin/bob'), 'two words', '$a'], { encoding: 'utf8',
-      env: { ...process.env, CODEX_HOME: join(temp, 'codex'), PATH: `${nativeDir}:${dirname(process.execPath)}:/usr/bin:/bin` } });
-    assert.equal(fallback.status, 23);
-    assert.equal(fallback.stdout, 'two words\n$a\n');
-    assert.match(fallback.stderr, /raw approval adaptation unavailable; starting original Bob/);
-    return fallback.stderr;
-  }
-  checkFallback(); // Alternate native executable, no npm package.
-  const pkgDir = join(temp, 'package');
-  fs.mkdirSync(join(pkgDir, 'dist'), { recursive: true });
-  fs.renameSync(native, join(pkgDir, 'dist/bob.js'));
-  fs.symlinkSync(join(pkgDir, 'dist/bob.js'), native);
-  const pkg = { name: '@ibm/bob', version: '2.1.1', releaseCommit: '8afc0007b9b524c0700762ab7d9420972ae60b03' };
-  fs.writeFileSync(join(pkgDir, 'package.json'), JSON.stringify(pkg));
-  assert.match(checkFallback(), /unsupported Bob entry\/version/);
-  pkg.version = '2.1.0';
-  fs.writeFileSync(join(pkgDir, 'package.json'), JSON.stringify(pkg));
-  assert.match(checkFallback(), /unsupported Bob bundle/);
   fs.mkdirSync(repo);
   git('-C', repo, 'init', '-q', '-b', 'main');
   git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'base');
@@ -118,25 +91,19 @@ try {
   // Exercise Bob's real /clear implementation and Enter/trailing-space parser.
   await session.newTask();
   assert.equal(session.getActiveTaskId(), 'after-clear');
-  const submitted = KPr({ char: '', key: { return: true }, input: '$a ', cursor: 3 });
-  assert.deepEqual(submitted, { commandId: 'submit', result: { type: 'submit', prompt: '$a' } });
-  // Bob can omit command hooks (e.g. global hooks disabled). Explicit human
-  // approval must still reach the Git execution fence, without granting any
-  // other prompt, serialized metadata or model output that authority.
+  const submitted = KPr({ char: '', key: { return: true }, input: 'A ', cursor: 2 });
+  assert.deepEqual(submitted, { commandId: 'submit', result: { type: 'submit', prompt: 'A' } });
+  assert.equal((await check(submitted.result.prompt, wt)).prompt, 'A');
+  await check(`A "${other}"`, other);
+  await check('A', null, { directory: repo });
+  for (const prompt of ['Please merge A', '"A"', 'A merge', `A "${other}" merge`, '/a']) await check(prompt, null);
+  await check('$other', null);
+  await check('ordinary request', null, { mask: 'A' });
+  const expanded = await check('$a', null);
+  assert.match(expanded.prompt, /^Load the following skills before answering/);
   hooksEnabled = false;
-  await check(submitted.result.prompt, wt);
-  for (const prompt of ['$a ', '/a', '/a ', '   $a', '$a\t']) await check(prompt, wt);
-  await check(`$a "${other}"`, other);
-  for (const prompt of ['"$a"', 'please $a', '> $a', '```\n$a\n```', '$a-extra', '$other',
-    `$a "${repo}"`, '$a unknown-target', `$a "${wt}" "${other}"`]) await check(prompt, null);
-  await check('$a', null, { directory: repo });
-  await check('ordinary request', null, { mask: '$a' });
-  const expansion = await session.preparePrompt('$a');
-  await check(expansion.userMessage, null);
-  for (const meta of [{ mask: '$a' }, JSON.parse(JSON.stringify(expansion.meta))]) {
-    await assert.rejects(manager.submitTurn(state.rootTaskId, { userMessage: expansion.userMessage, meta }), /isolated test: stop before model/);
-    assert.deepEqual(fs.readdirSync(markers), []);
-  }
+  await check('A', null);
+  hooksEnabled = true;
   if (process.env.GFINISH_TEST_EXECUTABLE) {
     assert.equal(git('-C', repo, 'remote').toString().trim(), '');
     const finish = directory => spawnSync(process.env.GFINISH_TEST_EXECUTABLE, ['-y', '-m', 'isolated gate check'], {
@@ -145,7 +112,7 @@ try {
     const denied = finish(wt);
     assert.equal(denied.status, 1);
     assert.match(denied.stderr, /gfinish: an agent needs/);
-    await check('$a ', wt);
+    await check('A', wt);
     const accepted = finish(wt);
     assert.equal(accepted.status, 1);
     assert.doesNotMatch(accepted.stderr, /gfinish: an agent needs/);
@@ -153,33 +120,13 @@ try {
     assert.match(finish(other).stderr, /gfinish: an agent needs/);
     assert.deepEqual(fs.readdirSync(markers), [markerName(wt)]);
     assert.equal(git('-C', wt, 'rev-parse', 'HEAD').toString(), git('-C', repo, 'rev-parse', 'HEAD').toString());
-    console.log('PASS: actual gfinish rejects absent/wrong-worktree approval; explicit $a passes the gate and stops at missing fixture origin, no merge');
+    const expired = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    fs.utimesSync(join(markers, markerName(wt)), expired, expired);
+    assert.match(finish(wt).stderr, /gfinish: an agent needs/);
+    console.log('PASS: actual gfinish rejects absent, expired and wrong-worktree approval; explicit A passes the gate and stops at missing fixture origin, no merge');
     await check('ordinary request', null);
   }
-  hooksEnabled = true;
-  const prepared = await session.preparePrompt('$a');
-  assert.equal(prepared.meta.mask, '$a');
-  assert.match(prepared.userMessage, /^Load the following skills before answering\./);
-  assert(prepared.userMessage.includes(skill.trim()), 'a skill content preserved');
-  // Baseline intentionally fails here: Bob expands $a before its prompt hook.
-  assert.equal((await check('$a', wt)).prompt, '$a');
-  for (const prompt of ['/a', '   $a', `$a "${wt}" keep checks`, `$a test-approval don't skip checks`, `/a "${wt}" $other`]) {
-    assert.equal((await check(prompt, wt)).prompt, prompt);
-  }
-  await check(`$a "${other}"`, other); // Never approve the current tree instead.
-  for (const prompt of ['"$a"', 'please $a', '> $a', '```\n$a\n```', '    $a', '$a-extra', '$other',
-    prepared.userMessage, `$a "${repo}"`, '$a unknown-target', `$a "${wt}" "${other}"`]) {
-    await check(prompt, null);
-  }
-  await check('$a', null, { directory: repo });
-  await check('ordinary request', null, { mask: '$a' });
-  // Serialized/display metadata must not acquire the in-memory provenance.
-  for (const meta of [{ mask: '$a' }, JSON.parse(JSON.stringify(prepared.meta))]) {
-    await assert.rejects(manager.submitTurn(state.rootTaskId, { userMessage: prepared.userMessage, meta }), /isolated test: stop before model/);
-    assert.deepEqual(fs.readdirSync(markers), []);
-    assert.equal(JSON.parse(fs.readFileSync(capture, 'utf8')).prompt, prepared.userMessage);
-  }
-  console.log('PASS: installed /clear → Enter → sendPrompt → preparePrompt → submitTurn/runTurn → applyInput; markers with/without hooks, exact targets, expansion and rejection controls');
+  console.log('PASS: native Bob /clear, Enter, submit and command hook; A, target isolation, prose, $a expansion and disabled hooks');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

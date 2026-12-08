@@ -58,9 +58,6 @@ function M.extract(text)
       end
       if value then
         value = vim.trim(value)
-        -- Canonical approval *draft* only; authorization still needs submission.
-        local merge = lower:find('merge', 1, true) or line:find('マージ', 1, true)
-        if merge and (value == 'Approved' or value == 'A') then value = 'approved' end
         if value ~= '' then
           if candidate and candidate ~= value then return nil end
           candidate = value

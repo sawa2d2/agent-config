@@ -220,7 +220,7 @@ exact ocp_origin. When present, use agent-task action with JSON on stdin:
 "category":"decision","request":"Exact decision/action requested"}}.
 Categories: merge, permission, decision, verification, manual. Optional structured reply:
 reply.target is EXACT_ORIGIN; reply.content is the literal user-selectable response.
-Merge content starts with literal $a and a quoted exact absolute worktree path,
+Merge content consists of literal A and a quoted exact absolute worktree path,
 also stored in reply.worktree. Permission content identifies reply.task. Decisions
 show actual choices; verification names actual checks/results, never blanket approval.
 Complete executable preparation, changes and verification within existing authorization

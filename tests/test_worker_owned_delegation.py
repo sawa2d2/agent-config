@@ -301,7 +301,7 @@ class WorkerOwned(unittest.TestCase):
 
     def test_merge_registration_without_current_independent_verdict(self):
         self.review_fixture()
-        reply = dict(target=str(self.origin), content='$a "' + str(self.repo) + '"', worktree=str(self.repo))
+        reply = dict(target=str(self.origin), content='A "' + str(self.repo) + '"', worktree=str(self.repo))
         original_review = self.worker['notifications'][0]['review']
         for verdict in (None, 'changes-required', 'stale'):
             with self.subTest(verdict=verdict):
@@ -320,7 +320,7 @@ class WorkerOwned(unittest.TestCase):
 
     def test_merge_delivery_without_current_independent_verdict(self):
         self.review_fixture()
-        reply = dict(target=str(self.origin), content='$a "' + str(self.repo) + '"', worktree=str(self.repo))
+        reply = dict(target=str(self.origin), content='A "' + str(self.repo) + '"', worktree=str(self.repo))
         item = self.action(dict(op='set', worker=self.identity, title='Exact merge', category='merge',
                                 request='Approve this exact reviewed change', reply=reply))
         subprocess.run(['git', '-C', str(self.repo), 'commit', '--allow-empty', '-qm', 'Changed commit'], check=True)
@@ -339,7 +339,7 @@ class WorkerOwned(unittest.TestCase):
         self.assertEqual(self.received(), 1)
 
     def test_merge_registration_rejects_wrong_worktree_without_review(self):
-        reply = dict(target=str(self.origin), content='$a "' + str(self.base) + '"', worktree=str(self.base))
+        reply = dict(target=str(self.origin), content='A "' + str(self.base) + '"', worktree=str(self.base))
         result = subprocess.run([str(ROOT / 'bin/agent-task'), 'action'],
             input=json.dumps(dict(origin=str(self.origin), op='set', worker=self.identity,
                 title='Wrong target', category='merge', request='Approve', reply=reply)),

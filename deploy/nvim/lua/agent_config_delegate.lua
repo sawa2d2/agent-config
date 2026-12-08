@@ -278,7 +278,7 @@ function M.queue_send_now(target)
     notify('Queue send-now: oldest pending entry is not an unsent user message'); return
   end
   local text = vim.trim(entry.prompt)
-  if text:match('^[/$\\]') or text == 'approved' or text == 'Approved' or text == 'A' then
+  if text:match('^[/$\\]') or text == 'approved' or text == 'Approved' or text == 'A' or text:match('^A%s') then
     notify('Queue send-now: approval/control messages must wait for normal delivery'); return
   end
   if not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= entry.adapter or
@@ -512,8 +512,7 @@ function M.open(fresh, section_key, resume_origin)
             end
             return
           end
-          local command = message and message.content:match('^ ? ? ?([/$]a.*)')
-          if command and (command == '/a' or command == '$a' or command:match('^[/$]a%s')) then
+          if message.content:match('^ ? ? ?A%s*$') or message.content:match('^ ? ? ?A "') then
             local result = vim.system({ vim.env.HOME .. '/.local/share/agent-config/hooks/agent-approval-marker' }, {
               stdin = vim.json.encode({ prompt = message.content, cwd = workspace }), text = true,
               env = { AGENT_APPROVAL_DIR = self._cockpit.approval_dir },

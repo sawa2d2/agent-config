@@ -253,7 +253,7 @@ def send(task, completion=None):
         association = ("\nPlan task identity: " + completion['id'] +
                        ". Pass `--plan-task " + completion['id'] +
                        "` to the authorized codex-delegate invocation (other agents: explicitly bind this ID). Save the plan marker first. "
-                       "Finalize only after a leading /a or $a command resolves to this assigned repository/branch, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
+                       "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
     return dict(plan_targets=[item['id'] for item in selected], content=(INTRO + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization", "default_push")},

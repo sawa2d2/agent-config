@@ -41,7 +41,7 @@ independent review and UI visibility remain available.
 Merge, Permit, Decide, Verify and Manual actions go to the exact Worker. Reuse
 the durable action records, revisions, claim/sent and resolution protocol and UI;
 legacy owner routes remain unchanged. Only genuine human answers are delivered.
-Literal leading `/a` or `$a`, the existing exact scoped approval-hook marker and
+An explicit `A` grant, the existing exact scoped approval-hook marker and
 runtime permission requirements still apply. Never synthesize or transfer a
 marker. Ambiguous identity forbids sending. An unavailable Worker exposes an
 exact recovery operation or an error without waking the Planner.

@@ -118,9 +118,21 @@ class Actions(unittest.TestCase):
                 call(False, op='set', title='Merge', category='merge', request='Review', reply=invalid)
             call(False, op='set', title='Implement', category='permission', request='Review',
                  reply=dict(target=first, content='yes'))
+            for content in ('A', 'A "/exact/worktree path"'):
+                call(False, op='set', title='Implement', category='permission', request='Review',
+                     reply=dict(target=first, task='A', content=content))
+            for content in ('A', 'A "/wrong"', 'A "/exact/worktree path" please merge', '$a "/exact/worktree path"'):
+                call(False, op='set', origin=second, title='Merge', category='merge', request='Review',
+                     reply=dict(target=second, content=content, worktree='/exact/worktree path'))
             merge = call(op='set', origin=second, title='Merge', category='merge', request='Review exact branch',
-                         reply=dict(target=second, content='$a "/exact/worktree path"', worktree='/exact/worktree path'))
-            self.assertEqual(merge['reply']['content'], '$a "/exact/worktree path"')
+                         reply=dict(target=second, content='A "/exact/worktree path"', worktree='/exact/worktree path'))
+            self.assertEqual(merge['reply']['content'], 'A "/exact/worktree path"')
+            # A pre-upgrade reply stays open until its owner registers the new command.
+            stored = Path(second + '.actions') / (merge['id'] + '.json')
+            legacy_reply = dict(merge['reply'], content='$a "/exact/worktree path"')
+            stored.write_text(json.dumps(dict(merge, reply=legacy_reply)))
+            call(False, op='claim', origin=second, id=merge['id'], reply=legacy_reply)
+            self.assertNotIn('delivery', json.loads(stored.read_text()))
             call(op='resolve', origin=second, id=merge['id'], resolution='Withdraw fixture')
             call(False, op='resolve', origin=second, id=item['id'], resolution='Wrong conversation')
             call(False, op='set', title='Invalid', category='running', request='Not user action')

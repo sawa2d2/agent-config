@@ -99,18 +99,18 @@ for repository in repositories:
         text = (home / global_path).read_text()
         references = re.findall(r'`\$HOME/([^`]+\.md)`', text)
         codex = global_path.startswith('.codex/')
-        assert len(references) == (3 if codex else 1), references
+        assert len(references) == (3 if codex else 2), references
         shared = (root / 'deploy/AGENTS.md').read_text()
         if codex:
             assert text.startswith(shared.rstrip() + '\n\n')
-            assert 'only a user message beginning with a standalone `/a` or `$a` command' in text
+            assert 'Only an explicit human `A` submission' in text
             assert 'codex-deleted-worktree.md' in text
             assert 'operations/merge-approval.md' in text
             assert 'codex-git.md' not in text
         else:
             assert text == shared
             assert '## Codex' not in text
-            assert 'merge-approval.md' not in text
+            assert 'merge-approval.md' in text
             assert 'codex-deleted-worktree.md' not in text
         for reference in references:
             installed = home / reference

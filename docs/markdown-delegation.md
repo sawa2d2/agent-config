@@ -213,7 +213,7 @@ Inspect `agent-task list` first to confirm the explicit ID. Retarget rejects bou
 or merged tasks. Re-selection never silently changes the stored repository;
 update the plan's routing block explicitly if future selections should use it.
 
-After the user sends a leading standalone `/a` or `$a` command, the finalizer uses normal
+After the user sends a worktree-scoped `A` grant, the finalizer uses normal
 `gfinish -y -m "branch summary"`, with its usual return to the primary worktree.
 The integrated dotfiles gfinish asks `agent-task finish-binding` for the explicit
 anchor ID before merging, preserving the installed gfinish interface. Its
@@ -284,7 +284,7 @@ existing target before appending. Repeating migration does not copy the same
 history twice. Unrelated explicit destinations remain unchanged.
 
 For delegated work without a plan ID, finalize with `agent-task finish` after
-explicit `/a` or `$a` approval. Its explicit launch association and verified squash
+explicit `A` approval. Its explicit launch association and verified squash
 receipt produce a worker history entry after successful gfinish, without reading
 or removing a plan item. Direct gfinish's plan-only hooks cannot record unbound
 workers. Reports, commits and pushes never append completion history. If history
@@ -661,7 +661,7 @@ loading its saved ACP session if necessary:
   stale callbacks and uncertain pending deliveries cannot claim another send.
   Decide/Verify selections are JSON response data in the existing FIFO, including
   their exact origin/action and unchanged answer. They never invoke the editor
-  approval hook or turn an answer beginning with `$a` into approval authority.
+  approval hook or turn an answer beginning with `A` into approval authority.
 - **Manual:** offer **Done**, **No longer needed**, and **Cancel** for the displayed
   human-only operation. Done accepts an optional result; No longer needed accepts
   an optional reason. Never execute shell commands or submit a registered reply.
@@ -721,11 +721,11 @@ For Merge/Permit, register `reply` as structured data; never infer a command fro
 
 ```json
 {"op":"set","origin":"/exact/origin.json","title":"Export implementation","category":"permission","request":"Implement CSV export?","reply":{"target":"/exact/origin.json","task":"CSV export","content":"Implement CSV export."}}
-{"op":"set","origin":"/exact/origin.json","title":"Merge export","category":"merge","request":"Merge the reviewed export worktree?","reply":{"target":"/exact/origin.json","worktree":"/worktrees/export task","content":"$a \"/worktrees/export task\""}}
+{"op":"set","origin":"/exact/origin.json","title":"Merge export","category":"merge","request":"Merge the reviewed export worktree?","reply":{"target":"/exact/origin.json","worktree":"/worktrees/export task","content":"A \"/worktrees/export task\""}}
 ```
 
-`reply.target` must equal the exact action origin. Merge replies require a literal
-leading `$a` and the exact absolute `reply.worktree` argument. Permission replies
+`reply.target` must equal the exact action origin. Merge replies must be exactly `A "/absolute/worktree"`
+with the quoted path equal to `reply.worktree`. Permission replies
 identify `reply.task` in the content. Decisions expose actual alternatives in the
 request and may register `candidates`; verification exposes actual operations
 and expected results for the user to check. Do not register blanket
@@ -881,13 +881,11 @@ input with a concrete next message. The shared editor recognizes explicit
 `Next user message:` / `Next message:` and Japanese equivalents (inline text
 or a following fenced block), plus quoted `Reply with` / `Respond with` and
 Japanese reply requests. Ambiguous alternatives leave the input empty. Existing
-input is preserved. The merge approval draft is `approved`; inserting it never
-submits, queues a request, or grants approval. Review or edit it, then explicitly
-submit with the normal chat keymap. Unrecognized prose does not create a draft.
-Submitting the agreed `approved` draft also grants no merge authorization under
-the current rules; merge approval requires the explicit `/a` or `$a` command.
+input and the suggested wording are preserved. Review or edit the draft, then
+explicitly submit with the normal chat keymap. Inserting a draft neither submits
+nor queues it and cannot create a merge marker.
 
-After explicit `/a` or `$a` authorization, the cockpit uses `agent-task finish`
+After explicit `A` authorization, the cockpit uses `agent-task finish`
 for finalization. Only a successful full `gfinish` return, verified squash evidence,
 and successful bound-plan completion qualify the corresponding worker for cleanup.
 The wrapper matches the launch ledger's explicit worktree and branch (and plan ID
@@ -950,7 +948,7 @@ The dotfiles shell `git fetch`/`git pull` wrapper runs reconciliation after a
 successful synchronization and before pruning. Helper absence is optional;
 helper failure is returned to the caller. Direct `command git`, `gf`, and other
 clients do not use that shell wrapper; run `agent-task reconcile` explicitly.
-A verified Web UI merge needs no new `/a` or `$a` command: reconcile reads GitHub
+A verified Web UI merge needs no new `A` command: reconcile reads GitHub
 state and archives the bound item, but never merges, pushes or deletes branches.
 The usual scoped approval-marker gate still applies when gfinish performs a merge.
 The durable receipt includes PR identity, URL, merge timestamp and commit, and
@@ -975,7 +973,7 @@ substitute for explicit worker reports. Notifications contain worker ID, state, 
 at 1000 characters and repository, plus an instruction to review report/checks
 and Git evidence and give a concrete next action. They are model input; the
 persisted worker transcript is never read or injected. Notifications never
-approve merge, archive or cleanup; explicit `/a` or `$a` approval still applies.
+approve merge, archive or cleanup; explicit `A` approval still applies.
 
 Delivery uses the same pinned-conversation FIFO as selected requests. A busy
 conversation queues the notification behind existing entries, independent of
@@ -1211,13 +1209,12 @@ it does not start a model. Reopen without `--no-llm` to reply. The common list
 uses one watcher per editor, not one per conversation, and retains the same
 explicit action IDs and resolve semantics.
 
-OCP records a leading `/a` or `$a` only when the user explicitly submits the
+OCP records an `A` grant only when the user explicitly submits the
 editor input, through the installed `agent-approval-marker` hook. Draft insertion,
 history loading and programmatic notification submission do not record approval.
 The cockpit passes the same approval directory to the hook and ACP process;
 Codex ACP can launch app-server directly without the CLI wrapper. A non-Git
-cockpit requires an explicit worktree root path (quote spaces), not a branch
-name. The existing target isolation, marker expiry and finalization protocol
+cockpit requires the exact form `A "/absolute/worktree"`. The existing target isolation, marker expiry and finalization protocol
 remain unchanged. Source updates require separately authorized installation and
 a fresh cockpit process before this path can be verified in a live session.
 

@@ -218,7 +218,7 @@ class Cockpit(unittest.TestCase):
             self.assertEqual(drafts, [['Owner unsent draft'], ['Other unsent draft']])
             self.assertFalse(list((base/'approvals').glob('*')))
             merge = action(op='set', category='merge', title='Merge', request='Exact development only',
-                           reply=dict(target=ready['origin'], worktree=str(development), content='$a "'+str(development)+'"'))
+                           reply=dict(target=ready['origin'], worktree=str(development), content='A "'+str(development)+'"'))
             self.assertEqual(submit(listed(merge), 'registered'), dict(ok=True))
             wait(lambda: len(prompts()) == 6)
             self.assertTrue((base/'approvals'/hashlib.sha256(str(development).encode()).hexdigest()).exists())

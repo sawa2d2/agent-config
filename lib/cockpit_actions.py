@@ -8,7 +8,6 @@ import re
 import subprocess
 import sys
 import time
-import shlex
 import tempfile
 import uuid
 
@@ -29,6 +28,20 @@ def read(path):
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f'Refusing symlink: {path}')
     return json.loads(path.read_text())
+
+
+def validate_approval_reply(category, reply, assigned):
+    if category == 'permission':
+        if re.fullmatch(r' {0,3}A(?: "(/[^"\r\n]*)")?[ \t]*\n?', reply['content']):
+            raise ValueError('A permission reply cannot grant merge approval')
+        return
+    worktree = reply.get('worktree')
+    if (not isinstance(worktree, str) or not Path(worktree).is_absolute()
+            or any(c in worktree for c in '"\r\n\0')
+            or reply['content'] != f'A "{worktree}"'):
+        raise ValueError('Merge reply requires A and one quoted absolute worktree target')
+    if assigned and worktree != assigned.get('worktree'):
+        raise ValueError('Merge reply must name the exact assigned worker worktree')
 
 
 def origin(request):
@@ -209,6 +222,9 @@ def command(request):
                     raise ValueError('Response changed; inspect pending delivery')
             elif not previous.get('reply') or request.get('reply') != previous['reply']:
                 raise ValueError('Reply changed; refresh before sending')
+            elif op == 'claim' and previous['category'] in ('merge', 'permission'):
+                assigned = worker(name, previous['worker']) if previous.get('worker') else None
+                validate_approval_reply(previous['category'], previous['reply'], assigned)
             expected = None if op == 'claim' else 'pending'
             deferred = (response is not None and previous['category'] == 'verification'
                         and previous.get('delivery') == 'sent'
@@ -276,14 +292,8 @@ def command(request):
                     raise ValueError('Reply target must be the exact action origin')
                 if not isinstance(reply.get('content'), str) or not reply['content'].strip():
                     raise ValueError('Explicit reply content is required')
-                if request['category'] == 'merge':
-                    parts = shlex.split(reply['content'])
-                    if (len(parts) < 2 or parts[0] != '$a' or not reply['content'].startswith('$a ')
-                            or not isinstance(reply.get('worktree'), str)
-                            or not Path(reply['worktree']).is_absolute() or parts[1] != reply['worktree']):
-                        raise ValueError('Merge reply requires leading $a and exact absolute worktree target')
-                    if worker_id and worker_execution.transferred(assigned) and reply['worktree'] != assigned['worktree']:
-                        raise ValueError('Merge reply must name the exact assigned worker worktree')
+                if request['category'] in ('merge', 'permission'):
+                    validate_approval_reply(request['category'], reply, assigned if worker_id else None)
                 if request['category'] == 'permission':
                     if not isinstance(reply.get('task'), str) or not reply['task'].strip() or reply['task'] not in reply['content']:
                         raise ValueError('Permission reply must identify its explicit task')

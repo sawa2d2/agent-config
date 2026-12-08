@@ -36,7 +36,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       const items=()=> ['decision','verification','manual','merge','permission'].map(category=> ({
         id:category, revision, category, title:category, owner:'Planner', request:'Review <script>literal</script>',
         candidates:category==='decision'?['CSV']:[],
-        ...(category==='merge'?{reply:{content:'$a "/exact/worktree"'}}:{}),
+        ...(category==='merge'?{reply:{content:'A "/exact/worktree"'}}:{}),
         ...(category==='verification'&&deferred?{delivery:'sent',response:'I will do it now'}:{})
       }));
       await page.route('**/api', async route => {
@@ -79,7 +79,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await page.getByText('No registered approval; send unavailable.',{exact:true}).waitFor();
       assert.equal(await page.getByRole('button',{name:'Send registered approval',exact:true}).count(),0);
       await select('merge');
-      assert.equal(await page.locator('pre').textContent(),'$a "/exact/worktree"');
+      assert.equal(await page.locator('pre').textContent(),'A "/exact/worktree"');
       assert.equal(await page.locator('textarea').count(),0);
       await page.getByRole('button',{name:'Send registered approval',exact:true}).click(); await finish();
       assert.deepEqual(writes.at(-1),{op:'submit',id:'merge',revision:'r2',choice:'registered',answer:''});

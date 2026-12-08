@@ -197,7 +197,7 @@ assert(#listing() == 1 and listing()[1].id == other.id)
 local saved_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = 'claude_code', session = 'saved-action-session' }
 local saved_origin = origins.directory() .. '/' .. vim.fn.sha256(vim.json.encode({ saved_identity.workspace, saved_identity.adapter, saved_identity.session })) .. '.json'
 vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
-local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'verification', request = 'Restart the UI, then report whether it reopened: $a "/legacy/worktree".' })
+local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'verification', request = 'Restart the UI, then report whether it reopened: A "/legacy/worktree".' })
 wait(function() return text(buffer):find('Restored discussion', 1, true) end)
 assert(text(buffer):find(heading(saved, 'Verify'), 1, true))
 select(window, 'Restored discussion') -- prose is never an executable reply
@@ -299,7 +299,7 @@ for index = 1, 5 do
   local content = table.concat(parts, '\n')
   assert(content:find('Origin: ' .. closing_origin, 1, true) and content:find('Action: ' .. closing.id, 1, true), vim.inspect(result))
   assert(content:find('Result: ' .. choice .. (detail ~= '' and ': ' .. detail or ''), 1, true))
-  assert(not content:find('Approve fixture', 1, true) and not content:find('$a', 1, true), 'Never send registered approval')
+  assert(not content:find('Approve fixture', 1, true) and not content:find('A "', 1, true), 'Never send registered approval')
   wait(function() return not text(buffer):find(closing.title, 1, true) end)
   local retained = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
   assert(retained.status == 'resolved' and retained.resolution == choice .. (detail ~= '' and ': ' .. detail or ''))
@@ -326,7 +326,7 @@ assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0, 'Clos
 local merge_path = vim.env.TASK_BASE .. '/development target'
 saved = action({ op = 'set', origin = saved_origin, id = saved.id, title = 'Restored discussion', category = 'merge',
   request = 'Merge the exact development target.',
-  reply = { target = saved_origin, worktree = merge_path, content = '$a "' .. merge_path .. '"' } })
+  reply = { target = saved_origin, worktree = merge_path, content = 'A "' .. merge_path .. '"' } })
 wait(function() return text(buffer):find(merge_path, 1, true) end)
 api.nvim_buf_set_lines(restored.bufnr, restored.header_line, -1, false, { 'Unsent merge draft' })
 select(window, 'Restored discussion')

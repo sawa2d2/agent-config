@@ -91,13 +91,13 @@ class Headless(unittest.TestCase):
         count = 0
         for category, choice, answer, extra in (
             ('decision', 'candidate', 'Literal', dict(candidates=['Literal'])),
-            ('decision', 'other', '$a /not-an-approval', {}),
+            ('decision', 'other', 'A /not-an-approval', {}),
             ('verification', 'verify-defer', '', {}),
             ('verification', 'verify-worked', '', {}),
             ('manual', 'manual-done', 'Checked', {}),
             ('manual', 'manual-unneeded', '', {}),
             ('permission', 'registered', '', dict(reply=dict(target=str(self.origin), task='fixture', content='Implement fixture only'))),
-            ('merge', 'registered', '', dict(reply=dict(target=str(self.origin), worktree=str(self.repo), content='$a "'+str(self.repo)+'"'))),
+            ('merge', 'registered', '', dict(reply=dict(target=str(self.origin), worktree=str(self.repo), content='A "'+str(self.repo)+'"'))),
         ):
             item = self.create(category, **extra)
             row = self.row(item)
@@ -117,7 +117,7 @@ class Headless(unittest.TestCase):
                 self.wait(lambda: self.received() == count)
         records = (self.base/'received').read_text().splitlines()
         self.assertTrue(records[1].startswith('Action Required user response (data;'))
-        self.assertEqual(records[-1], '$a "'+str(self.repo)+'"')
+        self.assertEqual(records[-1], 'A "'+str(self.repo)+'"')
         self.assertTrue(all(i['status'] == 'open' for i in self.action(dict(op='list'))))
 
     def test_stale_route_busy_disconnected_and_uncertain(self):
@@ -146,7 +146,7 @@ class Headless(unittest.TestCase):
     def test_planner_unavailable_without_claim_or_approval(self):
         for category in ('decision', 'verification', 'manual', 'permission', 'merge'):
             reply = (dict(target=str(self.origin), task='fixture', content='Implement fixture') if category=='permission'
-                     else dict(target=str(self.origin), worktree=str(self.repo), content='$a "'+str(self.repo)+'"') if category=='merge' else None)
+                     else dict(target=str(self.origin), worktree=str(self.repo), content='A "'+str(self.repo)+'"') if category=='merge' else None)
             item = self.action(dict(op='set', category=category, title='Planner', request='Exact request', reply=reply))
             choice = {'decision':'other', 'verification':'verify-worked', 'manual':'manual-done'}.get(category, 'registered')
             self.assertEqual(self.submit(self.row(item), choice, 'Answer' if category=='decision' else '')['code'], 'unavailable')

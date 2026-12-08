@@ -123,17 +123,9 @@ Installed by `./install` (`scripts/`):
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
   preserving other explicit values. To clear an existing task limit and resume
   immediately, run `bob chat --resume latest --max-cost 0`.
-- Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), [`/a` or `$a` merge approval](deploy/operations/merge-approval.md) marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
+- Hooks (`install-agent-hooks`): tmux window status (`agent-tmux-status`), [`A` merge approval](deploy/operations/merge-approval.md) marker (`agent-approval-marker`), handoff suggestions and rtk output compression. Standalone hook executables are copied to `~/.local/share/agent-config/hooks/`, so deleting the source worktree does not break installed hooks. `--codex-only` updates only Codex settings and its required executables.
 
-After an authorized install, discover the `a` skill with `$a TARGET` in
-Codex (or select `a` through `/skills`) and Bob, or `/a TARGET` in Claude.
-The Bob wrapper preserves leading approval commands across skill expansion
-for the verified Node 24 / Bob 2.1.0 build; see the
-[compatibility boundary and checks](deploy/operations/merge-approval.md).
-Codex does not register a custom bare `/a` slash entry. The hook recognizes
-the command text; skill installation supplies discovery/completion. Neither
-candidate registration nor installed hook copies change until deployment.
-See [approval syntax and target isolation](deploy/operations/merge-approval.md).
+Send `A` in the intended development worktree, or `A "/absolute/worktree"` from the cockpit. See [merge approval](deploy/operations/merge-approval.md).
 
 Further documentation:
 
@@ -224,7 +216,7 @@ as trusted in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). Existi
 settings are preserved. Workers start with `--sandbox danger-full-access` and
 `--ask-for-approval on-request`: this disables the Codex sandbox for the whole
 worker session while retaining approval requests. It does not authorize merges;
-the explicit `/a` or `$a` requirement and approval marker remain. Existing user
+the explicit `A` requirement and approval marker remain. Existing user
 permission to commit/push verified development-branch changes carries over without
 another conversational confirmation; runtime approval requirements still apply.
 The coordinator retains its existing permissions, so its shared `.git` launch or

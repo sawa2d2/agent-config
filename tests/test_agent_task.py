@@ -298,9 +298,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                         'user.email=test@example.com', 'commit', '-qm', 'base', '--allow-empty'], check=True)
         subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-qb', 'feat/approval',
                         str(self.base / 'development target')], check=True, capture_output=True)
-        hook = self.base / '.local/share/agent-config/hooks/agent-approval-marker'
-        hook.parent.mkdir(parents=True)
-        hook.symlink_to(ROOT / 'scripts/agent-approval-marker')
+        self.stage_approval_hook()
         self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'action-approvals')
         self.headless_nvim([('codex', 'actions')])
 
@@ -383,19 +381,23 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_live_input_queue(self):
         self.headless_nvim([('bob', 'live-input')])
 
+    def stage_approval_hook(self):
+        hook = self.base / '.local/share/agent-config/hooks/agent-approval-marker'
+        hook.parent.mkdir(parents=True)
+        hook.symlink_to(ROOT / 'scripts/agent-approval-marker')
+
     def test_approval_submission(self):
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Test', '-c',
                         'user.email=test@example.com', 'commit', '-qm', 'base', '--allow-empty'], check=True)
         target = self.base / 'development target'
         subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-qb', 'feat/approval', str(target)], check=True)
-        hook = self.base / '.local/share/agent-config/hooks/agent-approval-marker'
-        hook.parent.mkdir(parents=True)
-        hook.symlink_to(ROOT / 'scripts/agent-approval-marker')
+        self.stage_approval_hook()
         self.env.pop('AGENT_APPROVAL_DIR', None)
         self.env.pop('XDG_RUNTIME_DIR', None)
         self.headless_nvim([('codex', 'approval')])
 
     def test_next_message_draft(self):
+        self.stage_approval_hook()
         self.headless_nvim([(agent, 'next-message') for agent in ('bob', 'claude', 'codex')])
 
     def test_input_protection(self):
@@ -532,7 +534,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
                 if scenario == 'approval':
-                    expected_prompts = 10
+                    expected_prompts = 9
                 if scenario == 'next-message':
                     expected_prompts = 8
                 if scenario == 'model-resume':

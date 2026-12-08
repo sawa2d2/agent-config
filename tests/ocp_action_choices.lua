@@ -50,7 +50,7 @@ api.nvim_buf_set_lines(second.bufnr, second.header_line, -1, false, { 'Other dra
 local ui_select, ui_input = vim.ui.select, vim.ui.input
 for index = 1, 8 do
   local verification = index <= 3
-  local approval_text = '$a "' .. vim.env.TASK_BASE .. '/development target"'
+  local approval_text = 'A "' .. vim.env.TASK_BASE .. '/development target"'
   local candidates = verification and { 'It worked', 'I will do it now' } or { index == 4 and approval_text or 'CSV', 'JSON' }
   if index >= 7 then candidates = {} end
   local item = action({ op = 'set', origin = origin, title = 'Choice fixture ' .. index,

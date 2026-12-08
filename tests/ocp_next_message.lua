@@ -26,9 +26,9 @@ local function write(value)
   api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, vim.split(value, '\n', { plain = true }))
 end
 local expected = { 'Inspect the worker diff', 'approved', 'My existing draft 日本語',
-  'Review tests\nthen explain the result', '', '', 'approved', '' }
+  'Review tests\nthen explain the result', '', '', 'A', '' }
 for number = 1, #expected do
-  -- Only the last turn explicitly submits the agreed approved draft. All earlier
+  -- Only the last turn explicitly submits the A draft in the default-branch fixture. All earlier
   -- suggestions are overwritten by a different, deliberate user request.
   if number ~= 8 then write('Draft request ' .. number) end
   submit()
@@ -42,10 +42,10 @@ for number = 1, #expected do
   assert(#chat._cockpit.queue == 0, 'Prefilling must not queue approval')
   assert(not chat._cockpit.sending)
   local markers = vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true)
-  assert(#markers == 0, 'Draft insertion and legacy approved text must never authorize merge')
+  assert(#markers == 0, 'The default-branch fixture must never receive a marker')
 end
 local sent = prompts()
 for number, parts in ipairs(sent) do
-  local expected_prompt = number == 8 and 'approved' or 'Draft request ' .. number
+  local expected_prompt = number == 8 and 'A' or 'Draft request ' .. number
   assert(#parts == 1 and parts[1].text == expected_prompt, vim.inspect(parts))
 end

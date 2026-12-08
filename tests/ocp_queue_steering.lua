@@ -47,7 +47,7 @@ return function(module, chat, wait, messages)
   if case == 'steering-barriers' then
     for _, field in ipairs({ 'user_message', 'state', 'session', 'prompt' }) do
       local old = entry[field]
-      entry[field] = ({ user_message = false, state = 'Failed', session = 'changed', prompt = '$a /repo' })[field]
+      entry[field] = ({ user_message = false, state = 'Failed', session = 'changed', prompt = 'A "/repo"' })[field]
       vim.cmd('CockpitQueueSendNow')
       assert(#events('_session/steering') == 0)
       entry[field] = old

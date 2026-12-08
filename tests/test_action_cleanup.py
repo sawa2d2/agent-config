@@ -140,7 +140,7 @@ class Cleanup(unittest.TestCase):
         self.cli(dict(op='set', origin=self.owner, id=first['id'], title='Changed', category='decision', request='New question'))
         self.close(row, ok=False)
         for category in ('merge', 'permission'):
-            reply = dict(target=self.owner, content='$a "/fixture"', worktree='/fixture') if category == 'merge' else dict(
+            reply = dict(target=self.owner, content='A "/fixture"', worktree='/fixture') if category == 'merge' else dict(
                 target=self.owner, content='Permit fixture-task implementation', task='fixture-task')
             action = self.cli(dict(op='set', origin=self.owner, title='Approval', category=category,
                                    request='Outstanding approval', reply=reply))
@@ -171,7 +171,7 @@ class Cleanup(unittest.TestCase):
                     with self.subTest(category=category, registered=registered, web=web):
                         fields = {}
                         if registered:
-                            fields['reply'] = (dict(target=self.owner, content='$a "/fixture"', worktree='/fixture')
+                            fields['reply'] = (dict(target=self.owner, content='A "/fixture"', worktree='/fixture')
                                 if category == 'merge' else dict(target=self.owner,
                                     content='Permit fixture-task implementation', task='fixture-task'))
                         action = self.cli(dict(op='set', origin=self.owner, title='Approval', category=category,

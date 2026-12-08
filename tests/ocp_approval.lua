@@ -15,22 +15,20 @@ local function submit(text)
   chat:submit()
   assert(vim.wait(5000, function() return not chat.current_request end, 10))
 end
-local command = '/a "' .. target .. '"'
+local command = 'A "' .. target .. '"'
 draft(command)
 assert(#markers() == 0, 'Drafting is not approval')
 chat:add_message({ role = 'user', content = command })
 chat:submit({ auto_submit = true })
 assert(vim.wait(5000, function() return not chat.current_request end, 10))
 assert(#markers() == 0, 'Programmatic submissions must not record approval')
-for _, text in ipairs({ '"' .. command .. '"', '```\n' .. command .. '\n```', '    ' .. command, '/a', '/a feat/approval' }) do
+for _, text in ipairs({ '"' .. command .. '"', '```\n' .. command .. '\n```', '    ' .. command, 'A', command .. ' merge' }) do
   submit(text)
   assert(#markers() == 0, 'Non-command or unresolved input must not approve: ' .. text)
 end
-for _, text in ipairs({ command, '$a "' .. target .. '" merge after checks' }) do
-  submit(text)
-  assert(#markers() == 1 and vim.fn.filereadable(marker) == 1, 'Only explicit target must receive approval')
-  vim.fn.delete(marker)
-end
+submit(command)
+assert(#markers() == 1 and vim.fn.filereadable(marker) == 1, 'Only explicit target must receive approval')
+vim.fn.delete(marker)
 local sent = {}
 for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
   local event = vim.json.decode(line)
@@ -40,7 +38,7 @@ assert(sent[4][1].text == '    ' .. command, 'Code indentation must survive ACP 
 
 -- Registration/polling never approve; Enter uses the real submit hook.
 local origin = require('agent_config_progress').origin(chat)
-local reply = { target = origin, content = '$a "' .. target .. '"', worktree = target }
+local reply = { target = origin, content = 'A "' .. target .. '"', worktree = target }
 local result = vim.system({ 'agent-task', 'action' }, { text = true,
   stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Exact merge', category = 'merge',
     request = 'Merge the reviewed development target: ' .. reply.content }),
