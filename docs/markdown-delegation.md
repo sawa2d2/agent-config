@@ -800,6 +800,55 @@ The former Action Required fzf commands (`actions` and `actions-status`) and the
 tmux status/popup entry points have been removed. Unrelated fzf features remain.
 Existing user tmux configuration is not modified automatically.
 
+For workspace-scoped manual cleanup, run
+`agent-task action-popup --workspace /absolute/workspace` inside tmux. This is a
+separate curses popup, without the former fzf reply/navigation behavior. An
+optional binding example for your own tmux configuration is:
+
+```tmux
+bind-key a run-shell 'agent-task action-popup --workspace "/absolute/workspace"'
+```
+
+Replace the workspace with the exact cockpit workspace, then use **prefix+a**.
+No binding is installed or loaded automatically. Up/Down (or j/k) selects a row;
+**x** opens **Withdraw**, **Report done**, **Free-form result**, **Cancel**.
+Cancel is selected initially; Enter on Cancel or Esc changes nothing. Free-form
+result requires nonempty text; Esc cancels its input. `r` refreshes and `q` closes.
+
+Cleanup reuses durable `resolve`, checking the exact origin, ID, selected revision,
+open status and workspace under the existing per-origin lock. It retains the
+original request, reply, response and audit fields, adding the resolution and
+`cleanup` result (choice, answer, timestamp and selected revision). Only that
+resolved row disappears. Merge/Permit requests and any pending/sent delivery are
+rejected, including sent verification deferrals; pending or uncertain owner/worker
+continuation reservations are also rejected. The owner must inspect those cases through the
+existing workflow. Cleanup never activates a registered reply, sends input,
+retries delivery, expands authorization, completes/archives tasks, or merges.
+
+Results are available for **pull-based review by the exact owner**, including
+explicit worker associations, through:
+
+```sh
+printf '%s\n' '{"op":"results","origin":"/exact/origin.json"}' | agent-task action
+```
+
+This returns retained resolved cleanup records for that origin only. It does not
+wake or notify a conversation; the owner must read and evaluate the result.
+“Reported done” records a user report, not verified completion or approval. The
+CLI equivalent for fixtures/automation is
+`agent-task action-popup --workspace /absolute/workspace --json`: send
+`{"op":"list"}` to obtain rows with origin,
+ID and revision, then `{"op":"resolve","origin":"...","id":"...",
+"revision":"...","choice":"withdraw","answer":"..."}`.
+Choices are `withdraw`, `done`, `result`, `cancel`; Cancel performs no write.
+
+Focused checks (fixture records and an isolated attached tmux client only):
+
+```sh
+python3 tests/test_action_cleanup.py -q
+python3 tests/test_action_popup_tmux.py -q
+```
+
 ## Durable Codex progress
 
 Worker logs are not opened automatically. The persisted renderer and

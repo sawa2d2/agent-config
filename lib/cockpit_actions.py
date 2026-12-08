@@ -86,6 +86,13 @@ def window(name, task_id):
 
 def command(request):
     op = request['op']
+    if op == 'results':
+        name = origin(request)
+        with locked(name) as folder:
+            items = [read(path) for path in sorted(folder.glob('*.json'))]
+            if any(item['origin'] != name for item in items):
+                raise ValueError('Action origin association changed')
+            return [item for item in items if item.get('cleanup') and item['status'] == 'resolved']
     if op == 'list':
         # One workspace list across adapters, independent of selected tab or plan.
         selected = origin(request) if request.get('origin') else None
@@ -149,7 +156,7 @@ def command(request):
     if direct:
         op = 'claim'
     if op not in ('set', 'resolve', 'claim', 'sent'):
-        raise ValueError('Action op must be set, resolve, list, jump, claim or sent')
+        raise ValueError('Action op must be set, resolve, list, results, jump, claim or sent')
     name = origin(request)
     item_id = request.get('id') or (uuid.uuid4().hex if op == 'set' else '')
     if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):
@@ -208,7 +215,37 @@ def command(request):
         elif op == 'resolve':
             if not isinstance(request.get('resolution'), str) or not request['resolution'].strip():
                 raise ValueError('Describe the handled response or withdrawal in resolution')
+            if 'cleanup' in request:
+                import action_web
+                if not previous or previous['status'] != 'open' or previous['origin'] != name or previous['id'] != item_id:
+                    raise ValueError('Action disappeared; refresh')
+                current = dict(previous, destination=read(Path(name)))
+                flights = [folder / '.continuations']
+                if previous.get('worker'):
+                    task = worker(name, previous['worker'])
+                    if task.get('finalized'):
+                        raise ValueError('Worker finalized; refresh')
+                    if worker_execution.transferred(task):
+                        current['execution'] = task['execution']
+                    flights.append(folder / ('.continuations-' + task['id']))
+                for flight in flights:
+                    reservation = read(flight) if flight.exists() else None
+                    if reservation and (not isinstance(reservation, dict) or reservation.get('uncertain')
+                            or reservation.get('state') in ('queued', 'sending')):
+                        raise ValueError('Continuation delivery is pending or uncertain; inspect owner')
+                if (current['destination']['workspace'] != request.get('workspace') or
+                        action_web.revision(current) != request.get('revision')):
+                    raise ValueError('Action changed; refresh')
+                if previous['category'] in ('merge', 'permission') or previous.get('delivery'):
+                    raise ValueError('Outstanding approval or delivery requires owner review')
+                cleanup = request['cleanup']
+                if (not isinstance(cleanup, dict) or cleanup.get('choice') not in ('withdraw', 'done', 'result')
+                        or not isinstance(cleanup.get('answer'), str)
+                        or (cleanup['choice'] == 'result' and not cleanup['answer'].strip())):
+                    raise ValueError('An explicit cleanup result is required')
             record = dict(previous, status='resolved', resolution=request['resolution'])
+            if 'cleanup' in request:
+                record['cleanup'] = dict(cleanup, recorded_at=time.time(), revision=request['revision'])
         else:
             for key in ('title', 'category', 'request'):
                 if not isinstance(request.get(key), str) or not request[key].strip():
