@@ -60,8 +60,20 @@ end
 -- installation nor an Action Required pane to accept terminal operations.
 function M.call(encoded)
   local request = vim.json.decode(encoded)
+  if request.owner then
+    assert(vim.v.servername == request.owner.server and vim.env.TMUX == request.owner.tmux and
+      vim.env.TMUX_PANE == request.owner.pane, 'Cockpit editor identity changed')
+  end
   local workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
   assert(workspace == request.workspace and package.loaded.agent_config_delegate, 'Cockpit workspace is not open')
+  if request.op == 'titles' then
+    local titles = {}
+    for _, identity in ipairs(request.destinations) do
+      assert(identity.workspace == workspace, 'Action workspace changed')
+      table.insert(titles, require('agent_config_delegate').origin_title(identity))
+    end
+    return vim.json.encode(titles)
+  end
   if request.key == 'H' or request.key == 'L' then
     vim.cmd(request.key == 'H' and 'tabprevious' or 'tabnext')
     return 'ok'

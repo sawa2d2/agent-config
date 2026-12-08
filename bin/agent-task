@@ -119,6 +119,12 @@ def main():
                       plan_progress.update(dict(request, operation=action)))
             print(json.dumps(result, ensure_ascii=False))
             return 0
+        if action == "plan-web":
+            import plan_web_server
+            return plan_web_server.main(sys.argv[2:])
+        if action == "action-web":
+            import action_web
+            return action_web.main(sys.argv[2:])
         if action == "close-research" and len(sys.argv) == 2:
             import plan_progress
             print(json.dumps(plan_progress.close_research(json.load(sys.stdin)), ensure_ascii=False))

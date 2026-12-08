@@ -1569,3 +1569,141 @@ minimal evidence needed is the human-selected IDs (or explicit chat scope), thei
 editor/session identity and delivery order, attached to the live turn lease.
 Restoring that scope across recovery would require an explicit editor-owned scope
 restoration protocol; this change does not claim that protection.
+
+### Mobile Action Required companion bridge
+
+`agent-task action-web --workspace ABSOLUTE_WORKSPACE` reads one JSON object from
+stdin and writes one JSON response. The trusted caller configures the workspace;
+request bodies cannot select origins, runtime paths, commands or reply content.
+The JSON command remains a local companion transport. The standalone HTTP host
+below calls this same command without changing its contract.
+
+`{"op":"list"}` returns `{"items":[...]}` using the terminal UI's visibility rules.
+Rows contain `id`, opaque `revision`, cockpit `owner` title, `category`, `title`,
+`request`, and optional `candidates`, `reply: {"content":"..."}`, `delivery` and
+`response`. Internal origins and routing metadata are omitted. Missing owning
+conversations show unavailable. Merge/Permit without a registered reply omit
+`reply` and cannot send.
+
+Submit `{"op":"submit","id":"...","revision":"...","choice":"...","answer":"..."}`.
+Decide accepts `candidate` (an exact registered literal) or nonempty `other` text.
+Verify accepts `verify-worked`, `verify-defer`, or nonempty `other` text. Manual
+accepts `manual-done` or `manual-unneeded`, with optional detail in `answer`.
+Merge/Permit accept only `registered`, with no answer, using the stored reply.
+Cancel stays browser-local. Success is `{"ok":true}`; expected errors return
+`{"error":"...","code":"stale|pending|unavailable|invalid"}` and exit nonzero.
+Refresh after stale results; uncertain pending delivery must not be retried blindly.
+
+The fingerprint includes the exact origin and all terminal/editor revalidation
+fields. IDs must have a unique match within the configured workspace. Delivery
+finds one held same-user cockpit ownership record for that exact workspace,
+checks the live editor and tmux server/pane identities, and reuses the existing
+Lua owning-session, connection, durable claim/sent, draft and approval boundary.
+The Web caller needs no `TMUX` environment. Terminal fzf retains its current-server
+scope. Unavailable or ambiguous cockpits fail without selecting another recipient.
+Sending does not resolve actions; Manual uses the existing explicit closure path.
+No watcher, installation or public serving behavior is changed.
+
+Run `python3 tests/test_action_web.py -q` for JSON regressions and isolated real
+Neovim/CodeCompanion delivery through the CLI without `TMUX`. It uses a real tmux
+server and a deterministic ACP fixture, not a live model or a browser deployment.
+
+
+### Standalone Plan Web HTTP UI
+
+The host and minimal searchable UI live entirely in agent-config. Python's standard
+library is sufficient; no local-ai server, modules, settings or install is required.
+Run from the development checkout (replace the workspace and LAN address with the
+exact workspace used by your running plan cockpit and this machine's LAN IPv4):
+
+```bash
+./bin/agent-task plan-web --workspace /absolute/plan/workspace --bind 0.0.0.0 --host 192.168.1.20 --port 8765
+```
+
+The workspace must be an existing absolute directory owned by the launching user
+and not writable by group/others. Run as the cockpit owner, using its normal state
+environment. Discovery uses existing ownership records and does not need `TMUX`.
+The host checks the same exact-workspace cockpit through the companion bridge;
+missing, disconnected or ambiguous owners cannot receive replies.
+
+For a local-only check, use `--bind 127.0.0.1 --host 127.0.0.1` instead. The command
+prints the exact HTTP URL and a new ephemeral owner token. On a phone on the same
+trusted LAN, open that URL (including the port), enter the token and press Connect.
+Use Search requests to filter, select a request, review its full text and any
+registered approval preview, and explicitly choose a response. Refresh fetches new
+revisions and retains answer drafts in memory; a full page reload clears drafts.
+Successful sends clear the sent draft. Cancel only closes the local detail view.
+Verify Defer remains actionable after Refresh. Merge/Permit without a registered
+reply show send unavailable; the browser never composes approval content.
+
+HTTP is plaintext: tokens, requests and answers can be observed or modified by
+anyone able to intercept the connection. Use only a trusted LAN for testing, not
+public exposure or an untrusted network. The token grants access to this owner's
+configured workspace. Keep it private. It is sent in an Authorization header,
+never in the URL, and retained in browser session storage until Forget token and
+drafts or tab closure. Ctrl+C stops hosting; restarting rotates an automatically
+generated token. A configured token remains the same until you change it. The
+public HTML/CSS/JS shell contains no action data; all data access requires the token.
+No TLS flags, adapters, proxy integration or deployment setup are provided.
+
+To reuse a token, set `AGENT_CONFIG_PLAN_WEB_TOKEN` before launching. When unset,
+the server generates and prints a fresh token as before. A configured token is not
+printed. An empty value, spaces, control characters or non-ASCII text are rejected
+rather than silently replaced. Use a long randomly generated token (for example,
+`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`) stored in 1Password.
+
+After configuring/authenticating the 1Password CLI, replace the secret reference
+below with the reference copied from your token field. This subshell stops if
+`op read` fails and does not export the token to your parent shell:
+
+```bash
+(
+  AGENT_CONFIG_PLAN_WEB_TOKEN="$(op read 'op://Private/Plan Web/password')" || exit 1
+  export AGENT_CONFIG_PLAN_WEB_TOKEN
+  exec ./bin/agent-task plan-web --workspace /absolute/plan/workspace --bind 0.0.0.0 --host 192.168.1.20 --port 8765
+)
+```
+
+Use the same saved token in the browser Owner token field. This is bearer-token
+authentication; 1Password stores/provides the token, not an SSO integration. Existing
+running servers keep their current token until stopped and relaunched.
+
+The server accepts only its configured exact Host and API Origin, JSON POSTs with
+bounded bodies, and the existing bridge request fields. It provides no CORS access,
+path selector, executable selector or shell command endpoint. An async subprocess
+invokes the fixed companion CLI with a 20-second timeout and no shell. HTTP errors
+retain stale/pending/unavailable/invalid distinctions. After any send attempt,
+refresh and review before retrying; a timeout may follow an already delivered reply.
+Concurrent sends for the same action are rejected and durable editor claims remain
+the final duplicate barrier. Hosting does not change the watcher or resolve actions
+merely because a response was sent.
+
+Focused checks (from the repository root):
+
+```bash
+python3 tests/test_plan_web_server.py -q
+python3 tests/test_action_web.py -q
+python3 tests/test_action_fzf.py -q
+python3 tests/test_cockpit_actions.py -q
+```
+
+`test_action_web.py` runs both CLI and authenticated standalone HTTP delivery into
+an isolated real Neovim/CodeCompanion cockpit with a deterministic ACP fixture and
+held ownership record. It verifies owning session, draft preservation, registered
+approval markers, stale/duplicate refusal and Verify defer followed by a result.
+It does not establish live-model behavior or a real phone/network deployment.
+
+For the optional browser regression, install Playwright independently in a temporary
+directory; no application runtime package dependency is needed:
+
+```bash
+npm install --prefix /tmp/agent-config-action-browser --no-audit --no-fund playwright
+PLAYWRIGHT_BROWSERS_PATH=/tmp/agent-config-action-browser/browsers /tmp/agent-config-action-browser/node_modules/.bin/playwright install chromium --only-shell
+PLAYWRIGHT_BROWSERS_PATH=/tmp/agent-config-action-browser/browsers PLAYWRIGHT_MODULE=/tmp/agent-config-action-browser/node_modules/playwright node tests/plan_web_browser.cjs
+```
+
+The browser check authenticates against the real standalone server, then uses
+fixture action responses to exercise forms at 390px and 1280px widths. The separate
+HTTP cockpit test covers real editor delivery. Browser fixtures do not establish
+live worker integration. The LAN procedure above is for optional real-phone testing,
+not a required repeat of the automated synthetic checks.
