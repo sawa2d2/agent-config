@@ -803,7 +803,8 @@ Existing user tmux configuration is not modified automatically.
 The dotfiles tmux **prefix+a** entry point opens its Action Required fzf picker.
 Press **x** on the selected row to open the cleanup menu for **Withdraw**,
 **Report done**, or **Free-form result**; Cancel closes the menu without writing. This entry
-point is owned by dotfiles; agent-config does not install or reload tmux bindings.
+point calls the local `action-web` cleanup API and is owned by dotfiles;
+agent-config does not install or reload tmux bindings.
 The legacy interactive curses `action-popup` launcher is retired. Calling it
 without `--json` returns a usage error and never opens tmux.
 
@@ -811,8 +812,10 @@ Cleanup reuses durable `resolve`, checking the exact origin, ID, selected revisi
 open status and workspace under the existing per-origin lock. It retains the
 original request, reply, response and audit fields, adding the resolution and
 `cleanup` result (choice, answer, timestamp and selected revision). Only that
-resolved row disappears. Merge/Permit requests and any pending/sent delivery are
-rejected, including sent verification deferrals; pending or uncertain owner/worker
+resolved row disappears. Undelivered Merge/Permit requests allow only explicit
+Withdraw, with or without a registered reply; Report done and Free-form result
+remain forbidden for approvals. Any pending/sent delivery is rejected, including
+sent verification deferrals; pending or uncertain owner/worker
 continuation reservations are also rejected. The owner must inspect those cases through the
 existing workflow. Cleanup never activates a registered reply, sends input,
 retries delivery, expands authorization, completes/archives tasks, or merges.
@@ -1638,8 +1641,9 @@ identify exactly one open record in the configured workspace, including sent row
 that normal `list` hides. Resolution uses the same cleanup guards and audit as
 `action-popup --json`, under the existing per-origin lock. Success returns
 `{"ok":true,"item":RESOLVED_RECORD}` with the full retained record for local owner
-review; errors use the JSON error envelope above. The popup JSON list/resolve
-interface remains available, including its no-write `cancel` choice. Browser HTTP
+review; safe cleanup guard errors use the JSON error envelope above with specific
+reasons (`stale`, `pending`, or `invalid`), without editor access. The popup JSON
+list/resolve interface remains available, including its no-write `cancel` choice. Browser HTTP
 requests with `op=cleanup` are rejected before invoking the local command.
 
 The fingerprint includes exact origin, execution route, and all reply revalidation

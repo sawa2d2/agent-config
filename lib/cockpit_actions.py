@@ -18,6 +18,13 @@ import worker_execution
 CATEGORIES = ('merge', 'permission', 'decision', 'verification', 'manual')
 
 
+class CleanupError(ValueError):
+    """Safe local cleanup guard diagnostic for JSON callers."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def read(path):
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f'Refusing symlink: {path}')
@@ -218,13 +225,13 @@ def command(request):
             if 'cleanup' in request:
                 import action_web
                 if not previous or previous['status'] != 'open' or previous['origin'] != name or previous['id'] != item_id:
-                    raise ValueError('Action disappeared; refresh')
+                    raise CleanupError('stale', 'Action disappeared; refresh')
                 current = dict(previous, destination=read(Path(name)))
                 flights = [folder / '.continuations']
                 if previous.get('worker'):
                     task = worker(name, previous['worker'])
                     if task.get('finalized'):
-                        raise ValueError('Worker finalized; refresh')
+                        raise CleanupError('stale', 'Worker finalized; refresh')
                     if worker_execution.transferred(task):
                         current['execution'] = task['execution']
                     flights.append(folder / ('.continuations-' + task['id']))
@@ -232,17 +239,19 @@ def command(request):
                     reservation = read(flight) if flight.exists() else None
                     if reservation and (not isinstance(reservation, dict) or reservation.get('uncertain')
                             or reservation.get('state') in ('queued', 'sending')):
-                        raise ValueError('Continuation delivery is pending or uncertain; inspect owner')
+                        raise CleanupError('pending', 'Continuation delivery is pending or uncertain; inspect owner')
                 if (current['destination']['workspace'] != request.get('workspace') or
                         action_web.revision(current) != request.get('revision')):
-                    raise ValueError('Action changed; refresh')
-                if previous['category'] in ('merge', 'permission') or previous.get('delivery'):
-                    raise ValueError('Outstanding approval or delivery requires owner review')
+                    raise CleanupError('stale', 'Action changed; refresh')
+                if previous.get('delivery'):
+                    raise CleanupError('pending', 'Reply delivery is pending or sent; inspect owner')
                 cleanup = request['cleanup']
                 if (not isinstance(cleanup, dict) or cleanup.get('choice') not in ('withdraw', 'done', 'result')
                         or not isinstance(cleanup.get('answer'), str)
                         or (cleanup['choice'] == 'result' and not cleanup['answer'].strip())):
-                    raise ValueError('An explicit cleanup result is required')
+                    raise CleanupError('invalid', 'An explicit cleanup result is required')
+                if previous['category'] in ('merge', 'permission') and cleanup['choice'] != 'withdraw':
+                    raise CleanupError('invalid', 'Merge/Permit cleanup only allows Withdraw; inspect owner for approval')
             record = dict(previous, status='resolved', resolution=request['resolution'])
             if 'cleanup' in request:
                 record['cleanup'] = dict(cleanup, recorded_at=time.time(), revision=request['revision'])

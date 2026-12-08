@@ -131,7 +131,7 @@ def main(argv=None):
         except ValueError as error:
             raise Error('invalid', 'Expected one JSON request') from error
         result = command(args, request)
-    except Error as error:
+    except (Error, cockpit_actions.CleanupError) as error:
         result = dict(error=str(error), code=error.code)
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         result = dict(error='Cockpit unavailable or ambiguous; inspect the owning cockpit', code='unavailable')

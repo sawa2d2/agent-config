@@ -4,10 +4,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(os.environ.get('TASK_ROOT', Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(ROOT / 'lib'))
+import action_transport
+import action_web
 
 
 class Cleanup(unittest.TestCase):
@@ -139,7 +145,7 @@ class Cleanup(unittest.TestCase):
             action = self.cli(dict(op='set', origin=self.owner, title='Approval', category=category,
                                    request='Outstanding approval', reply=reply))
             row = next(r for r in self.rows() if r['id'] == action['id'])
-            for choice in ('withdraw', 'done', 'result'):
+            for choice in ('done', 'result'):
                 self.close(row, choice, 'No authority', ok=False)
             saved = json.loads((Path(self.owner + '.actions') / (action['id'] + '.json')).read_text())
             self.assertEqual(saved, action)
@@ -157,6 +163,83 @@ class Cleanup(unittest.TestCase):
         row = next(r for r in self.rows() if r['id'] == first['id'] and r['origin'] == self.other)
         self.close(row, 'done')
         self.assertTrue(any(r['id'] == first['id'] and r['origin'] == self.owner for r in self.rows()))
+
+    def test_approval_withdraw_local_without_editor_or_send(self):
+        for category in ('merge', 'permission'):
+            for registered in (False, True):
+                for web in (False, True):
+                    with self.subTest(category=category, registered=registered, web=web):
+                        fields = {}
+                        if registered:
+                            fields['reply'] = (dict(target=self.owner, content='$a "/fixture"', worktree='/fixture')
+                                if category == 'merge' else dict(target=self.owner,
+                                    content='Permit fixture-task implementation', task='fixture-task'))
+                        action = self.cli(dict(op='set', origin=self.owner, title='Approval', category=category,
+                                               request='Withdraw stale fixture', **fields))
+                        row = next(r for r in self.rows() if r['id'] == action['id'])
+                        path = Path(self.owner + '.actions') / (action['id'] + '.json')
+                        for choice in ('done', 'result'):
+                            request = dict(op='cleanup', id=row['id'], revision=row['revision'],
+                                           choice=choice, answer='No authority')
+                            if web:
+                                error = self.cli(request, web=True, ok=False)
+                                self.assertEqual(error['code'], 'invalid')
+                                self.assertIn('Withdraw', error['error'])
+                            else:
+                                self.close(row, choice, 'No authority', ok=False)
+                            self.assertEqual(json.loads(path.read_text()), action)
+                        for delivery in ('pending', 'sent'):
+                            path.write_text(json.dumps(dict(action, delivery=delivery)))
+                            current = next(r for r in self.rows() if r['id'] == action['id'])
+                            request = dict(op='cleanup', id=current['id'], revision=current['revision'], choice='withdraw')
+                            if web:
+                                error = self.cli(request, web=True, ok=False)
+                                self.assertEqual(error['code'], 'pending')
+                                self.assertIn('delivery', error['error'].lower())
+                            else:
+                                self.close(current, ok=False)
+                            self.assertEqual(json.loads(path.read_text()), dict(action, delivery=delivery))
+                        path.write_text(json.dumps(action))
+                        flight = path.parent / '.continuations'
+                        for reservation in (dict(state='queued'), dict(state='sending'), dict(uncertain=True)):
+                            flight.write_text(json.dumps(reservation))
+                            if web:
+                                error = self.cli(dict(op='cleanup', id=row['id'], revision=row['revision'],
+                                                      choice='withdraw'), web=True, ok=False)
+                                self.assertEqual(error['code'], 'pending')
+                                self.assertIn('Continuation', error['error'])
+                            else:
+                                self.close(row, ok=False)
+                            self.assertEqual(json.loads(path.read_text()), action)
+                        flight.unlink()
+                        if web:
+                            result = self.cli(dict(op='cleanup', id=row['id'], revision=row['revision'],
+                                                   choice='withdraw'), web=True)['item']
+                        else:
+                            result = self.close(row)['item']
+                        self.assertEqual(result['status'], 'resolved')
+                        self.assertEqual(result['cleanup']['choice'], 'withdraw')
+                        for key, value in action.items():
+                            if key not in ('status', 'updated_at'):
+                                self.assertEqual(result[key], value)
+                        self.assertNotIn('delivery', result)
+                        self.assertTrue(any(r['id'] == action['id'] for r in
+                            self.cli(dict(op='results', origin=self.owner))))
+
+    def test_withdraw_never_uses_editor_or_send(self):
+        action = self.cli(dict(op='set', origin=self.owner, title='Stale Permit', category='permission',
+            request='Withdraw fixture', reply=dict(target=self.owner, task='fixture', content='Permit fixture')))
+        row = next(r for r in self.rows() if r['id'] == action['id'])
+        args = SimpleNamespace(workspace=str(self.base), origins=str(self.origins))
+        with patch.dict(os.environ, self.env), patch.object(action_transport, 'send') as send, \
+                patch.object(action_transport, 'cockpit_owner') as owner, \
+                patch.object(action_transport, 'editor_call') as editor:
+            result = action_web.command(args, dict(op='cleanup', id=row['id'],
+                revision=row['revision'], choice='withdraw'))
+            self.assertTrue(result['ok'])
+            send.assert_not_called()
+            owner.assert_not_called()
+            editor.assert_not_called()
 
     def test_revalidate_after_waiting_for_existing_lock(self):
         for web in (False, True):
