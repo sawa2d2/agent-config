@@ -16,7 +16,7 @@ end
 local function cursor_section(window)
   if not vim.api.nvim_win_is_valid(window) or vim.api.nvim_win_get_buf(window) ~= plan_buffer then return end
   local section = require('agent_config_sections').at(plan_buffer, vim.api.nvim_win_get_cursor(window)[1])
-  return section and section.key
+  return section and section.key, section and not section.id
 end
 
 local function remember_cursor(window)
@@ -340,14 +340,14 @@ local function setup_plan()
         local window = vim.api.nvim_get_current_win()
         local source = active()
         if not source or window ~= source._cockpit.editor then return end
-        local ok, key = pcall(cursor_section, window)
+        local ok, key, is_default = pcall(cursor_section, window)
         if not ok then cursor_sections[window] = nil; return end
         key = key or false
         local previous = cursor_sections[window]
         cursor_sections[window] = key
         if event.event ~= 'CursorMoved' or vim.fn.mode() ~= 'n' then return end
         if previous == nil or previous == key then return end
-        local target = routes[key]
+        local target = routes[key] or (is_default and default_chat)
         if not target or target == source or not vim.api.nvim_buf_is_valid(target.bufnr) or
             not vim.api.nvim_tabpage_is_valid(target._cockpit.tab) or
             not vim.api.nvim_win_is_valid(target._cockpit.editor) or
