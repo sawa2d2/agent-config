@@ -297,7 +297,7 @@ function M.manual_visual()
     if vim.bo[b].modified or vim.bo[done].modified then error('Manual completion pending: plan/done have unsaved edits; explicitly save and retry') end
     check_disk(b)
     check_disk(done)
-    if vim.fn.confirm('Manually complete this task and its children?\n' .. lines[task.start + 1], '&Complete\n&Cancel', 2) ~= 1 then return end
+    if vim.fn.confirm('Manually complete this task and its children?\n' .. lines[task.start + 1], '&Yes\n&No', 1) ~= 1 then return end
     M.mark(request, task)
     vim.system({ 'agent-task', 'manual-complete' }, {
       text = true, stdin = vim.json.encode({ task = task, confirmed = true }),

@@ -1553,10 +1553,10 @@ state without a merge receipt or branch. Existing Git finalization gates remain
 unchanged for implementation tasks, including the task implementing this feature.
 
 In `plan.md`, Visual `<Space>af` manually completes exactly one Git-unbound
-top-level task and its children after an explicit confirmation (Cancel is the
-default). Selecting a child selects its owning task. Multiple tasks, Git bindings,
-branch groups, PR/merge receipts and dirty live plan/done buffers are rejected
-without editing them. This direct human operation does not require a research
+top-level task and its children after a Yes/No confirmation (Yes is the default;
+Enter completes, `n` and Esc cancel). Selecting a child selects its owning task.
+Multiple tasks, Git bindings, branch groups, PR/merge receipts and dirty live
+plan/done buffers are rejected without editing them. This direct human operation does not require a research
 answer or grant Git finalization approval. It uses the owning editor's existing
 archive, snapshots and identity-based retry protocol; no disk-only fallback is
 available. On a write failure, preserve/reconcile the reported editor state,
