@@ -28,7 +28,9 @@ Automatic nomination is opt-in with `AGENT_CONFIG_OCP_HANDOFF=1` at editor launc
 No installation or settings change is part of this implementation. The provisional
 threshold is 80%; it is not a measured reserve. Handoff itself consumes context and
 native compaction/exhaustion can happen first. Bob without usage stays disabled;
-there is no transcript scraping, cost estimate, database fallback or model polling.
+there is no transcript scraping, cost estimate, database fallback for handoff, or model polling.
+Bob's separate winbar-only local DB snapshot is historical request usage and cannot
+trigger handoff or supply a context limit.
 The existing completion callback and loaded-plan 30-second checker reconsider
 eligibility. A successor must observe fresh usage below 80% before another rotation;
 this rearming is persisted across editor restarts.

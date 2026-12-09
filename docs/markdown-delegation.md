@@ -71,17 +71,44 @@ cumulative session cost, not a bill or remaining balance; its currency/credit un
 is preserved. Missing data stays `unavailable`, including before the first update
 and after a session reset. Each conversation owns its own snapshot; updates do not
 switch tabs, move editor focus, or enter chat history. No extra polling or model
-requests are made.
+requests are made for ACP usage.
 
 Provider inspection: installed codex-acp 2.8.0 emits context used/size without cost;
 claude-agent-acp 0.84.0 emits context and USD cost when available. The inspected Bob
-ACP implementation does not emit usage updates (its schema recognizes them), so
-context/cost remain unavailable there; Bob also shows `Coins: unavailable`. Bob's
-local database records task cost and request context tokens, but those are not a
-coin balance and this minimal ACP display does not query that database. Cumulative
-session token totals and coin balances are not supplied by this usage-update path.
-Resumed conversations remain unavailable unless the provider replays usage.
+2.1.0 ACP implementation does not emit usage updates (its schema recognizes them).
+For Bob only, the existing connection/turn-completion boundaries also read
+`~/.bob/db/bob.db` in SQLite read-only mode (`dev-db` for `NODE_ENV=development`).
+`agent-task bob-usage` accepts JSON with the exact ACP `session` and `workspace`;
+it requires `tasks.id = session`, a null `parent_id`, and matching `project_id`.
+There is no newest-task search or cross-session fallback. The latest root assistant
+message's `_meta.spend.contextTokens` appears as
+`Ctx: N tok (last request; limit unavailable)` and `tasks.costs.cost` appears as
+`Cost: N Bobcoins`. The latter is cumulative spend including subagents, not a balance.
+Context is the last root request's measurement, not current occupancy, and can fall
+after compaction. Missing/invalid measurements remain unavailable. These historical
+DB snapshots do not participate in automatic context handoff. Separate tabs own
+separate snapshots; late reads from a reset session are discarded. ACP updates,
+when supplied, retain priority. No timer or extra model request is introduced.
+
+Installed-source evidence (Bob 2.1.0, commit `8afc0007b`, npm `@ibm/bob/dist/bob.js`):
+`newSession` returns `sessionId: t.runContext.taskState.rootTaskId`; `loadSession`
+passes the supplied ID to `createSession`. `onSpend` persists task `costs`;
+`spend` adds costs while replacing contextTokens, and records request spend on the
+assistant message. `getRemainingCostBudget` subtracts `costs.cost` from `maxCost`.
+The max-cost error labels these unconverted values as Bobcoins; `Jg` only formats
+decimal places. Neither these fields nor the ACP schema verifies an account balance
+or a context capacity, so `Coins: unavailable` remains and no limit is inferred.
+For other adapters, resumed usage still depends on the provider replaying updates.
 See the [ACP usage-update contract](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/prompt-turn.mdx#session-usage-updates).
+
+Focused regression: `python3 tests/test_agent_task.py -q Tasks.test_ocp_session_usage`.
+Optional real-provider verification:
+`python3 tests/check_bob_usage_live.py /absolute/path/to/installed/bob`.
+The latter uses the installed Bob executable (not the settings-installing wrapper),
+temporary HOME/XDG/workspace state and a copy of existing auth/license consent;
+it submits one tool-free plan turn and compares the displayed usage with that exact
+root task's DB rows. It requires working Bob authentication and provider access,
+uses a real model request, and does not change live editors, drafts or settings.
 
 A selection under a Markdown `###` heading opens/reuses that section's conversation
 and visibly switches to it. A later heading of level 1–3 ends the section;

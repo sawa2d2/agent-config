@@ -104,6 +104,10 @@ def prepare(request):
 def main():
     try:
         action = sys.argv[1] if len(sys.argv) >= 2 else ""
+        if action == "bob-usage" and len(sys.argv) == 2:
+            import bob_usage
+            print(json.dumps(bob_usage.read(json.load(sys.stdin))))
+            return 0
         if action in ("manual-prepare", "manual-complete") and len(sys.argv) == 2:
             request = json.load(sys.stdin)
             result = (plan_completion.manual_prepare(request) if action == "manual-prepare" else

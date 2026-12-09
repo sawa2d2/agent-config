@@ -320,6 +320,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     local ok, err = pcall(require('agent_config_progress').origin, chat)
     if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end
     refresh_usage()
+    require('agent_config_usage').refresh_bob(chat, refresh_usage)
     return true
   end
 end

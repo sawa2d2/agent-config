@@ -179,6 +179,11 @@ if scenario == 'tab-usage' then
   vim.cmd('qa!')
   return
 end
+if scenario == 'tab-bob-usage' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_bob_usage.lua')(module, chat, wait_for)
+  vim.cmd('qa!')
+  return
+end
 if tab_checks then
   tab_checks.check(module, chat, keys, wait_for)
   vim.cmd('qa!')

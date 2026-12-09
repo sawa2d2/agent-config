@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import shlex
+import sqlite3
 from pathlib import Path
 import subprocess
 import tempfile
@@ -319,7 +320,44 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', 'panel-layout')])
 
     def test_ocp_session_usage(self):
-        self.headless_nvim([(agent, 'tab-usage') for agent in ('bob', 'codex', 'claude')])
+        database = self.base / '.bob/db/bob.db'
+        database.parent.mkdir(parents=True)
+        with sqlite3.connect(database) as db:
+            db.executescript('''CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT,
+                project_id TEXT, costs TEXT, env TEXT);
+                CREATE TABLE messages (id TEXT PRIMARY KEY, task_id TEXT, role TEXT,
+                data TEXT, created_at INTEGER);''')
+            for session, parent, cost in [('previous', None, 1.25), ('fresh', None, 2.5),
+                                           ('child', 'previous', 99), ('unrelated', None, 999)]:
+                db.execute('INSERT INTO tasks VALUES (?, ?, ?, ?, ?)',
+                           (session, parent, str(self.workspace), json.dumps(dict(cost=cost, contextTokens=9999)), '{}'))
+                for timestamp, tokens in [(1, 800), (2, 123)]:
+                    db.execute('INSERT INTO messages VALUES (?, ?, ?, ?, ?)',
+                               (session + str(timestamp), session, 'assistant',
+                                json.dumps({'_meta': {'spend': {'contextTokens': tokens, 'cost': 0.25}}}), timestamp))
+        before = database.read_bytes()
+        def read_usage(session, workspace=None):
+            result = subprocess.run([str(CLI), 'bob-usage'],
+                                    input=json.dumps(dict(session=session, workspace=workspace or str(self.workspace))),
+                                    env=self.env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+        self.assertEqual(read_usage('previous'), dict(session='previous', used=123,
+                                                     cost=dict(amount=1.25, currency='Bobcoins')))
+        for session, workspace in [('child', None), ('missing', None), ('previous', str(self.repo))]:
+            self.assertEqual(read_usage(session, workspace), dict(session=session))
+        self.assertEqual(database.read_bytes(), before, 'Read-only access must not change the source DB')
+        self.headless_nvim([(agent, 'tab-usage') for agent in ('bob', 'codex', 'claude')]
+                           + [('bob', 'tab-bob-usage')])
+        with sqlite3.connect(database) as db:
+            for value, expected in [(0, True), (-1, False), (True, False), ('123', False), (None, False)]:
+                db.execute('UPDATE tasks SET costs = ? WHERE id = ?', (json.dumps(dict(cost=value)), 'previous'))
+                db.execute('UPDATE messages SET data = ? WHERE id = ?',
+                           (json.dumps({'_meta': {'spend': {'contextTokens': value}}}), 'previous2'))
+                db.commit()
+                usage = read_usage('previous')
+                self.assertEqual('used' in usage, expected)
+                self.assertEqual('cost' in usage, expected)
 
     def test_duplicate_section_startup(self):
         self.headless_nvim([('bob', 'duplicate-start'), ('bob', 'duplicate-open')])
@@ -613,7 +651,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 4, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (6 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage'))))
+                self.assertEqual(methods.count('session/new'), (6 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'tab-bob-usage'))))
                 self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
