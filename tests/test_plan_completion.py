@@ -363,6 +363,10 @@ git('branch', '-D', branch)
                     text = result['content']
                     if adapter != 'codex':
                         self.assertIn('use `bob-delegate`', text)
+                        self.assertIn('bob-delegate --repo ROOT --worktree-subdir RELATIVE BRANCH PROMPT', text)
+                        self.assertIn('from the current plan workspace', text)
+                        self.assertIn('omit execute_command.cwd or keep it at that workspace', text)
+                        self.assertNotIn('use `bob-delegate` from the target repository', text)
                         self.assertNotIn('--plan-task', text)
                         self.assertIn('agent-task bind ' + ' '.join(ids), text)
                         self.assertIn('assigned branch', text)

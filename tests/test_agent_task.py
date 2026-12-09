@@ -188,10 +188,16 @@ print('$42')
                 self.env.pop('AGENT_CONFIG_ACP_WORKER_MODEL', None)
                 if worker:
                     self.env['AGENT_CONFIG_ACP_WORKER_MODEL'] = worker
-                code, result = self.call(request, 'send', reviewed=task, confirmed=True, adapter='claude_code')
+                planner = 'bob' if worker == 'codex' else 'codex'
+                code, result = self.call(request, 'send', reviewed=task, confirmed=True, adapter=planner)
                 self.assertEqual(code, 0, result)
                 text = result['content']
                 self.assertIn('use `' + command + '`', text)
+                if command == 'bob-delegate':
+                    self.assertIn('bob-delegate --repo ROOT --worktree-subdir RELATIVE BRANCH PROMPT', text)
+                    self.assertIn('omit execute_command.cwd or keep it at that workspace', text)
+                else:
+                    self.assertNotIn('bob-delegate --repo', text)
                 self.assertEqual(result['plan_targets'], [])
                 self.assertTrue(text.endswith(task['prompt']))
                 for common in ('agent-task action', 'agent-task progress', 'agent-task finish',

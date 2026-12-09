@@ -248,7 +248,11 @@ def send(task, completion=None):
                     "to run `agent-task bind ID` in the assigned branch before implementation. "
                     "Never turn selected plan work into an unbound worker.")
     intro = INTRO % dict(
-        git_launch="For authorized delegation, use `" + command + "`.",
+        git_launch=("For authorized Git delegation, use `bob-delegate` from the current plan workspace: "
+                    "`bob-delegate --repo ROOT --worktree-subdir RELATIVE BRANCH PROMPT`. "
+                    "Use the routed repository root and relative subdirectory; "
+                    "omit execute_command.cwd or keep it at that workspace." if worker == 'bob' else
+                    "For authorized delegation, use `" + command + "`."),
         plan_binding=plan_binding,
         git_description=("For Git delegation, preserve available original wording with `--user-request TEXT`, "
                          "or provide a concise derived `--task-description TEXT`; never label your worker "

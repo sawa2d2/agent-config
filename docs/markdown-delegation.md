@@ -607,8 +607,12 @@ for `session/load` and the history it actually persisted bound what can be
 restored; unsupported/failed loads stop rather than silently starting over.
 
 When authorized, orchestration uses `codex-delegate --repo ROOT
---worktree-subdir RELATIVE BRANCH PROMPT`, or Claude/Bob's delegate from ROOT
-with `--worktree-subdir`. Directory work uses `--cwd PATH`; explicit sessions
+--worktree-subdir RELATIVE BRANCH PROMPT`, or `bob-delegate --repo ROOT
+--worktree-subdir RELATIVE BRANCH PROMPT`. Bob Planner invokes the command through
+PATH from its current plan workspace; omit `execute_command.cwd` or keep it at
+that workspace. Keep the exact selected `agent-task bind ID` instruction and
+existing approval rules. Claude uses `agent-delegate` from ROOT with
+`--worktree-subdir`. Directory work uses `--cwd PATH`; explicit sessions
 use `--session ID`. Existing delegate prompt-argv limits still apply.
 
 Record new tasks or out-of-scope ideas only when the user requests recording

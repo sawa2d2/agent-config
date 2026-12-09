@@ -264,9 +264,16 @@ Invalid or unsupported repository paths fail before mutations. For `--report`,
 the worktree/branch identity checks. A prompt after the branch remains literal,
 even when it starts with `--repo` or another option.
 
-Claude's command is `agent-delegate`, not `claude-delegate`. Neither
-`agent-delegate` nor `bob-delegate` supports `--repo`; run those commands from the
-target checkout for branch mode.
+Bob branch delegation also accepts `bob-delegate --repo ROOT --worktree-subdir
+RELATIVE BRANCH PROMPT`. Without `--repo`, it uses the current checkout as before.
+Explicit repository paths are validated before mutations; `--repo` cannot combine
+with `--cwd`. A promptless launch uses the selected shared task in the target checkout.
+In Bob Planner, invoke this command through PATH from the current plan workspace;
+omit `execute_command.cwd` or keep it at that workspace. Preserve the selected
+task's exact `agent-task bind ID` instruction and existing approval/subdirectory rules.
+
+Claude's command is `agent-delegate`, not `claude-delegate`. It does not support
+`--repo`; run it from the target checkout for branch mode.
 
 `bob-delegate --no-limit feat/task 'Task prompt'` opts out of Bob's turn limit
 by launching `bob chat --no-limit --auto-approve`. The flag also works with

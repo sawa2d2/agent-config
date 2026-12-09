@@ -28,7 +28,12 @@ a branch/worktree or grant commit/push authority in directory mode. Use
 target-repository rules. Quote paths and prompts as shell arguments; do not
 evaluate user text as shell code.
 
-Run the launcher from the intended checkout and require its startup check to
+For Bob branch work from a Planner, run `bob-delegate --repo ROOT
+--worktree-subdir RELATIVE BRANCH PROMPT` through PATH from the current plan
+workspace; omit `execute_command.cwd` or keep it at that workspace. Preserve
+exact selected task binding and existing approval/subdirectory rules. Bob also
+retains branch invocation from the intended checkout without `--repo`.
+Otherwise run the launcher from the intended checkout. Require its startup check to
 succeed. Report the actual target branch/directory and window/pane. On an
 ambiguous launch failure, inspect retained state before retrying; never launch
 a duplicate blindly. Preserve runtime approvals and all existing safety rules.

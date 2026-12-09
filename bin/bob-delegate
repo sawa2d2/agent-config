@@ -9,8 +9,9 @@ set -euo pipefail
 #
 # Bob's interactive chat takes no initial prompt argument, so the handoff
 # message is typed into the pane once its input box (❯) appears.
-usage() { echo 'Usage: bob-delegate [--no-limit] [--pane | --session <ID>] [--worktree-subdir <relative-path>] <new-branch> [prompt] | bob-delegate [--no-limit] --cwd <directory> [--pane | --session <ID>] <prompt>' >&2; exit 2; }
+usage() { echo 'Usage: bob-delegate [--repo <root>] [--no-limit] [--pane | --session <ID>] [--worktree-subdir <relative-path>] <new-branch> [prompt] | bob-delegate [--no-limit] --cwd <directory> [--pane | --session <ID>] <prompt>' >&2; exit 2; }
 directory=
+repo=
 use_pane=
 session=
 worktree_subdir=.
@@ -18,6 +19,7 @@ no_limit=
 while (($#)); do
   case $1 in
     --cwd) [[ -n ${2:-} ]] || usage; directory=$2; shift 2 ;;
+    --repo) [[ -n ${2:-} ]] || usage; repo=$2; shift 2 ;;
     --pane) use_pane=1; shift ;;
     --worktree-subdir) [[ -n ${2:-} ]] || usage; worktree_subdir=$2; shift 2 ;;
     --session) [[ -n ${2:-} ]] || usage; session=$2; shift 2 ;;
@@ -26,6 +28,13 @@ while (($#)); do
     *) break ;;
   esac
 done
+[[ -z $repo || -z $directory ]] || { echo '--repo cannot combine with --cwd' >&2; exit 2; }
+here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+if [[ -n $repo ]]; then
+  # Resolve the checkout before task selection or any worktree/trust mutations.
+  cd -- "$repo"
+  git rev-parse --show-toplevel >/dev/null
+fi
 if [[ -n $directory ]]; then
   (($# == 1)) && [[ -n $1 ]] || usage
   dir=$(cd -- "$directory" && pwd -P)
@@ -49,7 +58,7 @@ if [[ -n $session ]]; then
 fi
 if [[ -z $directory ]]; then
   command -v gwt-path >/dev/null || { echo 'bob-delegate: gwt-path not found' >&2; exit 127; }
-  task_cli="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/agent-backlog"
+  task_cli="$here/agent-backlog"
   selected_task=
 fi
 if [[ -z $prompt ]]; then

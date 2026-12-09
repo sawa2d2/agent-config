@@ -168,8 +168,6 @@ done
 if delegate --session '$42' --pane feat/missing-session task 2>/dev/null; then fail 'accepted pane/session conflict'; fi
 [[ ! -e $tmp/worktrees/feat/missing-session ]] || fail 'created worktree for invalid session'
 
-echo 'PASS: bob-delegate'
-
 # Workers retain the selected relative directory in the new worktree.
 mkdir -p 'docs with spaces'
 printf tracked > 'docs with spaces/readme'
@@ -183,3 +181,50 @@ if delegate --worktree-subdir missing feat/missing-dir task 2>/dev/null; then fa
 if delegate --worktree-subdir ../escape feat/escape task 2>/dev/null; then fail 'accepted escaping subdirectory'; fi
 if delegate --cwd "$tmp/repo" --worktree-subdir docs task 2>/dev/null; then fail 'accepted directory/subdir mix'; fi
 ! grep -Eq '^(new-window|split-window)' "$tmp/tmux.log" || fail 'created pane with invalid subdirectory'
+
+# A Planner stays in its own Git workspace while targeting another checkout.
+git init -q "$tmp/plan workspace"
+cd "$tmp/plan workspace"
+git -c user.name=t -c user.email=t@t commit -qm plan --allow-empty
+plan_head=$(git rev-parse HEAD)
+target_head=$(git -C "$tmp/repo" rev-parse HEAD)
+plan_task=$("$root/bin/agent-backlog" add 'Plan workspace selection')
+"$root/bin/agent-backlog" select "$plan_task"
+: > "$tmp/tmux.log"
+delegate --repo '../repo' --worktree-subdir 'docs with spaces' --session '$42' feat/cross-repo 'Cross-repo task' > /dev/null
+[[ $(git -C "$tmp/worktrees/feat/cross-repo" rev-parse HEAD) == "$target_head" ]] || fail 'used plan workspace commit'
+grep -Fqx "new-window -d -t \$42 -n feat/cross-repo -c $tmp/worktrees/feat/cross-repo/docs with spaces -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo worker cwd'
+[[ $(cat "$tmp/pasted") == 'Cross-repo task' ]] || fail 'cross-repo prompt changed'
+[[ -z $(cd "$tmp/worktrees/feat/cross-repo" && "$root/bin/agent-backlog" selected) ]] || fail 'explicit prompt inherited a selection'
+[[ $(git rev-parse HEAD) == "$plan_head" && $(git worktree list --porcelain | grep -c '^worktree ') == 1 ]] || fail 'plan workspace mutated'
+[[ $("$root/bin/agent-backlog" selected) == "$plan_task" ]] || fail 'plan selection changed'
+
+# Promptless --repo uses only the target checkout's selected task.
+delegate --repo "$tmp/repo" feat/cross-selected > /dev/null
+[[ $(cd "$tmp/worktrees/feat/cross-selected" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'lost target selection'
+[[ $(cat "$tmp/pasted") == "Use the takeover skill for task $task_id; verify Git state before continuing." ]] || fail 'used plan workspace selection'
+
+# Paths with spaces and literal option-looking prompts retain existing options.
+ln -s "$tmp/repo" "$tmp/target repo"
+: > "$tmp/tmux.log"
+delegate --repo "$tmp/target repo" --pane --no-limit feat/cross-options $'--repo literal\nsecond line' > /dev/null
+grep -Fqx "split-window -d -b -t %1 -c $tmp/worktrees/feat/cross-options -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo pane target'
+grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'cross-repo no-limit option'
+[[ $(cat "$tmp/pasted") == $'--repo literal\nsecond line' ]] || fail 'cross-repo literal prompt changed'
+
+# Bad targets and incompatible modes fail before any launch or state writes.
+git init -q --bare "$tmp/bare.git"
+cp "$HOME/.bob/trustedFolders.json" "$tmp/trust-before"
+git -C "$tmp/repo" worktree list --porcelain > "$tmp/worktrees-before"
+: > "$tmp/tmux.log"
+for target in "$tmp/missing" "$tmp/plain directory" "$tmp/bare.git"; do
+  if delegate --repo "$target" feat/invalid-repo task 2>/dev/null; then fail "accepted repo $target"; fi
+done
+if delegate --repo '' feat/invalid-repo task 2>/dev/null; then fail 'accepted empty repo'; fi
+if delegate --repo "$tmp/repo" --cwd "$tmp/plain directory" task 2>/dev/null; then fail 'accepted repo/cwd mix'; fi
+[[ ! -s $tmp/tmux.log ]] || fail 'contacted tmux for invalid repo'
+cmp "$HOME/.bob/trustedFolders.json" "$tmp/trust-before" || fail 'invalid repo changed trust'
+git -C "$tmp/repo" worktree list --porcelain > "$tmp/worktrees-after"
+cmp "$tmp/worktrees-before" "$tmp/worktrees-after" || fail 'invalid repo created worktree'
+
+echo 'PASS: bob-delegate'
