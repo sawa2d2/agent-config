@@ -12,6 +12,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Actions(unittest.TestCase):
+    def test_context_from_active_adapter_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            env = dict(os.environ, AGENT_CONFIG_OCP_ORIGINS=directory, AGENT_CONFIG_OCP_WORKSPACE=directory,
+                       AGENT_CONFIG_OCP_ADAPTER='bob')
+            def context():
+                return subprocess.run([str(ROOT / 'bin/agent-task'), 'action'], input='{"op":"context"}',
+                                      capture_output=True, text=True, env=env)
+            pid = os.getpid()
+            started = subprocess.check_output(['ps', '-p', str(pid), '-o', 'lstart='], text=True).strip()
+            for session in ('current', 'previous'):
+                path = base / (session + '.json')
+                path.write_text(json.dumps(dict(workspace=directory, adapter='bob', session=session)))
+                folder = base / (path.name + '.actions')
+                folder.mkdir()
+                lease = dict(acp_pid=pid, processes={str(pid): started if session == 'current' else 'old start'})
+                (folder / '.execution').write_text(json.dumps(lease))
+            result = context()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), dict(origin=str(base / 'current.json'), actions=[]))
+            (base / 'current.json.actions/.execution').unlink()
+            self.assertNotEqual(context().returncode, 0)
+
     def test_explicit_lifecycle_and_origins(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -36,6 +59,7 @@ class Actions(unittest.TestCase):
             def listing():
                 return call(op='list', directory=str(origins), workspace=directory, adapter='codex')
             self.assertEqual(listing(), [])
+            self.assertEqual(call(op='context'), {'origin': first, 'actions': []})
             item = call(op='set', title='Before implementation', category='permission', request='May I implement export?')
             self.assertEqual(item['origin'], first)
             registered = item['created_at']
@@ -46,6 +70,7 @@ class Actions(unittest.TestCase):
             other = call(op='set', origin=second, id=other['id'], title='Design', category='decision',
                          request='CSV or JSON?', candidates=['CSV', 'JSON'])
             self.assertEqual(call(op='list', origin=second)[0]['candidates'], ['CSV', 'JSON'])
+            self.assertEqual([row['id'] for row in call(op='context')['actions']], [item['id']])
             self.assertNotIn('reply', other)
             expected = {key: other.get(key) for key in ('category', 'request', 'candidates', 'reply')}
             response = dict(origin=second, id=other['id'], response='Other free text', expected=expected)

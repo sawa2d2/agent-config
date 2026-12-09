@@ -134,6 +134,19 @@ def conversation(api, name):
     return lines
 
 
+def owns_acp_process(lease, processes):
+    import os
+    acp = lease.get('acp_pid')
+    if not acp or processes.get(acp, (None, None))[1] != lease.get('processes', {}).get(str(acp)):
+        return False
+    pid = os.getpid()
+    seen = set()
+    while pid in processes and pid not in seen and pid != acp:
+        seen.add(pid)
+        pid = processes[pid][0]
+    return pid == acp
+
+
 def validate_plan_kickoff(name, targets):
     """Enforce only the selection attached to this caller's live execution lease.
 
@@ -142,22 +155,13 @@ def validate_plan_kickoff(name, targets):
     """
     if not name:
         return
-    import os
     import orchestrator_handoff
     import work_continuation
     lease = orchestrator_handoff.read_execution(name)
     if not lease or not lease.get('plan_targets'):
         return
     processes = work_continuation.process_evidence()
-    acp = lease.get('acp_pid')
-    if not acp or processes.get(acp, (None, None))[1] != lease.get('processes', {}).get(str(acp)):
-        return
-    pid = os.getpid()
-    seen = set()
-    while pid in processes and pid not in seen and pid != acp:
-        seen.add(pid)
-        pid = processes[pid][0]
-    if pid != acp:
+    if not owns_acp_process(lease, processes):
         return  # An explicit origin alone cannot identify the caller's turn.
     if not targets or not set(targets).issubset(lease['plan_targets']):
         raise ValueError('Selected plan kickoff requires --plan-task from the current submitted selection: '

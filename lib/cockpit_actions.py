@@ -172,8 +172,36 @@ def revision_merge_ready(folder, task, item_id, previous):
             raise ValueError('A fresh Merge action already exists for this revised report')
 
 
+def planner_origin(request):
+    directory = os.environ.get('AGENT_CONFIG_OCP_ORIGINS')
+    adapter = os.environ.get('AGENT_CONFIG_OCP_ADAPTER')
+    if request.get('origin') or not directory or adapter == 'codex':
+        return origin(request)
+    # Other adapters do not export a session ID to tools. Match the live
+    # submission lease to this tool's ACP ancestor, including its start time.
+    import work_continuation
+    processes = work_continuation.process_evidence()
+    matches = []
+    for path in Path(directory).glob('*.json.actions/.execution'):
+        try:
+            lease = read(path)
+        except FileNotFoundError:
+            continue  # The editor released the lease during lookup.
+        if lease and worker_log.owns_acp_process(lease, processes):
+            name = str(path.parent)[:-len('.actions')]
+            identity = read(Path(name))
+            if identity['adapter'] == adapter and identity['workspace'] == os.environ['AGENT_CONFIG_OCP_WORKSPACE']:
+                matches.append(name)
+    if len(matches) != 1:
+        raise ValueError('Current Planner turn has no unique exact OCP origin')
+    return origin(dict(origin=matches[0]))
+
+
 def command(request):
     op = request['op']
+    if op == 'context':
+        name = planner_origin(request)
+        return dict(origin=name, actions=command(dict(op='list', origin=name)))
     if op == 'results':
         name = origin(request)
         with locked(name) as folder:
@@ -244,7 +272,7 @@ def command(request):
     if direct:
         op = 'claim'
     if op not in ('set', 'resolve', 'claim', 'sent'):
-        raise ValueError('Action op must be set, resolve, list, results, jump, claim or sent')
+        raise ValueError('Action op must be context, set, resolve, list, results, jump, claim or sent')
     name = origin(request)
     item_id = request.get('id') or (uuid.uuid4().hex if op == 'set' else '')
     if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):

@@ -765,6 +765,12 @@ and **Cancel**. Omitting them on update removes old choices.
 Decide, Verify and Manual never auto-submit legacy structured replies. Omit `reply`
 for Manual; describe the operation and expected result in `request`.
 
+In ordinary Planner chat, `agent-task action` accepts `{"op":"context"}` on stdin.
+It returns the current conversation's exact origin and open actions, including when
+the list is empty. Before asking for permission, register the actionable Permit at
+that origin. Keep its ID when revising the request and reply. Resolve that ID when
+the proposal is withdrawn or its response has been handled.
+
 For Merge/Permit, register `reply` as structured data; never infer a command from `request` prose:
 
 ```json
