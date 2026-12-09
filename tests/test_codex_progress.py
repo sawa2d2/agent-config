@@ -94,6 +94,14 @@ class Progress(unittest.TestCase):
             protected.append(legacy)
             vanished, _ = task()
             tmux('kill-pane', '-t', vanished['pane'])
+            # Mismatched identity or unfinished work must preserve activity as
+            # well as the pane. Shared finalized panes are tested separately.
+            untouched = [data for data in protected if data not in (split, split_delegate, legacy)]
+            for data in untouched:
+                tmux('set-option', '-w', '-t', data['pane'], '@agent_status', 'working')
+                tmux('set-option', '-w', '-t', data['pane'], '@agent_status_pane', data['pane'])
+            activity = {data['pane']: tmux('show-options', '-w', '-t', data['pane'])
+                        for data in untouched}
             before = cli('--list')
             cli('--cleanup-completed')
             stored = json.loads((ledger / (complete['id'] + '.json')).read_text())
@@ -103,6 +111,8 @@ class Progress(unittest.TestCase):
             self.assertIn(peer, panes)
             for data in protected:
                 self.assertIn(data['pane'], panes)
+            for pane, options in activity.items():
+                self.assertEqual(tmux('show-options', '-w', '-t', pane), options)
             after = cli('--list')
             self.assertEqual(len(before), len(after))
             for data in after:

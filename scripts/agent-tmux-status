@@ -9,6 +9,7 @@
 #                       work until the user submits a prompt (state prompt:
 #                       working, and seen) or a tmux configuration unsets it
 #   @agent_status_at    epoch seconds of the last update
+#   @agent_status_pane  pane that last wrote the window status
 # A working window without updates for @agent_status_stale_after seconds
 # (global option, default 300) becomes stale: the agent may hang or wait for
 # input. After each change, the global option @agent_status_hook, if set, runs
@@ -77,11 +78,20 @@ if [[ -z $pane ]]; then
 fi
 [[ -n $pane ]] || exit 0
 window=$(tmux display-message -p -t "$pane" '#{window_id}' 2>/dev/null) || exit 0
+# Finalized retained workers can still emit trailing tool/turn hooks. Their
+# pane token fences those hooks without suppressing another worker's activity.
+IFS='|' read -r worker finalized < <(tmux display-message -p -t "$pane" '#{@codex_delegate_task}|#{@codex_delegate_finalized}' 2>/dev/null)
+if [[ -n $worker && $worker == "$finalized" ]]; then
+  [[ -n $seen ]] || exit 0
+  # An explicit new prompt starts new activity in a retained conversation.
+  tmux set-option -pqu -t "$pane" @codex_delegate_finalized 2>/dev/null
+fi
 
 if [[ $state == clear ]]; then
   tmux set-option -wqu -t "$window" @agent_status \; \
     set-option -wqu -t "$window" @agent_attention \; \
-    set-option -wqu -t "$window" @agent_status_at 2>/dev/null
+    set-option -wqu -t "$window" @agent_status_at \; \
+    set-option -wqu -t "$window" @agent_status_pane 2>/dev/null
   notify
   exit 0
 fi
@@ -94,6 +104,7 @@ attention=$previous_attention
 [[ -n $seen ]] && attention=
 [[ $state == working ]] || attention=1
 tmux set-option -wq -t "$window" @agent_status "$state" \; \
+  set-option -wq -t "$window" @agent_status_pane "$pane" \; \
   set-option -wq -t "$window" @agent_status_at "$(date +%s)" 2>/dev/null
 if [[ -n $attention ]]; then
   tmux set-option -wq -t "$window" @agent_attention 1 2>/dev/null

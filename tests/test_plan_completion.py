@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -601,8 +602,9 @@ git('branch', '-D', branch)
         args = json.loads((self.base / 'cleanup.json').read_text())
         self.assertEqual(args[:4], ['if-shell', '-F', '-t', '%22'])
         for guard in ('#{pid},123', '#{@codex_delegate_task},' + 'a' * 32,
-                      '#{window_id},@8', '#{pane_pid},456', '#{window_panes},1'):
+                      '#{window_id},@8', '#{pane_pid},456'):
             self.assertIn(guard, args[4])
+        self.assertIn('#{window_panes},1', args[5])
 
     def test_unbound_worker_cleanup_uses_explicit_launch_identity(self):
         path = self.worker()
@@ -705,8 +707,9 @@ git('branch', '-D', branch)
         args = json.loads((self.base / 'cleanup.json').read_text())
         self.assertEqual(args[:4], ['if-shell', '-F', '-t', '%22'])
         for guard in ('#{pid},123', '#{@codex_delegate_task},' + data['id'],
-                      '#{window_id},@8', '#{pane_pid},456', '#{window_panes},1'):
+                      '#{window_id},@8', '#{pane_pid},456'):
             self.assertIn(guard, args[4])
+        self.assertIn('#{window_panes},1', args[5])
 
     def test_bound_worker_finish_after_source_worktree_removal(self):
         task = self.bound()
@@ -1108,6 +1111,10 @@ git('branch', '-D', branch)
 
     def test_old_integrated_callback_works_through_wrapper(self):
         data = self.bound()
+        self.worker(data['id'])
+        tmux = self.bin / 'tmux'
+        tmux.write_text(tmux.read_text().replace(
+            "print('closed')", "with Path(os.environ['HOME'], 'cleanup-calls').open('a') as stream: stream.write('cleanup\\n')\nprint('closed')"))
         command = self.bin / 'gfinish'
         script = command.read_text()
         script = script.replace("branch = git('branch', '--show-current')", "task = subprocess.check_output(['agent-task', 'finish-binding'], text=True).strip()\nbranch = git('branch', '--show-current')")
@@ -1115,6 +1122,7 @@ git('branch', '-D', branch)
         command.write_text(script)
         self.cli('finish', '-y')
         self.assertEqual(self.done.read_text().count(data['id']), 1)
+        self.assertEqual((self.base / 'cleanup-calls').read_text(), 'cleanup\n')
 
     def test_pr_explicit_refresh_and_legacy_association_guidance(self):
         self.github_fixture()
@@ -1165,7 +1173,7 @@ git('branch', '-D', branch)
         self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
         before = self.git('show-ref'), self.plan.read_bytes(), self.done.read_bytes()
         result = self.cli('finish', '-y', ok=False)
-        self.assertIn('approved first', result.stderr)
+        self.assertIn('exactly A', result.stderr)
         self.assertEqual((self.git('show-ref'), self.plan.read_bytes(), self.done.read_bytes()), before)
         self.assertEqual(json.loads(path.read_text()), worker)
         self.assertFalse((self.base / 'cleanup.json').exists())
@@ -1186,7 +1194,7 @@ git('branch', '-D', branch)
         self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'approval')
         before = self.plan.read_bytes(), self.done.read_bytes()
         result = self.cli('finish', '-y', ok=False)
-        self.assertIn('approved first', result.stderr)
+        self.assertIn('exactly A', result.stderr)
         self.assertFalse((self.base / 'cleanup.json').exists())
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
         self.env.pop('AGENT_APPROVAL_DIR')
@@ -1246,6 +1254,190 @@ git('branch', '-D', branch)
         self.git('push', '-q', 'origin', 'main', 'HEAD')
         self.env.pop('AGENT_APPROVAL_DIR', None)
 
+    def real_tmux_finish(self, retained=False, peer_activity=False, wrapper=False,
+                         unknown_activity=False, split_delegate=False, cache_renderer=None):
+        """Installed gfinish in human CLI mode; no live pane or A marker."""
+        self.real_remote()
+        primary = self.repo
+        linked = self.base / 'linked'
+        self.git('worktree', 'add', '-q', '-b', 'fix/linked', str(linked))
+        self.repo = linked
+        data = self.bound()
+        ledger = primary / '.codex-tasks'
+        ledger.mkdir()
+        socket = str(self.base / 'tmux.sock')
+        executable = shutil.which('tmux')
+        def tmux(*args, ok=True):
+            result = subprocess.run([executable, '-S', socket, *args],
+                                    capture_output=True, text=True)
+            if ok:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'fixture')
+        self.addCleanup(lambda: tmux('kill-server', ok=False))
+        pane = tmux('new-window', '-d', '-P', '-F', '#{pane_id}')
+        server, window, pid = tmux('display-message', '-p', '-t', pane,
+                                   '#{pid}\t#{window_id}\t#{pane_pid}').split('\t')
+        worker_id = 'a' * 32
+        tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', worker_id)
+        worker = dict(id=worker_id, branch='fix/linked', worktree=str(linked),
+                      plan_task=data['id'], pane=pane, window=window,
+                      pane_pid=pid, tmux_server=server,
+                      report=dict(state='completed', summary='fixture worker'))
+        if split_delegate:
+            worker['window'] = None
+        path = ledger / (worker_id + '.json')
+        path.write_text(json.dumps(worker))
+        self.env.update(TMUX=socket + ',0,0', TMUX_PANE=pane)
+        peer = tmux('split-window', '-d', '-t', pane, '-P', '-F', '#{pane_id}') if retained else None
+        def status(target, state='working'):
+            result = subprocess.run(['bash', str(ROOT / 'scripts/agent-tmux-status'), state],
+                                    env=dict(self.env, TMUX_PANE=target), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        if cache_renderer:
+            # A real control client gives --sync the client width it requires.
+            # Load only the configured refresh, not the user's full tmux config.
+            client = subprocess.Popen([executable, '-S', socket, '-C', 'attach-session', '-t', 'fixture'],
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            def detach():
+                client.stdin.close()
+                client.wait(timeout=5)
+            self.addCleanup(detach)
+            def wait_for(check):
+                until = time.monotonic() + 3
+                while time.monotonic() < until:
+                    if check():
+                        return
+                    time.sleep(0.02)
+                self.fail('timed out waiting for configured status refresh')
+            wait_for(lambda: bool(tmux('list-clients', '-F', '#{client_width}')))
+            tmux('rename-window', '-t', pane, 'finalized-worker')
+            active_peer = tmux('new-window', '-d', '-n', 'active-peer', '-P', '-F', '#{pane_id}')
+            tmux('set-option', '-g', '@tmux_spinner_frame', '0')
+            refreshes = self.base / 'refreshes'
+            hook = 'bash ' + shlex.quote(cache_renderer) + ' --sync; printf x >> ' + shlex.quote(str(refreshes))
+            tmux('set-option', '-g', '@agent_status_hook', hook)
+            status(active_peer)
+        status(peer if peer_activity else pane)
+        if unknown_activity:
+            tmux('set-option', '-wu', '-t', pane, '@agent_status_pane')
+        activity = tmux('show-options', '-w', '-t', pane)
+        if cache_renderer:
+            wait_for(lambda: refreshes.exists() and len(refreshes.read_text()) == 2)
+            cached = lambda: '\n'.join(tmux('show-options', '-qv', '-t', 'fixture', '@tmux_window_row' + str(row))
+                                       for row in range(5))
+            rendered = lambda: '\n'.join(tmux('display-message', '-p', '-t', 'fixture', '#{E:@tmux_window_row' + str(row) + '}')
+                                         for row in range(5))
+            self.assertEqual(cached().count('@tmux_spinner_frame'), 2)
+            self.assertIn('finalized-worker |', rendered())
+            peer_options = tmux('show-options', '-w', '-t', active_peer)
+            before_cache = cached()
+        # Denied, cancelled and failed direct finalization must preserve activity.
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
+        self.assertNotEqual(self.real_direct('-y').returncode, 0)
+        self.env.pop('AGENT_APPROVAL_DIR')
+        self.assertEqual(self.real_direct('-m', 'cancel', input='n\n').returncode, 0)
+        original = (linked / 'file').read_text()
+        (linked / 'file').write_text('uncommitted fixture change\n')
+        self.assertNotEqual(self.real_direct('-y').returncode, 0)
+        (linked / 'file').write_text(original)
+        self.assertEqual(path.read_text(), json.dumps(worker))
+        self.assertEqual(tmux('show-options', '-w', '-t', pane), activity)
+        if cache_renderer:
+            self.assertEqual(refreshes.read_text(), 'xx')
+        if wrapper:
+            (self.bin / 'gfinish').unlink()
+            (self.bin / 'gfinish').symlink_to(os.environ['REAL_GFINISH'])
+            result = self.cli('finish', '-y', '-m', 'real tmux wrapper')
+        else:
+            result = self.real_direct('-y', '-m', 'real tmux direct')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(linked.exists())
+        self.repo = primary
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['finalized']['commit'], self.git('rev-parse', 'main'))
+        self.assertEqual(saved['report'], worker['report'])
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        panes = tmux('list-panes', '-a', '-F', '#{pane_id}').splitlines()
+        if cache_renderer:
+            if peer_activity or unknown_activity:
+                self.assertEqual(refreshes.read_text(), 'xx')
+                self.assertEqual(cached(), before_cache)
+            else:
+                self.assertIn(pane, panes)
+                self.assertEqual(tmux('display-message', '-p', '-t', pane, '#{@agent_status}'), '')
+                try:
+                    wait_for(lambda: len(refreshes.read_text()) == 3)
+                except AssertionError:
+                    self.fail('status cleared but refresh count=' + str(len(refreshes.read_text()))
+                              + ', cached spinners=' + str(cached().count('@tmux_spinner_frame')))
+                self.assertEqual(cached().count('@tmux_spinner_frame'), 1)
+                self.assertNotIn('finalized-worker |', rendered())
+            self.assertIn('active-peer |', rendered())
+            self.assertIn(active_peer, panes)
+            self.assertEqual(tmux('show-options', '-w', '-t', active_peer), peer_options)
+        if retained or split_delegate:
+            self.assertIn(pane, panes)
+            if peer:
+                self.assertIn(peer, panes)
+            if peer_activity or unknown_activity:
+                self.assertEqual(tmux('show-options', '-w', '-t', pane), activity)
+            else:
+                self.assertEqual(tmux('display-message', '-p', '-t', pane,
+                                      '#{@agent_status}#{@agent_attention}#{@agent_status_at}'), '')
+                # A trailing completed-worker hook must not restart the spinner.
+                status(pane)
+                self.assertEqual(tmux('display-message', '-p', '-t', pane, '#{@agent_status}'), '')
+                if peer:
+                    status(peer)
+                    self.assertEqual(tmux('display-message', '-p', '-t', pane, '#{@agent_status}'), 'working')
+                status(pane, 'prompt')
+                self.assertEqual(tmux('display-message', '-p', '-t', pane, '#{@agent_status}'), 'working')
+        else:
+            self.assertNotIn(pane, panes)
+            self.assertEqual(saved['cleanup'], 'closed')
+        self.cli('complete', data['id'])
+        self.assertEqual(json.loads(path.read_text()), saved)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and shutil.which('tmux'), 'requires REAL_GFINISH and tmux')
+    def test_real_tmux_direct_finish_closes_worker(self):
+        self.real_tmux_finish()
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and shutil.which('tmux'), 'requires REAL_GFINISH and tmux')
+    def test_real_tmux_wrapper_finish_closes_worker(self):
+        self.real_tmux_finish(wrapper=True)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and shutil.which('tmux'), 'requires REAL_GFINISH and tmux')
+    def test_real_tmux_direct_finish_clears_retained_worker_activity(self):
+        self.real_tmux_finish(retained=True)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and shutil.which('tmux'), 'requires REAL_GFINISH and tmux')
+    def test_real_tmux_direct_finish_preserves_peer_activity(self):
+        self.real_tmux_finish(retained=True, peer_activity=True)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and shutil.which('tmux'), 'requires REAL_GFINISH and tmux')
+    def test_real_tmux_direct_finish_preserves_unattributed_activity(self):
+        self.real_tmux_finish(retained=True, unknown_activity=True)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and shutil.which('tmux'), 'requires REAL_GFINISH and tmux')
+    def test_real_tmux_direct_finish_retains_split_delegate_without_owned_window(self):
+        self.real_tmux_finish(split_delegate=True)
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and os.environ.get('REAL_TMUX_STATUS_WINDOWS') and shutil.which('tmux'),
+                         'requires REAL_GFINISH, REAL_TMUX_STATUS_WINDOWS and tmux')
+    def test_real_tmux_finish_refreshes_cached_spinner(self):
+        self.real_tmux_finish(retained=True, cache_renderer=os.environ['REAL_TMUX_STATUS_WINDOWS'])
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and os.environ.get('REAL_TMUX_STATUS_WINDOWS') and shutil.which('tmux'),
+                         'requires REAL_GFINISH, REAL_TMUX_STATUS_WINDOWS and tmux')
+    def test_real_tmux_finish_preserves_cached_peer_spinner(self):
+        self.real_tmux_finish(retained=True, peer_activity=True, cache_renderer=os.environ['REAL_TMUX_STATUS_WINDOWS'])
+
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH') and os.environ.get('REAL_TMUX_STATUS_WINDOWS') and shutil.which('tmux'),
+                         'requires REAL_GFINISH, REAL_TMUX_STATUS_WINDOWS and tmux')
+    def test_real_tmux_finish_preserves_unattributed_cached_spinner(self):
+        self.real_tmux_finish(retained=True, unknown_activity=True, cache_renderer=os.environ['REAL_TMUX_STATUS_WINDOWS'])
+
     @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH')
     def test_direct_linked_success_and_rejections(self):
         self.real_remote()
@@ -1258,7 +1450,7 @@ git('branch', '-D', branch)
         self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
         denied = self.real_direct('-y')
         self.assertNotEqual(denied.returncode, 0)
-        self.assertIn('approved first', denied.stderr)
+        self.assertIn('exactly A', denied.stderr)
         self.env.pop('AGENT_APPROVAL_DIR')
         cancelled = self.real_direct('-m', 'cancel', input='n\n')
         self.assertEqual(cancelled.returncode, 0, cancelled.stderr)

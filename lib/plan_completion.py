@@ -461,8 +461,12 @@ def complete(task_id, delegate=None):
             if binding_ids(json.loads(binding.read_text())) != [task['id'] for task in tasks]:
                 raise ValueError('branch binding changed; preserve associated tasks')
             binding.unlink()
+    if delegate is None:
+        delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
     for task in tasks:
-        reconcile_plan_workers(task, delegate=delegate)
+        for worker_id in reconcile_plan_workers(task, delegate=delegate):
+            for result in delegate['cleanup_completed'](delegate['repository'](), worker_id):
+                print('Worker cleanup: ' + json.dumps(result))
 
 
 def finish_binding():
@@ -630,7 +634,7 @@ def verify_worker_receipt(receipt, cwd=None):
 
 
 def reconcile_plan_workers(task, worker_id=None, delegate=None):
-    """Project completed, explicitly bound plan evidence into the worker ledger."""
+    """Project verified plan evidence and return only newly finalized worker IDs."""
     if not task.get('completed') or not task.get('merged'):
         raise ValueError('worker reconciliation requires completed plan evidence')
     if any(not member.get('completed') or member.get('receipt') != task.get('receipt')
@@ -641,7 +645,7 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
     context = delegate['repository']()
     primary, common, _ = context
     if worker_id is None and not (primary / '.codex-tasks').exists():
-        return
+        return []
     # A deleted linked worktree cannot be reopened; the persisted binding
     # still identifies its repository, independently of pane/worktree presence.
     if (Path(task['binding']).parent != common
@@ -653,7 +657,8 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
     if receipt.get('kind') != 'git-squash':
         if worker_id:
             raise ValueError('worker reconciliation requires a git-squash receipt')
-        return
+        return []
+    finalized = []
     with delegate['writing'](*context) as ledger:
         paths = [ledger / (worker_id + '.json')] if worker_id else sorted(ledger.glob('*.json'))
         for path in paths:
@@ -672,6 +677,8 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
                 continue
             worker.update(finalized=receipt, updated_at=delegate['now']())
             delegate['replace'](path, worker)
+            finalized.append(worker['id'])
+    return finalized
 
 
 def reconcile_worker(worker_id):
@@ -749,13 +756,12 @@ def finish(args):
         if not data.get('merged'):
             legacy_receipt(task_id, evidence)
         finish_success(task_id, delegate=delegate)
-    if worker:
+    if worker and not task_id:
         receipt = squash_receipt(evidence)
         delegate, context, worker_id = worker
         delegate['update'](context, worker_id, finalized=receipt)
-        if not task_id:
-            # gfinish may have removed the worktree containing this source.
-            complete_worker(worker_id, recovery=False, delegate=delegate)
+        # gfinish may have removed the worktree containing this source.
+        complete_worker(worker_id, recovery=False, delegate=delegate)
         for result in delegate['cleanup_completed'](context, worker_id):
             print('Worker cleanup: ' + json.dumps(result))
     return 0

@@ -150,37 +150,57 @@ def observe(data, root):
 
 
 def cleanup_completed(context, task_id=None):
-    """Close only finalized, still-owned sole panes; retain durable reports."""
+    """Close owned sole panes or clear attributable activity; retain reports."""
     results = []
     with writing(*context) as state:
         for path in sorted(state.glob("*.json")):
             data = read(path)
             if not data.get("finalized") or (task_id and data["id"] != task_id):
                 continue
-            if not data.get("window") or not data.get("pane_pid") or data.get("cleanup") == "closed":
+            if not data.get("pane_pid") or data.get("cleanup") in ("closed", "retained"):
                 continue
-            pane, window = data.get("pane", ""), data["window"]
-            if not re.fullmatch(r"%[0-9]+", pane) or not re.fullmatch(r"@[0-9]+", window):
+            pane, window = data.get("pane", ""), data.get("window")
+            if not re.fullmatch(r"%[0-9]+", pane) or (window and not re.fullmatch(r"@[0-9]+", window)):
                 raise ValueError("invalid stored tmux identity")
             # Evaluate ownership and the sole-pane constraint inside tmux. Kill
             # the pane, never the window: a concurrent split cannot lose peers.
             conditions = [f"#{{==:#{{pid}},{data['tmux_server']}}}",
                           f"#{{==:#{{@codex_delegate_task}},{data['id']}}}",
-                          f"#{{==:#{{window_id}},{window}}}",
-                          f"#{{==:#{{pane_pid}},{data['pane_pid']}}}",
-                          "#{==:#{window_panes},1}"]
+                          f"#{{==:#{{pane_pid}},{data['pane_pid']}}}"]
+            if window:
+                conditions.append(f"#{{==:#{{window_id}},{window}}}")
             condition = conditions[0]
             for item in conditions[1:]:
                 condition = "#{&&:" + condition + "," + item + "}"
+            # Split delegates have no owned window: retain them. For retained
+            # panes clear only status written by this pane, never a peer's.
+            close = "#{&&:" + condition + ",#{==:#{window_panes},1}}" if window else "0"
+            clear = (
+                f"set-option -wqu -t {pane} @agent_status ; "
+                f"set-option -wqu -t {pane} @agent_attention ; "
+                f"set-option -wqu -t {pane} @agent_status_at ; "
+                f"set-option -wqu -t {pane} @agent_status_pane ; "
+                # The configured renderer caches rows; clearing options alone
+                # leaves its spinner visible until a later status refresh.
+                'if-shell -F "#{!=:#{@agent_status_hook},}" '
+                + shlex.quote('run-shell -b "#{@agent_status_hook}"'))
+            retained = (
+                f"set-option -p -t {pane} @codex_delegate_finalized {data['id']} ; "
+                f"if-shell -F -t {pane} "
+                f"'#{{&&:#{{==:#{{@agent_status_pane}},{pane}}},#{{!=:#{{@agent_status}},}}}}' "
+                f"{shlex.quote(clear)} ; "
+                "display-message -p retained")
             try:
                 result = run("tmux", "if-shell", "-F", "-t", pane, condition,
-                             f"kill-pane -t {pane} ; display-message -p closed",
-                             "display-message -p retained")
+                             f'if-shell -F -t {pane} {shlex.quote(close)} '
+                             f'{shlex.quote(f"kill-pane -t {pane} ; display-message -p closed")} '
+                             f'{shlex.quote(retained)}',
+                             "display-message -p identity-mismatch")
             except subprocess.SubprocessError as error:
                 results.append(dict(id=data["id"], result="unavailable", error=str(getattr(error, "stderr", None) or error).strip()))
                 continue
-            if result == "closed":
-                data.update(cleanup="closed", cleaned_at=now())
+            if result in ("closed", "retained"):
+                data.update(cleanup=result, cleaned_at=now())
                 replace(path, data)
             results.append(dict(id=data["id"], result=result))
     return results
