@@ -18,7 +18,7 @@ set -euo pipefail
 # has enableOutsideWorkspace in approval.permissionOptions (both documented at
 # https://bob.ibm.com/docs/shell/configuration/approval-settings).
 # The execute group is auto-approved too, but only for commands in
-# allowedExecutors: read-only commands, the Action Required lifecycle CLI,
+# allowedExecutors: read-only commands, the Action Required lifecycle CLI, Bob delegation,
 # and the forms the rtk PreToolUse hook rewrites read-only commands
 # to (`git status` becomes `rtk git status`); Bob matches whole leading words
 # after that rewrite, so without them every rtk command asks for approval.
@@ -60,10 +60,10 @@ RTK_APPROVED_COMMANDS = ["rtk read", "rtk git diff", "rtk git log", "rtk git sho
                          "rtk git status", "rtk grep", "rtk ls", "rtk wc", "rtk du",
                          "rtk df"]
 # Use a quoted here-document for literal JSON stdin: no general producer
-# command allowance is needed. Allow only the action lifecycle CLI, not
-# arbitrary shells or other agent-task subcommands. Registering a request
-# does not grant Permit/Merge approval.
-ACTION_APPROVED_COMMANDS = ["agent-task action"]
+# command allowance is needed. Allow the action lifecycle CLI and the Bob
+# launch path used for user-authorized delegation, not arbitrary shells or
+# other agent-task subcommands. Neither grants implementation or merge authority.
+COORDINATION_APPROVED_COMMANDS = ["agent-task action", "bob-delegate"]
 # Earlier installs raised maxTurns to 300. A long task resends a growing
 # context on every turn, and the handoff note lets a new task continue, so
 # that value goes back to Bob's default of 100; any other value is the user's.
@@ -132,7 +132,7 @@ if executor is None:
 commands = executor.setdefault("approvedCommands", [])
 if not isinstance(commands, list):
     raise SystemExit(f"Expected a list in approval.allowedExecutors approvedCommands: {settings_file}")
-for command in RTK_APPROVED_COMMANDS + ACTION_APPROVED_COMMANDS:
+for command in RTK_APPROVED_COMMANDS + COORDINATION_APPROVED_COMMANDS:
     if command not in commands:
         commands.append(command)
         changed = True

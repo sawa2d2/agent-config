@@ -25,9 +25,8 @@ branch names, and delegate when the user requests it. Do not clear or end this
 conversation automatically. Each selection includes routing metadata computed
 by the editor bridge. Respect that target and its Git authorization. push: deny forbids default-branch
 squash, merge and push, including offline finalization. It still permits verified
-authorized feature-branch commits and pushes. Preserve this restriction in delegation. For Git
-selections carrying a plan task identity, pass `--plan-task ID` to codex-delegate
-when Codex delegation is authorized. It binds before worker startup.
+authorized feature-branch commits and pushes. Preserve this restriction in delegation.
+%(git_launch)s
 Anchor a plan-derived kickoff to the selected task and the latest explicit user
 authorization. Nearby workers, branches and contextual discussion are not targets.
 A later “start implementation” continues that task unless the user explicitly
@@ -55,14 +54,10 @@ request. Reconcile uncertain launches before retrying. Investigations requiring 
 can be answered without implementation Permits. Do not reissue Permit for already authorized work;
 continue within that authorization. Preserve actual execution permissions and
 separate merge/install/settings authority.
-Do not omit --plan-task to turn selected plan work into an unbound worker. For other
-agents, explicitly instruct the worker to run `agent-task bind ID`. After exact merge
+%(plan_binding)s After exact merge
 approval, finalize with `agent-task finish` and the usual gfinish arguments;
 this wraps gfinish without changing its approval checks. Never archive at
-worker completion, verification, commit or push. For Git
-delegation, preserve available original wording with `--user-request TEXT`, or
-provide a concise derived `--task-description TEXT`; never label your worker
-prompt as original user text or invent a plan association. For Git
+worker completion, verification, commit or push. %(git_description)s For Git
 work, use the repository root to create the worktree but start the worker at
 the corresponding relative subdirectory using --worktree-subdir. Never replace a subdirectory with
 the root. For directory work, use --cwd and do not create a branch/worktree or
@@ -234,27 +229,47 @@ def route_existing(task, selected):
     return None
 
 
-def send(task, completion=None):
+def send(task, completion=None, adapter=None):
     # The editor owns the persistent ACP chat. This command only returns content.
     selected = completion if isinstance(completion, list) else ([completion] if completion else [])
     existing = route_existing(task, selected)
     if existing:
         return existing
+    command = {'bob': 'bob-delegate', 'claude': 'agent-delegate',
+               'claude_code': 'agent-delegate'}.get(adapter, 'codex-delegate')
+    codex = command == 'codex-delegate'
+    plan_binding = ("For Git selections carrying a plan task identity, pass `--plan-task ID` to "
+                    "codex-delegate. It binds before worker startup. Do not omit --plan-task "
+                    "to turn selected plan work into an unbound worker." if codex else
+                    "For Git selections carrying a plan task identity, explicitly instruct the worker "
+                    "to run `agent-task bind ID` in the assigned branch before implementation. "
+                    "Never turn selected plan work into an unbound worker.")
+    intro = INTRO % dict(
+        git_launch="For authorized Git delegation, use `" + command + "` from the target repository.",
+        plan_binding=plan_binding,
+        git_description=("For Git delegation, preserve available original wording with `--user-request TEXT`, "
+                         "or provide a concise derived `--task-description TEXT`; never label your worker "
+                         "prompt as original user text or invent a plan association." if codex else
+                         "Preserve available original user wording in the worker prompt, or clearly label "
+                         "a derived task description. Never invent a plan association."))
+    ids = [item['id'] for item in selected]
+    binding = ("Pass `" + " ".join('--plan-task ' + identity for identity in ids) +
+               "` to the authorized codex-delegate invocation. It binds before worker startup." if codex else
+               "Explicitly instruct the worker to run `agent-task bind " + " ".join(ids) +
+               "` in the assigned branch before implementation.")
     if isinstance(completion, list):
         association = ("\nSelected plan task identities (source line, 1-based):\n" +
                        "\n".join(f"- line {item['start'] + 1}: {item['id']}" for item in completion) +
                        "\nThese IDs identify separate owning bullets, not branch mappings. "
                        "The coordinator may implement several items in one branch by explicitly associating their IDs. "
-                       "Do not infer that association merely from this selection. Pass repeated --plan-task ID options "
-                       "or use agent-task bind ID [ID ...] for the chosen group. "
+                       "Do not infer that association merely from this selection. " + binding + " "
                        "Save the corresponding markers before delegation. Finalize only the explicitly "
                        "bound items together through the existing authorized agent-task finish flow.\n")
     else:
         association = ("\nPlan task identity: " + completion['id'] +
-                       ". Pass `--plan-task " + completion['id'] +
-                       "` to the authorized codex-delegate invocation (other agents: explicitly bind this ID). Save the plan marker first. "
+                       ". " + binding + " Save the plan marker first. "
                        "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
-    return dict(plan_targets=[item['id'] for item in selected], content=(INTRO + "\nRouting (keep the specified working directory):\n" +
+    return dict(plan_targets=[item['id'] for item in selected], content=(intro + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization", "default_push")},
                                     ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))

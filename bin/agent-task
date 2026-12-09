@@ -205,7 +205,7 @@ def main():
         completion = None
         if task["completion"] and task["mode"] == "worktree":
             completion = plan_completion.register(task)
-        result = send(task, completion)
+        result = send(task, completion, adapter=data.get("adapter"))
         if completion:
             result["completion"] = completion
         print(json.dumps(result, ensure_ascii=False))

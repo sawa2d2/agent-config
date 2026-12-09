@@ -920,7 +920,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       if reviewing then remove_review() else failed(target, entry, 'Selected conversation unavailable') end
       return
     end
-    run('send', { request = request, reviewed = task, confirmed = true }, function(result)
+    run('send', { request = request, reviewed = task, confirmed = true, adapter = adapter.name }, function(result)
       if ticket ~= target._cockpit.submission then return end
       if result.completion then
         local ok, err = pcall(require('agent_config_plan').mark, request, result.completion)

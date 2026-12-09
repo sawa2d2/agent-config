@@ -343,6 +343,32 @@ git('branch', '-D', branch)
         partial = dict(request, start=[saved['start'] + 3, 0], end=[saved['start'] + 3, 0])
         self.assertFalse(json.loads(self.route_selection(partial).stdout)['continuations'][0]['reselection'])
 
+    def test_adapter_specific_plan_binding_payload(self):
+        for grouped in (False, True):
+            for adapter in ('bob', 'codex', None):
+                with self.subTest(grouped=grouped, adapter=adapter):
+                    request, _ = self.selected()
+                    if grouped:
+                        request['end'] = [8, 0]
+                    prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+                    payload = dict(request=request, reviewed=prepared, confirmed=True)
+                    if adapter:
+                        payload['adapter'] = adapter
+                    result = json.loads(self.cli('send', data=payload).stdout)
+                    completion = result['completion']
+                    ids = [item['id'] for item in completion] if isinstance(completion, list) else [completion['id']]
+                    self.assertEqual(result['plan_targets'], ids)
+                    text = result['content']
+                    if adapter == 'bob':
+                        self.assertIn('use `bob-delegate`', text)
+                        self.assertNotIn('--plan-task', text)
+                        self.assertIn('agent-task bind ' + ' '.join(ids), text)
+                        self.assertIn('assigned branch', text)
+                    else:
+                        self.assertIn('use `codex-delegate`', text)
+                        for identity in ids:
+                            self.assertIn('--plan-task ' + identity, text)
+
     def test_reselect_id_without_binding_remains_new_selection(self):
         _, task = self.selected()
         self.mark(task)

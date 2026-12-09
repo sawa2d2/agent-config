@@ -52,7 +52,11 @@ return function(module, chat, original, keys, wait_for, messages)
         (cleared and successor.acp_connection.session_id == 'fresh' and not successor.current_request),
         'Delegation must follow confirmed fresh ACP session and Planner configuration')
       if command[2] == 'prepare' then prepared = prepared + 1 else sent = sent + 1 end
-      local request = vim.json.decode(opts.stdin).request
+      local payload = vim.json.decode(opts.stdin)
+      if command[2] == 'send' then
+        assert(payload.adapter == (successor or chat).adapter.name, 'Send the actual destination adapter')
+      end
+      local request = payload.request
       assert(vim.deep_equal(request.lines, before), 'Keep the original source snapshot')
       assert(vim.deep_equal(request.start, { 5, 0 }) and
         vim.deep_equal(request['end'], single_confirmation and { 7, 13 } or { 6, 15 }))
@@ -129,6 +133,13 @@ return function(module, chat, original, keys, wait_for, messages)
     local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
     assert(logged:find('- selected 日本語\n  child details', 1, true), logged)
     assert(not logged:find('Unsent Planner draft', 1, true), 'Never send the draft')
+    local command = chat.adapter.name == 'bob' and 'bob-delegate' or 'codex-delegate'
+    assert(logged:find('use `' .. command .. '`', 1, true), 'Deliver guidance for the actual Planner')
+    if chat.adapter.name == 'bob' then
+      assert(not logged:find('--plan-task', 1, true), 'Bob does not accept Codex launch flags')
+      local id = assert(saved[6]:match('agent%-task:([%da-f]+)'))
+      assert(logged:find('agent-task bind ' .. id, 1, true), 'Bind the selected task in the Bob branch')
+    end
   elseif scenario == 'clear-delegate-cancel' or normal_cancel then
     for _, key in ipairs({ 'n', '<Esc>', '<C-c>', 'q', 'Y' }) do
       vim.api.nvim_set_current_win(chat._cockpit.editor)

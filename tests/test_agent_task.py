@@ -179,6 +179,28 @@ print('$42')
         self.assertFalse((self.base / 'tmux.log').exists())
         self.assertFalse((self.repo / 'NEVER').exists())
 
+    def test_adapter_specific_delegation_payload(self):
+        request = self.request()
+        task = self.good(request)
+        for adapter, command in (('bob', 'bob-delegate'), ('codex', 'codex-delegate'),
+                                 ('claude_code', 'agent-delegate'), (None, 'codex-delegate')):
+            with self.subTest(adapter=adapter):
+                extra = dict(adapter=adapter) if adapter else {}
+                code, result = self.call(request, 'send', reviewed=task, confirmed=True, **extra)
+                self.assertEqual(code, 0, result)
+                text = result['content']
+                self.assertIn('use `' + command + '`', text)
+                self.assertEqual(result['plan_targets'], [])
+                self.assertTrue(text.endswith(task['prompt']))
+                for common in ('agent-task action', 'agent-task progress', 'agent-task finish',
+                               'codex-delegate --ocp progress'):
+                    self.assertIn(common, text)
+                if adapter in ('bob', 'claude_code'):
+                    self.assertNotIn('--plan-task', text)
+                    self.assertNotIn('--user-request', text)
+                    self.assertNotIn('--task-description', text)
+                    self.assertIn('agent-task bind ID', text)
+
     def test_edit_opens_codecompanion_without_tmux_and_preserves_cloud_note(self):
         cloud = self.base / 'cloud note.md'
         cloud.write_text('# My unchanged plan\n')
@@ -478,7 +500,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_plan_normal_delegate(self):
-        self.headless_nvim([('codex', 'clear-delegate-normal')])
+        self.headless_nvim([(agent, 'clear-delegate-normal') for agent in ('codex', 'bob')])
 
     def test_plan_normal_delegate_review(self):
         self.env['TASK_NORMAL_REVIEW'] = '1'
