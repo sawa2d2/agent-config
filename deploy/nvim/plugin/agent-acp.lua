@@ -179,7 +179,7 @@ codecompanion.setup({
           formatted_name = "IBM Bob",
           type = "acp",
           roles = { llm = "assistant", user = "user" },
-          commands = { default = { "bob", "acp" } },
+          commands = { default = { "bob", "acp", "--auto-approve" } },
           defaults = { mcpServers = {}, timeout = 20000 },
           parameters = {
             protocolVersion = 1,

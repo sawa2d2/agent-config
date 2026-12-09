@@ -53,7 +53,7 @@ local function check(choice, expected)
   assert(captured.interactions.chat.adapter == expected, "wrong selection: " .. tostring(choice))
   assert(#messages == 0)
   local bob = captured.adapters.acp.bob()
-  assert(vim.deep_equal(bob.commands.default, { "bob", "acp" }))
+  assert(vim.deep_equal(bob.commands.default, { "bob", "acp", "--auto-approve" }))
   assert(vim.fn.maparg("<leader>aa", "n"):find("CodeCompanionChat Toggle", 1, true))
 end
 package.loaded["codecompanion.adapters.acp.helpers"] = {}
