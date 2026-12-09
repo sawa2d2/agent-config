@@ -2,6 +2,7 @@
 """Public cockpit CLI tests. Isolated HOME, fake tmux/agents, real Git and Neovim."""
 import json
 import os
+import runpy
 import shutil
 import shlex
 import sqlite3
@@ -10,6 +11,8 @@ import subprocess
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/agent-task'
@@ -37,8 +40,9 @@ class Tasks(unittest.TestCase):
 a = sys.argv[1:]
 with open(os.environ['TASK_BASE'] + '/tmux.log', 'a') as stream:
     stream.write(json.dumps(a) + '\\n')
-assert a[0] == 'display-message' and a[-1] == '#{session_id}', a
-print('$42')
+assert a == ['list-sessions', '-F', '#{session_id} #{session_name}'], a
+print('$41 other')
+print('$42 2')
 """)
 
     def script(self, name, body):
@@ -80,6 +84,64 @@ print('$42')
         self.assertEqual(self.good(r)['session'], '$42')
         self.assertEqual(self.good(r)['path'], str(self.workspace))
 
+    def test_live_tmux_session_routing(self):
+        (self.base / 'tmux').unlink()  # Use the real tmux binary.
+        socket = str(self.base / 'socket')
+
+        def tmux(*args):
+            return subprocess.check_output(['tmux', '-S', socket, *args], env=self.env, text=True).rstrip('\n')
+
+        pane = tmux('-f', '/dev/null', 'new-session', '-d', '-s', '0', '-P', '-F', '#{pane_id}')
+        self.addCleanup(tmux, 'kill-server')
+        self.env.update(TMUX=tmux('display-message', '-p', '-t', pane, '#{socket_path},#{pid},0'), TMUX_PANE=pane)
+        tmux('new-session', '-d', '-s', '2')
+        tmux('new-session', '-d', '-s', 'other session')
+        self.assertEqual(tmux('display-message', '-p', '-t', pane, '#{session_name}'), '0')
+        self.assertEqual(set(tmux('list-sessions', '-F', '#{session_id} #{session_name}').splitlines()),
+                         {'$0 0', '$1 2', '$2 other session'})
+
+        delegate = runpy.run_path(str(ROOT / 'bin/codex-delegate'))
+        for value, expected in [('2', '$1'), ('$2', '$2'), ('other session', '$2'), (None, '$0')]:
+            with self.subTest(value=value):
+                request = self.request(['session: ' + value]) if value else self.request()
+                task = self.good(request)
+                self.assertEqual(task['session'], expected if value else None)
+                code, sent = self.call(request, 'send', confirmed=True, reviewed=task)
+                self.assertEqual(code, 0, sent)
+                route = json.loads(sent['content'].split('Routing (keep the specified working directory):\n')[1].splitlines()[0])
+                self.assertEqual(route['session'], task['session'])
+                args = SimpleNamespace(session=route['session'], pane=False)
+                with patch.dict(os.environ, self.env):
+                    delegate['validate_session'](args)
+                    worker_pane = delegate['create_pane'](args, route['path'], 'worker')
+                self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
+
+        for missing in ('other', 'other*', '1', '$9'):
+            self.bad(self.request(['session: ' + missing]), 'unavailable')
+
+        request = self.request(['session: 2'])
+        reviewed = self.good(request)
+        tmux('kill-session', '-t', '$1')
+        tmux('new-session', '-d', '-s', '2')
+        code, result = self.call(request, 'send', confirmed=True, reviewed=reviewed)
+        self.assertNotEqual(code, 0)
+        self.assertIn('Reviewed task changed', result['error'])
+
+    def test_multi_repository_session_names(self):
+        other = self.base / 'other'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        request = self.request([f'path: {self.repo}', 'session: 2'])
+        request['lines'] += ['# Other', '```agent-target', f'path: {other}', 'session: $42', '```', 'other task']
+        request['end'] = [len(request['lines']) - 1, 0]
+        task = self.good(request)
+        self.assertEqual(task['session'], '$42')
+        self.assertEqual([target['path'] for target in task['targets']], [str(self.repo), str(other)])
+        request['lines'][-3] = 'session: $41'
+        self.bad(request, 'conflicting sessions')
+        del request['lines'][-3]
+        request['end'][0] -= 1
+        self.bad(request, 'conflicting sessions')
+
     def test_target_whitespace_and_default_push_deny(self):
         request = self.request(['', f'  path : {self.repo}  ', ' \t', ' push : deny ', ''])
         task = self.good(request)
@@ -98,7 +160,7 @@ print('$42')
     def test_config_validation(self):
         for config in (['repo: /tmp'], ['mode: directory'], ['cwd: /tmp'], ['path: relative'],
                        ['path: /tmp/$HOME'], ['unknown: nope'], ['path: /tmp', 'path: /tmp'],
-                       ['session: name'], ['session: $41']):
+                       ['session: name'], ['session: $40']):
             self.assertNotEqual(self.call(self.request(config))[0], 0, config)
         r = self.request()
         r.update(start=[2, 0], end=[2, 5])
@@ -674,7 +736,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     tmux_log = self.base / 'tmux.log'
                     if tmux_log.exists():
                         for line in tmux_log.read_text().splitlines():
-                            self.assertEqual(json.loads(line)[0], 'display-message',
+                            self.assertIn(json.loads(line)[0], ('display-message', 'list-sessions'),
                                              'Closing the editor must not control tmux workers')
                 command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
                            'claude_code': 'claude-agent-acp'}[choice or 'bob']

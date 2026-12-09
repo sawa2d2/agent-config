@@ -20,6 +20,23 @@ def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
 
 
+def resolve_session(configs):
+    requested = {config.get("session") for config in configs}
+    if requested == {None}:
+        return None
+    require(None not in requested, "Multi-repository selection has conflicting sessions")
+    listing = subprocess.check_output(["tmux", "list-sessions", "-F", "#{session_id} #{session_name}"], text=True)
+    sessions = [row.split(" ", 1) for row in listing.rstrip("\n").split("\n")]
+    resolved = set()
+    for value in requested:
+        by_id = re.fullmatch(r"\$[0-9]+", value)
+        session = next((sid for sid, name in sessions if value == (sid if by_id else name)), None)
+        require(session is not None, f"tmux session {value} is unavailable; no fallback")
+        resolved.add(session)
+    require(len(resolved) == 1, "Multi-repository selection has conflicting sessions")
+    return resolved.pop()
+
+
 def prepare(request):
     lines = request["lines"]
     require(isinstance(lines, list) and lines and all(isinstance(s, str) and "\n" not in s and "\r" not in s and "\0" not in s for s in lines), "lines must be buffer lines without newlines or NUL")
@@ -54,11 +71,7 @@ def prepare(request):
     config = configs[0]
     path = directory(config["path"]) if "path" in config else workspace()
     route = routing(path)
-    session = config.get("session")
-    if session is not None:
-        require(re.fullmatch(r"\$[0-9]+", session), "session must be a tmux session ID such as $7")
-        result = subprocess.run(["tmux", "display-message", "-p", "-t", session, "#{session_id}"], capture_output=True, text=True)
-        require(result.returncode == 0 and result.stdout.strip() == session, f"tmux session {session} is unavailable; no fallback")
+    session = resolve_session(configs)
     branch = config.get("branch")
     if branch is not None:
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
@@ -79,7 +92,6 @@ def prepare(request):
             target_branch = fields.get('branch')
             require(not target_branch or (not target_branch.startswith(('-', '@')) and target_branch != 'HEAD'
                     and git(target_path, 'check-ref-format', '--branch', target_branch).returncode == 0), 'Invalid branch name')
-            require(fields.get('session') == session, 'Multi-repository selection has conflicting sessions')
             targets.append(dict(default_push=default_push(nodes, target_id), path=str(target_path), branch=target_branch, **target_route))
         require(len({target['repo'] for target in targets}) == len(targets),
                 'Select different branch scopes in one repository separately')
