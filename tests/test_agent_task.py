@@ -394,7 +394,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', case) for case in ('tab-navigation', 'tab-plan-view', 'tab-preserve-views')])
 
     def test_ocp_tab_spinner(self):
-        self.headless_nvim([('bob', case) for case in ('tabs', 'activity', 'prompt-error', 'cancel-normal', 'cancel-insert')])
+        self.headless_nvim([('bob', case) for case in ('tabs', 'activity', 'prompt-error', 'cancel-normal', 'cancel-insert')]
+                           + [(agent, 'prompt-error') for agent in ('codex', 'claude')])
 
     def test_conversation_tabs(self):
         self.headless_nvim([('bob', 'tabs'), ('bob', 'message-boundaries')])

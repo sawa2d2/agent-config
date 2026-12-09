@@ -146,12 +146,15 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     return true
   end
   -- Observe the actual ACP write boundary, not queue/claim bookkeeping.
-  local establishment_request
+  local establishment_request, prompt_request
   local write_message = connection.write_message
   function connection:write_message(data)
     local ok, message = pcall(vim.json.decode, data)
     if ok and establishment_request and message.method == establishment_request.method then
       establishment_request.id = message.id
+    end
+    if ok and chat.adapter.name == 'bob' and message.method == 'session/prompt' then
+      prompt_request = { method = message.method, id = message.id }
     end
     local entry = chat._cockpit.queue[1]
     if ok and message.method == 'session/prompt' and entry and entry.state == 'Sending' then
@@ -173,6 +176,19 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       local detail = type(message.error.message) == 'string' and
         message.error.message:gsub('%c', ' '):sub(1, 240) or 'Unknown error'
       establishment_request.error = establishment_request.method .. ' (' .. code .. '): ' .. detail
+    end
+    if ok and prompt_request and prompt_request.id == message.id and not message.method then
+      if type(message.error) == 'table' then
+        -- Bob keeps exception details in error.data. Reference the local log
+        -- without copying private details or the payload into OCP diagnostics.
+        local code = type(message.error.code) == 'number' and tostring(message.error.code) or 'unknown'
+        local detail = type(message.error.message) == 'string' and
+          message.error.message:gsub('%c', ' '):sub(1, 240) or 'Unknown error'
+        vim.notify('agent-task: ' .. prompt_request.method .. ' (' .. code .. '): ' .. detail ..
+          ' [request ID: ' .. tostring(prompt_request.id) .. '; local ACP log: ' ..
+          (self._rpc_log and self._rpc_log.path or 'unavailable') .. ']', vim.log.levels.ERROR)
+      end
+      prompt_request = nil
     end
     -- Ctrl+C may have detached the submitted entry from the FIFO.
     local entry = self._agent_config_transport_entry

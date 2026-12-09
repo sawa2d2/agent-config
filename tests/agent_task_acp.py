@@ -107,6 +107,8 @@ for line in sys.stdin:
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)
         result = dict(sessionId=session_id)
     elif method == 'session/load':
+        if scenario == 'prompt-error':
+            print(json.dumps(dict(jsonrpc='2.0', id=-999, error=dict(code=-32603, message='UNRELATED_RPC_ERROR', data=dict(details='PRIVATE_UNRELATED_DATA')))), flush=True)
         model, effort = 'gpt-6.1', 'high'
         if scenario == 'load-failure' or (scenario == 'restart-failure' and params['sessionId'] != 'previous'):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='load failed'))), flush=True)
@@ -274,7 +276,9 @@ for line in sys.stdin:
                 sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk',
                                                 content=dict(type='text', text='New protected answer'))))), flush=True)
         if scenario == 'prompt-error' or (scenario == 'queue-acp-error' and 'First queued task' in text):
-            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='prompt failed'))), flush=True)
+            error = (dict(code=-32603, message='Internal error', data=dict(details='PRIVATE_PROMPT_DATA exception reason'))
+                     if scenario == 'prompt-error' else dict(code=-32603, message='prompt failed'))
+            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=error)), flush=True)
             continue
         if scenario == 'activity':
             for index, text in enumerate(('\n'.join('output ' + str(i) for i in range(80)), '\nSecond output', '\nThird output')):

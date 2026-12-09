@@ -633,6 +633,7 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   -- Put enough history above the request to reproduce submission from the top.
   chat:add_buf_message({ role = 'llm', content = string.rep('history\n', 80) })
   keys('gg')
+  local queue_before = vim.deepcopy(chat._cockpit.queue)
   local message = { role = 'user', content = 'Show activity and output' }
   chat:add_message(message)
   chat:add_buf_message(message)
@@ -646,6 +647,32 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   if scenario == 'prompt-error' then
     wait_for(function() return not chat.current_request end)
     assert(vim.wo[chat.ui.winnr].winbar == require('agent_config_usage').text(chat), 'Errors must clear activity')
+    local requests = {}
+    for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+      local request = vim.json.decode(line)
+      if request.method == 'session/prompt' then table.insert(requests, request) end
+    end
+    assert(#requests == 1, 'Diagnostic must not resend the failed prompt')
+    assert(vim.deep_equal(chat._cockpit.queue, queue_before), 'Diagnostics must preserve the queue')
+    local log = assert(chat.acp_connection._rpc_log).path
+    local expected = 'session/prompt (-32603): Internal error [request ID: ' .. requests[1].id ..
+      '; local ACP log: ' .. log .. ']'
+    local count = 0
+    for _, notice in ipairs(messages) do
+      if notice:find(expected, 1, true) then count = count + 1 end
+    end
+    assert(count == (chat.adapter.name == 'bob' and 1 or 0),
+      'Keep exactly one correlated Bob prompt diagnostic: ' .. table.concat(messages, '\n'))
+    local visible = table.concat(messages, '\n') .. '\n' ..
+      table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n')
+    for _, private in ipairs({ 'PRIVATE_PROMPT_DATA', 'PRIVATE_UNRELATED_DATA', 'UNRELATED_RPC_ERROR',
+        'Show activity and output', '"jsonrpc"', 'exception reason' }) do
+      -- The user prompt belongs in chat, but never in a diagnostic notification.
+      local output = private == 'Show activity and output' and table.concat(messages, '\n') or visible
+      assert(not output:find(private, 1, true), 'Diagnostics must not expose ' .. private)
+    end
+    assert(table.concat(vim.fn.readfile(log), '\n'):find('PRIVATE_PROMPT_DATA', 1, true),
+      'Use the actual per-connection local log, whose body stays private')
   else
     local function contains(text)
       return table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find(text, 1, true)
