@@ -21,6 +21,14 @@ return function(owner, module, keys, wait)
   local function active_pane()
     return tmux('list-clients', '-F', '#{pane_id}')
   end
+  local function navigate(action_id)
+    local result
+    vim.system({ 'agent-task', 'action' }, { text = true, stdin = vim.json.encode({
+      op = 'navigate', origin = origin, id = action_id,
+    }) }, function(done) result = done end)
+    wait(function() return result ~= nil end)
+    return result
+  end
   for _, chat in ipairs({ owner, other }) do
     api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { 'Draft ' .. chat.bufnr })
   end
@@ -61,6 +69,21 @@ return function(owner, module, keys, wait)
     local hint = role == 'W' and 'Space: open Worker window' or 'Space: open Planner tab'
     assert(api.nvim_buf_get_lines(buffer, row + 1, row + 2, false)[1]:find(hint, 1, true))
     assert(vim.deep_equal(record, vim.fn.readfile(path)))
+    -- Invoke the external popup API while a different tmux pane and chat are active.
+    api.nvim_set_current_win(other.ui.winnr)
+    tmux('select-window', '-t', role == 'P' and pane or vim.env.TMUX_PANE)
+    local result = navigate(item.id)
+    assert(result.code == 0 and vim.json.decode(result.stdout).opened, result.stdout .. result.stderr)
+    assert(active_pane() == (role == 'P' and vim.env.TMUX_PANE or pane))
+    assert(api.nvim_get_current_win() == (role == 'P' and owner.ui.winnr or other.ui.winnr))
+    assert(vim.deep_equal(record, vim.fn.readfile(path)))
+    if role == 'W' then
+      tmux('select-window', '-t', vim.env.TMUX_PANE)
+      tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', 'stale')
+      assert(navigate(item.id).code ~= 0 and active_pane() == vim.env.TMUX_PANE)
+      tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', id)
+    end
+    api.nvim_set_current_win(window)
     if role == 'W' then
       local replies = require('agent_config_action_reply')
       local send, select, input, confirm = replies.send, vim.ui.select, vim.ui.input, vim.fn.confirm
@@ -109,6 +132,16 @@ return function(owner, module, keys, wait)
       replies.send, vim.ui.select, vim.ui.input, vim.fn.confirm = send, select, input, confirm
     end
   end
+  local planner = vim.json.decode(run({ 'agent-task', 'action' }, vim.json.encode({
+    op = 'set', origin = origin, title = 'Planner only', category = 'decision', request = 'Choose',
+  })))
+  api.nvim_set_current_win(other.ui.winnr)
+  assert(navigate(planner.id).code == 0 and api.nvim_get_current_win() == owner.ui.winnr)
+  run({ 'agent-task', 'action' }, vim.json.encode({
+    op = 'resolve', origin = origin, id = planner.id, resolution = 'Fixture closed',
+  }))
+  api.nvim_set_current_win(other.ui.winnr)
+  assert(navigate(planner.id).code ~= 0 and api.nvim_get_current_win() == other.ui.winnr)
   for _, chat in ipairs({ owner, other }) do
     assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Draft ' .. chat.bufnr)
     assert(not chat.current_request and #chat._cockpit.queue == 0)

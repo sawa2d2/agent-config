@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Public cockpit CLI tests. Isolated HOME, fake tmux/agents, real Git and Neovim."""
+import fcntl
 import json
 import os
 import runpy
@@ -437,7 +438,28 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     command + ['display-message', '-p', '-t', 'plan', '#{pane_id} #{pid}'],
                     text=True).split()
                 self.env.update(TMUX=f'{socket},{server},0', TMUX_PANE=pane, TASK_ACTION_CASE='navigation')
-                self.headless_nvim([('codex', 'actions')])
+
+                def run_in_pane(argv, env, timeout, **kwargs):
+                    editor_socket = str(self.base / 'owner.sock')
+                    state = Path(env['XDG_STATE_HOME']) / 'agent-config/cockpit'
+                    state.mkdir(parents=True)
+                    output = self.base / 'nvim-output'
+                    status = self.base / 'nvim-status'
+                    # Pass only fixture overrides to the isolated server's pane.
+                    overrides = [f'{key}={value}' for key, value in env.items()
+                                 if os.environ.get(key) != value and key not in ('TMUX', 'TMUX_PANE')]
+                    launch = shlex.join(['env', *overrides, *argv, '--listen', editor_socket])
+                    with (state / 'test.lock').open('w') as lock:
+                        json.dump(dict(pane=pane, tmux=env['TMUX'], server=editor_socket), lock)
+                        lock.flush()
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        subprocess.run(command + ['respawn-pane', '-k', '-t', pane,
+                            f'{launch} >{shlex.quote(str(output))} 2>&1; echo $? >{shlex.quote(str(status))}; '
+                            'tmux wait-for -S editor-done'], check=True)
+                        subprocess.run(command + ['wait-for', 'editor-done'], check=True, timeout=timeout)
+                        return subprocess.CompletedProcess(argv, int(status.read_text()), output.read_text(), '')
+
+                self.headless_nvim([('codex', 'actions')], run_editor=run_in_pane)
             finally:
                 client.terminate()
                 subprocess.run(command + ['kill-server'], capture_output=True)
@@ -685,7 +707,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_selection_timer_close(self):
         self.headless_nvim([('bob', 'selection-timer-' + case) for case in ('ready', 'cancel', 'timeout')])
 
-    def headless_nvim(self, selected_cases=None):
+    def headless_nvim(self, selected_cases=None, run_editor=subprocess.run):
         (self.base / 'agent-task').symlink_to(CLI)
         (self.base / 'codex-delegate').symlink_to(ROOT / 'bin/codex-delegate')
         if not PLUGIN.is_dir():
@@ -737,7 +759,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if scenario == 'actions':
                     entry = ['-c', 'lua local ok, err = xpcall(function() dofile(' + json.dumps(str(script)) +
                              ') end, debug.traceback); if not ok then vim.api.nvim_err_writeln(err); vim.cmd("cquit") end']
-                result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', *entry],
+                result = run_editor(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', *entry],
                                         env=selected_env,
                                         capture_output=True, text=True, timeout=60 if scenario == 'actions' else 30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

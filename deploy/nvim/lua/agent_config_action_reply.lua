@@ -85,7 +85,6 @@ function M.call(encoded)
     vim.cmd(request.key == 'H' and 'tabprevious' or 'tabnext')
     return 'ok'
   end
-  assert(request.key == 'enter' or request.key == 'a', 'Unsupported action key')
   local item = request.item
   local result = vim.system({ 'agent-task', 'action' }, { text = true,
     stdin = vim.json.encode({ op = 'list', origin = item.origin }),
@@ -101,6 +100,12 @@ function M.call(encoded)
     assert(vim.deep_equal(current[field], item[field]), 'Action changed; select again')
   end
   assert(item.destination.workspace == workspace, 'Action workspace changed')
+  if request.op == 'navigate' then
+    assert(not current.execution, 'Worker ownership changed')
+    assert(require('agent_config_delegate').focus_origin(current.destination), 'Owning conversation unavailable')
+    return 'ok'
+  end
+  assert(request.key == 'enter' or request.key == 'a', 'Unsupported action key')
   if item.execution and item.execution ~= vim.NIL then
     local response = item.category == 'manual' and request.resolution or request.response
     if item.category == 'manual' or item.category == 'decision' or item.category == 'verification' then

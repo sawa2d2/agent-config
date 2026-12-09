@@ -885,6 +885,20 @@ Press **x** on the selected row to open the cleanup menu for **Withdraw**,
 **Report done**, or **Free-form result**; Cancel closes the menu without writing. This entry
 point calls the local `action-web` cleanup API and is owned by dotfiles;
 agent-config does not install or reload tmux bindings.
+A popup can navigate to an open durable action by passing its exact pair
+from the action listing to `agent-task action` on stdin:
+
+```json
+{"op":"navigate","origin":"/absolute/path/to/origin.json","id":"0123456789abcdef0123456789abcdef"}
+```
+
+The CLI rereads the action and its current owner. A Planner-owned action
+(including one with an associated Worker) opens its exact conversation in
+the owning Nvim pane. A Worker-owned action selects its verified tmux pane.
+Navigation preserves drafts and sends no response. Success returns
+`{"opened":true}` with exit 0. A stale action or unavailable owner returns
+`{"error":"..."}` with exit 1.
+
 The legacy interactive curses `action-popup` launcher is retired. Calling it
 without `--json` returns a usage error and never opens tmux.
 
