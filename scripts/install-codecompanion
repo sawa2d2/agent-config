@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Native start packages, shared with nix/apply. Keep existing user/Nix packages.
+plugin_dir="${XDG_DATA_HOME:-"$HOME/.local/share"}/nvim/site/pack/agent-config/start"
+mkdir -p -- "$plugin_dir"
+tmp=$(mktemp -d "$plugin_dir/.install-codecompanion.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+
+install_plugin() {
+  local name=$1 url=$2 revision=$3 destination
+  destination="$plugin_dir/$name"
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    printf 'Keeping existing package: %s\n' "$destination"
+    return
+  fi
+  # Publish only completed clones so a failed download can be retried safely.
+  git clone --depth 1 --branch "$revision" "$url" "$tmp/$name"
+  mv -- "$tmp/$name" "$destination"
+  printf 'Installed: %s (%s)\n' "$destination" "$revision"
+}
+
+install_plugin codecompanion-nvim https://github.com/olimorris/codecompanion.nvim.git v19.27.0
+install_plugin plenary-nvim https://github.com/nvim-lua/plenary.nvim.git master

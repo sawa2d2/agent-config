@@ -53,15 +53,25 @@ Optional extras:
 ```bash
 bash scripts/install-bob-shell                    # IBM Bob Shell
 bash scripts/install-bob-ralph                    # experimental Bob Ralph runner
-bash scripts/install-nvim-acp && bash nix/apply   # Neovim CodeCompanion chat (<leader>aa)
+bash scripts/install-codecompanion               # Neovim plugins, without Nix
+bash scripts/install-nvim-acp                    # optional ACP config (<leader>aa)
 ```
+
+`scripts/install-codecompanion` requires Git and installs CodeCompanion v19.27.0
+and plenary.nvim (master) into
+`${XDG_DATA_HOME:-$HOME/.local/share}/nvim/site/pack/agent-config/start`.
+It preserves existing packages, including Nix symlinks; rerun it to finish a
+partial installation. Existing packages are not updated or repaired. Use Neovim
+0.11+ and curl. If the ACP configuration already reports a missing CodeCompanion
+module, run only `bash scripts/install-codecompanion`, then restart Neovim.
 
 `scripts/install-nix-tools` (also run by `./install`) manages `claude-code`,
 `claude-agent-acp`, `codex`, and `codex-acp` through Nix. CodeCompanion 19.27.0
 launches `claude-agent-acp` for Claude and `codex-acp` for Codex; the Codex CLI
 alone does not provide that executable. Re-run `bash scripts/install-nix-tools`
 to add missing packages to an existing Nix profile. `nix/apply` manages the
-Neovim plugins separately. Bob uses `bob acp` from Bob Shell, owned by
+Neovim plugins separately as an alternative to the Nix-free installer. Bob uses
+`bob acp` from Bob Shell, owned by
 `scripts/install-bob-shell` and IBM's official installer (npm/pnpm/yarn),
 without a separate Nix ACP package.
 
@@ -146,9 +156,11 @@ to send an exact Visual selection to the agent beside `plan.md`. Set
 resuming the previous workspace session without sending a startup prompt. The
 installer supplies the plan CLI and managed runtime link; dotfiles supplies the
 Visual mapping. The chat requires CodeCompanion 19.27.0 and its dependencies,
-installed separately with `bash scripts/install-nvim-acp && bash nix/apply`,
-plus the selected agent's ACP executable. Installing Bob Shell alone does not
-install the Neovim plugins. If CodeCompanion cannot load, `plan` keeps the notes
+installed separately with `bash scripts/install-codecompanion`
+(or `bash nix/apply` on x86_64 Linux with Nix). Install the optional ACP
+configuration with `bash scripts/install-nvim-acp` if it is not already present.
+The selected agent's ACP executable is also required. Installing Bob Shell alone
+does not install the Neovim plugins. If CodeCompanion cannot load, `plan` keeps the notes
 available and reports the dependency error; selections cannot be sent until it
 is resolved. See [Markdown delegation](docs/markdown-delegation.md) for
 configuration, scope rules, examples, and installation after merge.
