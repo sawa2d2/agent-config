@@ -169,7 +169,7 @@ class StartupTests(unittest.TestCase):
     def test_codex_requires_explicit_report(self):
         from contextlib import nullcontext, redirect_stdout
         from importlib.machinery import SourceFileLoader
-        import argparse
+        import sys
         import io
         import json
         loader = SourceFileLoader('codex_delegate', str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
@@ -198,7 +198,10 @@ class StartupTests(unittest.TestCase):
                     if not check():
                         raise startup.StartupError('report timeout')
 
-                with patch.dict('os.environ', {'TMUX': 'fixture'}), \
+                with patch.dict(sys.modules, {loader.name: codex}), \
+                     patch('sys.argv', ['codex-delegate', 'fixture', 'Task']), \
+                     patch.dict('os.environ', {'TMUX': 'fixture'}, clear=True), \
+                     patch.object(codex, 'repository', return_value=(root, root, [])), \
                      patch.object(codex.shutil, 'which', return_value='fixture'), \
                      patch.object(codex, 'git', return_value=directory), \
                      patch.object(codex, 'run', side_effect=run), \
@@ -208,13 +211,12 @@ class StartupTests(unittest.TestCase):
                      patch.object(codex, 'submit') as submit, \
                      patch.object(codex, 'pane_alive'), \
                      patch.object(codex, 'wait_for', side_effect=wait), redirect_stdout(io.StringIO()):
-                    args = argparse.Namespace(branch='fixture', prompt='Task', model=None, pane=False)
                     if state in ('running', 'completed'):
-                        codex.launch(args, (root, root, []))
+                        codex.main()
                         self.assertEqual(updates[-1]['launch'], 'verified')
                     else:
                         with self.assertRaisesRegex(ValueError, 'No automatic retry'):
-                            codex.launch(args, (root, root, []))
+                            codex.main()
                         self.assertEqual(updates[-1]['launch'], 'failed')
                     submit.assert_called_once()
                     trust.assert_called_once_with(directory)

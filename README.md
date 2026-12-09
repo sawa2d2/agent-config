@@ -105,7 +105,7 @@ return a nonzero status.
 Launchers (`bin/`):
 
 - `claude`, `bob`, `codex`: resume the latest session in the current directory; any arguments start a new one (`bob chat --auto-approve` for Bob). They refresh managed settings and hooks on launch.
-  `bob --no-limit` keeps the usual auto-approved latest-session resume and disables only the turn limit via native `--max-turns 0`; cost limits remain unchanged. For explicit commands, place the wrapper flag immediately before or after `chat`/`run`, e.g. `bob chat --no-limit --auto-approve` or `bob --no-limit run 'task'`. Other arguments are forwarded unchanged.
+  `bob --no-limit` keeps the usual auto-approved latest-session resume and disables only the turn limit via native `--max-turns 0`; cost limits remain unchanged. For explicit commands, place the wrapper flag immediately before or after `chat`/`run`, e.g. `bob chat --no-limit --auto-approve` or `bob --no-limit run 'task'`. Other arguments are forwarded unchanged. The Claude and Codex wrappers accept a leading `--no-limit` as a no-op.
 - `claudel`, `bobl`, `codexl`, `codexla`: session pickers (current directory; `codexla` for all directories).
 - `agent-delegate`, `bob-delegate`, `codex-delegate`: start the same agent in a new branch/worktree or an existing directory, in a tmux window or pane.
 - `agent-send`: paste a literal message and Enter into the lowest-index pane of a specified existing tmux window, regardless of AI type (see below).
@@ -275,10 +275,10 @@ task's exact `agent-task bind ID` instruction and existing approval/subdirectory
 Claude's command is `agent-delegate`, not `claude-delegate`. It does not support
 `--repo`; run it from the target checkout for branch mode.
 
-`bob-delegate --no-limit feat/task 'Task prompt'` opts out of Bob's turn limit
-by launching `bob chat --no-limit --auto-approve`. The flag also works with
-`--cwd` and can appear among the other leading options. Without it, the existing
-turn limit applies; cost limits remain unchanged.
+Bob branch and directory delegations launch `bob chat --no-limit --auto-approve`
+by default. An explicit `bob-delegate --no-limit` remains valid. This disables
+the turn limit only. Cost limits, context-based handoff suggestions and native
+context compaction still apply.
 
 All three launchers also support directory mode (no Git repository or `gwt-path`
 required):

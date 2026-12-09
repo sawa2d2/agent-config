@@ -28,6 +28,11 @@ export PATH="$root/bin:$tmp/real:/usr/bin:/bin"
 # Exercise Bob's nounset array handling with an older Bash when supplied.
 bob() { "${BOB_TEST_BASH:-bash}" "$root/bin/bob" "$@"; }
 
+if [[ -n ${CLI_TEST_BASH:-} ]]; then
+  claude() { "$CLI_TEST_BASH" "$root/bin/claude" "$@"; }
+  codex() { "$CLI_TEST_BASH" "$root/bin/codex" "$@"; }
+fi
+
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 expect() {
@@ -95,6 +100,16 @@ expect $'chat\n--resume\n--no-limit' bob chat --resume --no-limit
 expect $'run\n--max-turns\n0\n--\n--no-limit' bob run --no-limit -- --no-limit
 expect $'--resume\ntwo words\n-p' claude --resume 'two words' -p
 expect $'--approve-for-me\nexec\ntwo words' codex exec 'two words'
+
+# A leading compatibility flag leaves both default resume and explicit argv intact.
+for cli in codex claude; do
+  "$cli"
+  cp "$tmp/args" "$tmp/default-args"
+  "$cli" --no-limit
+  cmp "$tmp/default-args" "$tmp/args" || fail "$cli --no-limit changed the default launch"
+done
+expect $'--\ntwo words\n--no-limit' claude --no-limit -- 'two words' --no-limit
+expect $'--approve-for-me\n--\ntwo words\n--no-limit' codex --no-limit -- 'two words' --no-limit
 
 # Pickers use the native resume commands.
 expect '--resume' claudel

@@ -15,7 +15,6 @@ repo=
 use_pane=
 session=
 worktree_subdir=.
-no_limit=
 while (($#)); do
   case $1 in
     --cwd) [[ -n ${2:-} ]] || usage; directory=$2; shift 2 ;;
@@ -23,7 +22,7 @@ while (($#)); do
     --pane) use_pane=1; shift ;;
     --worktree-subdir) [[ -n ${2:-} ]] || usage; worktree_subdir=$2; shift 2 ;;
     --session) [[ -n ${2:-} ]] || usage; session=$2; shift 2 ;;
-    --no-limit) no_limit=1; shift ;;
+    --no-limit) shift ;;  # Already the delegation default.
     --) shift; break ;;
     *) break ;;
   esac
@@ -106,9 +105,8 @@ else
   mkdir -p -- "$(dirname -- "$exclude")"
   grep -qxF /.bob/ "$exclude" 2>/dev/null || echo /.bob/ >> "$exclude"
 fi
-helper_options=()
+helper_options=(--no-limit)
 [[ -z $directory ]] || helper_options+=(--directory)
-[[ -z $no_limit ]] || helper_options+=(--no-limit)
 launch_dir=$dir
 if [[ -z $directory ]]; then
   launch_dir=$(python3 "$here/../lib/delegate_startup.py" --worktree-directory "$dir" "$worktree_subdir")

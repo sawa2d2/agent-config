@@ -43,6 +43,11 @@ fi
 bash "$repo_dir/scripts/install-claude-settings" >/dev/null
 bash "$repo_dir/scripts/install-agent-hooks" >/dev/null
 
+# Accept the shared launcher flag before processing the normal arguments.
+if [[ ${1:-} == --no-limit ]]; then
+  shift
+fi
+
 automatic_handoff=false
 if [[ ${1:-} == auto-handoff ]]; then
   automatic_handoff=true

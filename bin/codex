@@ -24,6 +24,11 @@ bash "$wrapper_dir/../scripts/install-codex-theme" >/dev/null
 bash "$wrapper_dir/../scripts/install-codex-compaction" >/dev/null
 bash "$wrapper_dir/../scripts/install-agent-hooks" --codex-only >/dev/null
 
+# Accept the shared launcher flag before processing the normal arguments.
+if [[ ${1:-} == --no-limit ]]; then
+  shift
+fi
+
 automatic_handoff=false
 handoff_mode=--default
 if [[ -t 0 && -t 1 ]]; then
@@ -50,6 +55,7 @@ fi
 # choices (including profiles and config overrides) must take precedence.
 auto_review=true
 no_alt_screen=true
+permission_setting_pattern='^[[:space:]]*(approval_policy|approvals_reviewer|sandbox_mode|sandbox_permissions|default_permissions)[[:space:]]*='
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   arg=${args[i]}
@@ -79,7 +85,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
       continue ;;
     *) continue ;;
   esac
-  if [[ $arg =~ ^[[:space:]]*(approval_policy|approvals_reviewer|sandbox_mode|sandbox_permissions|default_permissions)[[:space:]]*= ]]; then
+  if [[ $arg =~ $permission_setting_pattern ]]; then
     auto_review=false
   fi
 done
