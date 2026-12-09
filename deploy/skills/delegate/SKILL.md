@@ -9,7 +9,8 @@ Read `$HOME/.local/share/agent-config/operations/delegation.md` before
 launching or reporting work. If it or the required launcher is missing, stop
 and report the missing installation; do not recreate the workflow manually.
 
-Use the originating agent's launcher: Claude Code uses `agent-delegate`, Bob
+In the plan cockpit, use the configured Worker provider (Bob by default).
+Elsewhere use the originating agent's launcher. Claude Code uses `agent-delegate`, Bob
 Shell uses `bob-delegate`, and Codex uses `codex-delegate`. This skill requests
 that existing workflow, including when explicitly invoked on a development
 branch; it does not mean an in-process subagent.

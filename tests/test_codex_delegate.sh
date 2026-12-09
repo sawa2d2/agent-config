@@ -115,7 +115,8 @@ else:
 stub.chmod(0o755)
 for name in ('gwt-path', 'tmux', 'codex', 'ps'):
     (fake / name).symlink_to(stub)
-env = dict(os.environ, PATH=str(fake) + ':' + os.environ['PATH'], TEST_ROOT=str(base), TEST_CLI=cli, TMUX='fake', TMUX_PANE='%1')
+env = dict(os.environ, AGENT_CONFIG_ACP_WORKER_MODEL='codex', PATH=str(fake) + ':' + os.environ['PATH'], TEST_ROOT=str(base), TEST_CLI=cli, TMUX='fake', TMUX_PANE='%1')
+env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = 'claude:planner-only'
 primary = base / 'original $(touch injected) with spaces'
 primary.mkdir()
 
@@ -199,6 +200,7 @@ prompt += "\t\x1b[31m\x7f\\end"
 model = "model;$(touch injected3) with spaces"
 ocp_origin = base / 'origin.json'
 ocp_origin.write_text(json.dumps(dict(workspace=str(base), adapter='codex', session='orchestrator')))
+env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'codex:worker-default'
 second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), '--evaluation-owner', 'planner', '--orchestration-reason', 'Planner compares evidence across workers', '--user-request', '履歴を読みやすくしてほしい', cwd=worker)
 assert second['user_request'] == '履歴を読みやすくしてほしい'
 assert second['task_description'] is None
@@ -212,6 +214,7 @@ commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitli
 keys = [a[-1] for a in commands if a[:1] == ['send-keys'] and '-l' in a]
 keys = [key for key in keys if "codex" in key]
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
+assert '--model' not in shell_words(keys[0])[:-1]
 assert shell_words(keys[0])[:5] == [str(root / 'bin/codex'), *permissions]
 assert shell_words(keys[0])[-1].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
 assert shell_words(keys[-1])[:7] == [str(root / 'bin/codex'), *permissions, '--model', model]
@@ -245,6 +248,7 @@ assert json.loads((base / 'codex.args').read_text())[:9] == ['-c', 'tui.animatio
 # preserve the already installed configuration.
 config = (Path(env['HOME']) / '.codex/config.toml').read_bytes()
 launch('feat/no-settings')
+assert json.loads((base / 'codex.args').read_text())[7:9] == ['--model', 'worker-default']
 assert (Path(env['HOME']) / '.codex/config.toml').read_bytes() == config
 
 summary = "Done; $(touch injected)\nDetails with 'quotes'"
@@ -464,10 +468,11 @@ ignored = primary / 'ignored task'; ignored.mkdir()
 (plain / '.agent-handoff.md').write_text('keep here')
 before = listing()
 for directory in (plain, ignored):
-    result = call('--cwd', str(directory), '--pane', '-m', model, '--literal task', cwd=nonrepo, extra={'FAIL_GWT': '1'})
+    model_args = ['-m', model] if directory == plain else []
+    result = call('--cwd', str(directory), '--pane', *model_args, '--literal task', cwd=nonrepo, extra={'FAIL_GWT': '1'})
     assert 'verified agent process startup' in result.stdout
     command = json.loads((base / 'codex.args').read_text())
-    assert command[:9] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model], command
+    assert command[:9] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model if model_args else 'worker-default'], command
     assert command[-1].endswith('--literal task')
     assert 'commit and push verified changes' not in command[-1]
     assert 'Delegated Codex task ID:' not in command[-1]

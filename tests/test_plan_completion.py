@@ -35,7 +35,7 @@ class Completion(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
                         AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace), DONE_FILE=str(self.done),
                         PATH=str(self.bin) + os.pathsep + str(ROOT / 'bin') + os.pathsep + os.environ['PATH'],
-                        GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+                        AGENT_CONFIG_ACP_WORKER_MODEL='codex', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.email', 'fixture@example.invalid')
         self.git('config', 'user.name', 'Fixture')
@@ -352,14 +352,16 @@ git('branch', '-D', branch)
                         request['end'] = [8, 0]
                     prepared = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
                     payload = dict(request=request, reviewed=prepared, confirmed=True)
+                    payload['adapter'] = 'claude_code'
+                    self.env.pop('AGENT_CONFIG_ACP_WORKER_MODEL', None)
                     if adapter:
-                        payload['adapter'] = adapter
+                        self.env['AGENT_CONFIG_ACP_WORKER_MODEL'] = adapter
                     result = json.loads(self.cli('send', data=payload).stdout)
                     completion = result['completion']
                     ids = [item['id'] for item in completion] if isinstance(completion, list) else [completion['id']]
                     self.assertEqual(result['plan_targets'], ids)
                     text = result['content']
-                    if adapter == 'bob':
+                    if adapter != 'codex':
                         self.assertIn('use `bob-delegate`', text)
                         self.assertNotIn('--plan-task', text)
                         self.assertIn('agent-task bind ' + ' '.join(ids), text)

@@ -12,7 +12,7 @@ if scenario == 'worker-logs':
     assert os.environ['AGENT_CONFIG_OCP_WORKSPACE'] == os.getcwd()
     assert os.environ['AGENT_CONFIG_OCP_ADAPTER'] == 'codex'
     assert os.environ['AGENT_CONFIG_OCP_ORIGINS'].endswith('/agent-config/cockpit/origins')
-agent = os.environ.get('AGENT_CONFIG_ACP_AGENT')
+agent, _, configured_model = (os.environ.get('AGENT_CONFIG_ACP_PLANNER_MODEL') or 'bob').partition(':')
 if '--cli' in sys.argv:
     with open(os.environ['TASK_BASE'] + '/terminal', 'w') as stream:
         json.dump(dict(args=sys.argv[1:], cwd=os.getcwd()), stream)
@@ -20,7 +20,8 @@ if '--cli' in sys.argv:
 pending_prompt, cancellations, authentications = None, 0, 0
 session_id = 'previous'
 model, effort = 'gpt-6.1', 'high'
-available_models = ('gpt-6.1', 'gpt-6.2-sol', 'gpt-6.2-astra')
+available_models = ('gpt-6.1', 'gpt-6.2-sol', 'gpt-6.2-astra') if agent == 'codex' else ('fixture-model',)
+model_option = 'model' if agent == 'codex' else 'provider-model'
 available_efforts = ('low', 'medium', 'high')
 sessions_file = os.environ['TASK_BASE'] + '/section-sessions'
 def section_sessions():
@@ -135,27 +136,30 @@ for line in sys.stdin:
                 sessionId=session_id, update=dict(sessionUpdate='usage_update', used=123, size=1000,
                     cost=dict(amount=0.25, currency='USD'))))), flush=True)
         result = {}
+        if scenario == 'model-resume' and agent != 'codex':
+            result['configOptions'] = [dict(id=model_option, category='model', type='select', name='Model',
+                                            currentValue='default', options=[dict(name='Fixture', value='fixture-model')])]
     elif method == 'session/set_config_option':
-        assert agent == 'codex'
         assert params['sessionId'] == session_id
         # Like codex-acp 2.8.0, reject values absent from the model listing.
-        if scenario == 'model-failure' or (params['configId'] == 'model' and params['value'] not in available_models):
+        if scenario == 'model-failure' or (params['configId'] == model_option and params['value'] not in available_models):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32602, message='Unsupported model'))), flush=True)
             continue
-        if params['configId'] == 'model':
+        if params['configId'] == model_option:
             model = params['value']
         else:
             assert params['configId'] == 'reasoning_effort'
             assert params['value'] in available_efforts
             effort = params['value']
         result = dict(configOptions=[
-            dict(id='model', category='model', type='select', name='Model', currentValue=model,
+            dict(id=model_option, category='model', type='select', name='Model', currentValue=model,
                  options=[dict(value=value, name=value) for value in available_models]),
             dict(id='reasoning_effort', category='thought_level', type='select', name='Reasoning effort',
                  currentValue=effort, options=[dict(value=value, name=value) for value in available_efforts])])
     elif method == 'session/prompt':
         if agent == 'codex':
-            assert (model, effort) == ('gpt-6.2-sol', 'medium'), 'Pin both settings before the first prompt'
+            planner_model = configured_model or 'gpt-6.1'
+            assert (model, effort) == (planner_model, 'medium'), 'Expected Planner model and medium reasoning before the first prompt'
         if os.environ.get('CONTINUATION_CASE') == 'crash':
             marker = Path(os.environ['TASK_BASE']) / 'crashed-once'
             if not marker.exists():

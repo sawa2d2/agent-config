@@ -134,13 +134,24 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   end
   chat.acp_connection = connection
   function connection:_agent_config_configure_session(session)
-    if chat.adapter.name ~= 'codex' then return true end
-    -- Pin this Planner after new/load; resumed sessions retain their model.
-    for _, option in ipairs({ { 'model', 'gpt-6.2-sol' }, { 'reasoning_effort', 'medium' } }) do
+    local adapter, model = require('agent_config_roles').planner()
+    local options = {}
+    if model and adapter == chat.adapter.name then
+      local option = self:_find_config_option('model')
+      table.insert(options, { option and option.id or 'model', model })
+    end
+    if chat.adapter.name == 'codex' then
+      table.insert(options, { 'reasoning_effort', 'medium' })
+    end
+    for _, option in ipairs(options) do
       local result = self:send_rpc_request(self.METHODS.SESSION_SET_CONFIG_OPTION, {
         sessionId = session, configId = option[1], value = option[2],
       })
-      if not result then return false end
+      if not result then
+        local detail = chat.adapter.name == 'codex' and ' with medium reasoning' or ''
+        return false, 'Cannot configure ' .. chat.adapter.formatted_name .. ' Planner model ' ..
+          (adapter == chat.adapter.name and model or '(adapter default)') .. detail
+      end
       if result.configOptions then self:_apply_config_options(result.configOptions) end
     end
     return true
@@ -313,9 +324,10 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
         (detail and ('; ' .. detail) or ''))
     end
     if result.configOptions then self:_apply_config_options(result.configOptions) end
-    if not self:_agent_config_configure_session(latest and latest.sessionId or result.sessionId) then
+    local configured, config_error = self:_agent_config_configure_session(latest and latest.sessionId or result.sessionId)
+    if not configured then
       self.session_id = nil
-      return fail('Cannot configure Codex Planner model gpt-6.2-sol with medium reasoning')
+      return fail(config_error)
     end
     if latest and not self._agent_config_recover_session then
       require('codecompanion.interactions.chat.acp.render').restore_session(chat, updates)

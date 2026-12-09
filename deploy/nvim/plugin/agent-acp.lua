@@ -4,11 +4,12 @@ if vim.env.AGENT_CONFIG_NO_LLM == "1" or vim.fn.has("nvim-0.11") == 0 then
   return
 end
 
--- Choose explicitly at launch; claude is the public alias for claude_code.
-local chosen = vim.env.AGENT_CONFIG_ACP_AGENT
-if chosen == "claude" then chosen = "claude_code" end
-if chosen ~= "bob" and chosen ~= "claude_code" and chosen ~= "codex" then
-  vim.notify("agent-config: set AGENT_CONFIG_ACP_AGENT={codex|claude|bob} before launching Neovim", vim.log.levels.WARN)
+-- The standalone installation symlinks this plugin without adding its runtime to rtp.
+local runtime = vim.fn.fnamemodify(vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)), ':h:h')
+local roles = dofile(runtime .. '/lua/agent_config_roles.lua')
+local chosen, _, selection_error = roles.planner()
+if not chosen then
+  vim.notify("agent-config: " .. selection_error, vim.log.levels.WARN)
   return
 end
 
@@ -122,10 +123,12 @@ local function acp_action(chat, action)
       end
       if action == "clear" then
         connection:_apply_config_options(result.configOptions or {})
-        if connection._agent_config_configure_session and
-            not connection:_agent_config_configure_session(result.sessionId) then
-          notify("Cannot configure Codex Planner model gpt-6.2-sol with medium reasoning")
-          return
+        if connection._agent_config_configure_session then
+          local configured, config_error = connection:_agent_config_configure_session(result.sessionId)
+          if not configured then
+            notify(config_error)
+            return
+          end
         end
         -- Chat:clear() alone keeps the agent's context. Bypass workspace resume.
         if connection._agent_config_save_session then connection._agent_config_save_session(result.sessionId) end

@@ -101,7 +101,7 @@ class Cockpit(unittest.TestCase):
             env = dict(os.environ, HOME=temporary, XDG_STATE_HOME=str(state), XDG_DATA_HOME=str(base/'data'),
                        XDG_CONFIG_HOME=str(base/'config'), XDG_CACHE_HOME=str(base/'cache'),
                        TASK_ROOT=str(ROOT), TASK_BASE=temporary, TASK_REPO=temporary, TASK_LOG=str(base/'sent'),
-                       AGENT_CONFIG_DELEGATE_WORKSPACE=str(workspace), AGENT_CONFIG_ACP_AGENT='codex',
+                       AGENT_CONFIG_DELEGATE_WORKSPACE=str(workspace), AGENT_CONFIG_ACP_PLANNER_MODEL='codex',
                        AGENT_CONFIG_OCP_ORIGINS=str(origins), ACP_SCENARIO='actions',
                        CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                        AGENT_APPROVAL_DIR=str(base/'approvals'),

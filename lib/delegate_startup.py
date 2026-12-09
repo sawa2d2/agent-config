@@ -1,6 +1,7 @@
 """Bounded tmux submission through the user's interactive Bash/Zsh shell."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +17,25 @@ SEND_KEYS_CHUNK_BYTES = 8192
 
 class StartupError(ValueError):
     pass
+
+
+def worker_role():
+    value = os.environ.get("AGENT_CONFIG_ACP_WORKER_MODEL") or "bob"
+    agent, separator, model = value.partition(":")
+    if agent == "claude_code":
+        agent = "claude"
+    if agent not in ("bob", "claude", "codex") or (separator and not model):
+        raise ValueError("set AGENT_CONFIG_ACP_WORKER_MODEL={codex|claude|bob}[:model]")
+    if agent == "bob" and model:
+        raise ValueError("Bob Worker CLI has no model option; set AGENT_CONFIG_ACP_WORKER_MODEL=bob")
+    return agent, model
+
+
+def worker_model(agent, explicit):
+    if explicit:
+        return explicit
+    selected, model = worker_role()
+    return model if selected == agent else None
 
 
 def directory_prompt(prompt):
@@ -208,6 +228,10 @@ def main():
         args.prompt = directory_prompt(args.prompt)
     label = "agent-delegate" if args.agent == "claude" else "bob-delegate"
     command = [launcher(args.agent)]
+    try:
+        args.model = worker_model(args.agent, args.model)
+    except ValueError as error:
+        parser.error(str(error))
     if args.agent == "claude":
         if args.model:
             command += ["--model", args.model]

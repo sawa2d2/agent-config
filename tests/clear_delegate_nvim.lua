@@ -40,7 +40,7 @@ return function(module, chat, original, keys, wait_for, messages)
     local connection = fresh.acp_connection
     assert(connection:is_connected() and connection.session_id == 'fresh')
     if fresh.adapter.name == 'codex' then
-      assert(connection:get_models().currentModelId == 'gpt-6.2-sol')
+      assert(connection:get_models().currentModelId == 'gpt-6.1')
       assert(connection:_find_config_option('thought_level').currentValue == 'medium')
     end
     assert(not table.concat(vim.api.nvim_buf_get_lines(fresh.bufnr, 0, -1, false), '\n'):find('Previous workspace', 1, true))
@@ -55,9 +55,6 @@ return function(module, chat, original, keys, wait_for, messages)
         'Delegation must follow confirmed fresh ACP session and Planner configuration')
       if command[2] == 'prepare' then prepared = prepared + 1 else sent = sent + 1 end
       local payload = vim.json.decode(opts.stdin)
-      if command[2] == 'send' then
-        assert(payload.adapter == (successor or chat).adapter.name, 'Send the actual destination adapter')
-      end
       local request = payload.request
       assert(vim.deep_equal(request.lines, before), 'Keep the original source snapshot')
       assert(vim.deep_equal(request.start, { 5, 0 }) and
@@ -135,9 +132,9 @@ return function(module, chat, original, keys, wait_for, messages)
     local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
     assert(logged:find('- selected 日本語\n  child details', 1, true), logged)
     assert(not logged:find('Unsent Planner draft', 1, true), 'Never send the draft')
-    local command = chat.adapter.name == 'bob' and 'bob-delegate' or 'codex-delegate'
-    assert(logged:find('use `' .. command .. '`', 1, true), 'Deliver guidance for the actual Planner')
-    if chat.adapter.name == 'bob' then
+    local command = vim.env.AGENT_CONFIG_ACP_WORKER_MODEL == 'bob' and 'bob-delegate' or 'codex-delegate'
+    assert(logged:find('use `' .. command .. '`', 1, true), 'Deliver guidance for the selected Worker')
+    if command == 'bob-delegate' then
       assert(not logged:find('--plan-task', 1, true), 'Bob does not accept Codex launch flags')
       local id = assert(saved[6]:match('agent%-task:([%da-f]+)'))
       assert(logged:find('agent-task bind ' .. id, 1, true), 'Bind the selected task in the Bob branch')

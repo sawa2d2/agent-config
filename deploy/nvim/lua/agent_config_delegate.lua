@@ -494,11 +494,8 @@ end
 function M.open(fresh, section_key, resume_origin)
   if vim.env.AGENT_CONFIG_NO_LLM == '1' then notify('Model startup disabled by --no-llm'); return end
   local chat = active()
-  local chosen = resume_origin and resume_origin.adapter or vim.env.AGENT_CONFIG_ACP_AGENT
-  if chosen == 'claude' then chosen = 'claude_code' end
-  if chosen ~= 'bob' and chosen ~= 'claude_code' and chosen ~= 'codex' then
-    notify('set AGENT_CONFIG_ACP_AGENT={codex|claude|bob} before launching Neovim'); return
-  end
+  local chosen, _, selection_error = require('agent_config_roles').planner(resume_origin and resume_origin.adapter)
+  if not chosen then notify(selection_error); return end
   if chat and vim.api.nvim_buf_is_valid(chat.bufnr) then
     require('codecompanion.interactions.chat').open({ ui = chat.ui })
     return chat
@@ -969,7 +966,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       if reviewing then remove_review() else failed(target, entry, 'Selected conversation unavailable') end
       return
     end
-    run('send', { request = request, reviewed = task, confirmed = true, adapter = adapter.name }, function(result)
+    run('send', { request = request, reviewed = task, confirmed = true }, function(result)
       if ticket ~= target._cockpit.submission then return end
       if result.completion then
         local ok, err = pcall(require('agent_config_plan').mark, request, result.completion)

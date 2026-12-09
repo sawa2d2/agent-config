@@ -30,7 +30,7 @@ class Tasks(unittest.TestCase):
         self.workspace = self.base / 'cockpit-workspace'
         self.workspace.mkdir()
         self.env = dict(os.environ, HOME=str(self.base), PATH=str(self.base) + os.pathsep + os.environ['PATH'],
-                        XDG_STATE_HOME=str(self.base / 'state'),
+                        XDG_STATE_HOME=str(self.base / 'state'), AGENT_CONFIG_ACP_WORKER_MODEL='codex',
                         TMUX='fake', TMUX_PANE='%1', TASK_ROOT=str(ROOT), TASK_BASE=str(self.base),
                         TASK_LOG=str(self.base / 'sent'), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace))
         self.script('tmux', """
@@ -182,11 +182,13 @@ print('$42')
     def test_adapter_specific_delegation_payload(self):
         request = self.request()
         task = self.good(request)
-        for adapter, command in (('bob', 'bob-delegate'), ('codex', 'codex-delegate'),
-                                 ('claude_code', 'agent-delegate'), (None, 'codex-delegate')):
-            with self.subTest(adapter=adapter):
-                extra = dict(adapter=adapter) if adapter else {}
-                code, result = self.call(request, 'send', reviewed=task, confirmed=True, **extra)
+        for worker, command in (('bob', 'bob-delegate'), ('codex', 'codex-delegate'),
+                                ('claude:sonnet', 'agent-delegate'), (None, 'bob-delegate')):
+            with self.subTest(worker=worker):
+                self.env.pop('AGENT_CONFIG_ACP_WORKER_MODEL', None)
+                if worker:
+                    self.env['AGENT_CONFIG_ACP_WORKER_MODEL'] = worker
+                code, result = self.call(request, 'send', reviewed=task, confirmed=True, adapter='claude_code')
                 self.assertEqual(code, 0, result)
                 text = result['content']
                 self.assertIn('use `' + command + '`', text)
@@ -195,7 +197,7 @@ print('$42')
                 for common in ('agent-task action', 'agent-task progress', 'agent-task finish',
                                'codex-delegate --ocp progress'):
                     self.assertIn(common, text)
-                if adapter in ('bob', 'claude_code'):
+                if command != 'codex-delegate':
                     self.assertNotIn('--plan-task', text)
                     self.assertNotIn('--user-request', text)
                     self.assertNotIn('--task-description', text)
@@ -240,8 +242,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim()
 
     def test_codex_orchestrator_model(self):
+        self.env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'claude'
         self.headless_nvim([('codex', case) for case in ('new', 'model-resume', 'reset', 'model-failure')] +
-                           [(agent, case) for agent in ('bob', 'claude') for case in ('new', 'model-resume')])
+                           [(agent, case) for agent in ('bob', 'claude') for case in ('new', 'model-resume')] +
+                           [(None, 'new')])
 
     def test_edit_opens_cockpit_after_session_restore(self):
         if not PLUGIN.is_dir():
@@ -274,7 +278,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    TASK_REPO=str(self.repo), TASK_SESSION=str(session), ACP_SCENARIO='restart-resume')
         env.pop('TMUX', None)
         env.pop('TMUX_PANE', None)
@@ -311,7 +315,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                    PLENARY_RUNTIME=str(PLUGIN.parent / 'plenary-nvim'),
                    XDG_DATA_HOME=str(self.base / 'data'), XDG_CONFIG_HOME=str(self.base / 'config'),
                    XDG_CACHE_HOME=str(self.base / 'cache'))
-        for key in ('TMUX', 'TMUX_PANE', 'AGENT_CONFIG_ACP_AGENT'):
+        for key in ('TMUX', 'TMUX_PANE', 'AGENT_CONFIG_ACP_PLANNER_MODEL', 'AGENT_CONFIG_ACP_WORKER_MODEL'):
             env.pop(key, None)
         for mode in ('unconfigured', 'missing-plugin'):
             with self.subTest(mode=mode):
@@ -319,10 +323,13 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 marker.unlink(missing_ok=True)
                 selected_env = dict(env, TASK_RESTORE=mode)
                 if mode == 'missing-plugin':
-                    selected_env['AGENT_CONFIG_ACP_AGENT'] = 'bob'
+                    selected_env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = 'bob'
                 result = subprocess.run([str(CLI), 'edit'], env=selected_env,
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if mode == 'unconfigured':
+                    for role in ('PLANNER', 'WORKER'):
+                        self.assertIn(f'AGENT_CONFIG_ACP_{role}_MODEL is unset; using bob', result.stderr)
                 self.assertTrue(marker.exists(), 'Editor exited before checking Plan initialization')
                 self.assertEqual(plan.read_text(), '# Fresh\n- [ ] Unassigned\n')
 
@@ -454,7 +461,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     env = dict(self.env, TASK_BASE=str(case), TASK_LOG=str(case / 'sent'),
                                TASK_REPO=str(self.repo), CODECOMPANION_RUNTIME=str(PLUGIN),
                                PLENARY_RUNTIME=str(PLUGIN.parent / 'plenary-nvim'),
-                               AGENT_CONFIG_ACP_AGENT='codex', AGENT_CONFIG_DELEGATE_CONFIRM='1',
+                               AGENT_CONFIG_ACP_PLANNER_MODEL='codex', AGENT_CONFIG_DELEGATE_CONFIRM='1',
                                AGENT_CONFIG_DELEGATE_WORKSPACE=str(case / 'workspace'),
                                TASK_TERMINAL_SHAPE=shape,
                                ACP_SCENARIO='clear-delegate-success',
@@ -613,7 +620,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         cases += [(choice, 'new') for choice in ('codex', 'claude', 'claude_code')]
         cases += [(choice, scenario) for choice in ('codex', 'claude') for scenario in ('reset', 'login', 'login-failure', 'login-unsupported')]
         cases += [('claude', scenario) for scenario in ('login-remote', 'login-cancel')]
-        cases += [(choice, 'no-agent') for choice in (None, '', 'invalid')]
+        cases += [('invalid', 'no-agent')]
         if selected_cases is not None:
             cases = selected_cases
         for choice, scenario in cases:
@@ -629,9 +636,15 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     selected_env['AGENT_APPROVAL_DIR'] = str(self.base / ('approval-' + choice))
                 if not scenario.startswith('restart-'):
                     selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + str(choice) + '-' + scenario))
-                selected_env.pop('AGENT_CONFIG_ACP_AGENT', None)
+                selected_env.pop('AGENT_CONFIG_ACP_PLANNER_MODEL', None)
+                if scenario == 'clear-delegate-normal':
+                    selected_env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'bob' if choice == 'codex' else 'codex'
                 if choice is not None:
-                    selected_env['AGENT_CONFIG_ACP_AGENT'] = choice
+                    selected_env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = choice
+                    if choice in ('bob', 'claude') and scenario == 'model-resume':
+                        selected_env['AGENT_CONFIG_ACP_PLANNER_MODEL'] += ':fixture-model'
+                    if choice == 'codex' and scenario in ('model-resume', 'reset', 'model-failure'):
+                        selected_env['AGENT_CONFIG_ACP_PLANNER_MODEL'] += ':gpt-6.2-astra'
                 script = ROOT / 'tests' / ('agent_task_close_ui.lua' if 'unsaved' in scenario else 'agent_task_nvim.lua')
                 # -l exits on EOF when a real insert/completion input loop starts.
                 entry = ['-l', str(script)]
@@ -658,7 +671,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                             self.assertEqual(json.loads(line)[0], 'display-message',
                                              'Closing the editor must not control tmux workers')
                 command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
-                           'claude_code': 'claude-agent-acp'}[choice]
+                           'claude_code': 'claude-agent-acp'}[choice or 'bob']
                 self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' and self.env.get('TASK_ACTION_CASE') not in ('waiting', 'choices') else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
@@ -666,11 +679,15 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 if choice == 'codex' and scenario in ('new', 'model-resume', 'reset', 'model-failure'):
                     sessions = [event['params'].get('sessionId', 'first' if scenario == 'new' else 'fresh')
                                 for event in events if event['method'] in ('session/new', 'session/load')]
+                    model = selected_env['AGENT_CONFIG_ACP_PLANNER_MODEL'].partition(':')[2]
                     expected = [dict(sessionId=session, configId=key, value=value) for session in sessions
-                                for key, value in (('model', 'gpt-6.2-sol'), ('reasoning_effort', 'medium'))]
+                                for key, value in (('model', model), ('reasoning_effort', 'medium')) if value]
                     self.assertEqual(settings, expected[:1] if scenario == 'model-failure' else expected)
                 elif choice != 'codex':
-                    self.assertEqual(settings, [], 'Other orchestrators must retain their own model settings')
+                    expected = []
+                    if scenario == 'model-resume':
+                        expected.append(dict(sessionId='previous', configId='provider-model', value='fixture-model'))
+                    self.assertEqual(settings, expected)
                 if scenario == 'plan-scope':
                     self.assertEqual(methods.count('session/prompt'), 11)
                     self.assertEqual(methods.count('session/new'), 1)

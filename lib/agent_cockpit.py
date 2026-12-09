@@ -5,6 +5,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+
+from delegate_startup import worker_role
 
 
 INTRO = """You are the orchestration agent beside the user's plan.md editor.
@@ -229,15 +232,15 @@ def route_existing(task, selected):
     return None
 
 
-def send(task, completion=None, adapter=None):
+def send(task, completion=None):
     # The editor owns the persistent ACP chat. This command only returns content.
     selected = completion if isinstance(completion, list) else ([completion] if completion else [])
     existing = route_existing(task, selected)
     if existing:
         return existing
-    command = {'bob': 'bob-delegate', 'claude': 'agent-delegate',
-               'claude_code': 'agent-delegate'}.get(adapter, 'codex-delegate')
-    codex = command == 'codex-delegate'
+    worker, _ = worker_role()
+    command = {'bob': 'bob-delegate', 'claude': 'agent-delegate', 'codex': 'codex-delegate'}[worker]
+    codex = worker == 'codex'
     plan_binding = ("For Git selections carrying a plan task identity, pass `--plan-task ID` to "
                     "codex-delegate. It binds before worker startup. Do not omit --plan-task "
                     "to turn selected plan work into an unbound worker." if codex else
@@ -245,7 +248,7 @@ def send(task, completion=None, adapter=None):
                     "to run `agent-task bind ID` in the assigned branch before implementation. "
                     "Never turn selected plan work into an unbound worker.")
     intro = INTRO % dict(
-        git_launch="For authorized Git delegation, use `" + command + "` from the target repository.",
+        git_launch="For authorized delegation, use `" + command + "`.",
         plan_binding=plan_binding,
         git_description=("For Git delegation, preserve available original wording with `--user-request TEXT`, "
                          "or provide a concise derived `--task-description TEXT`; never label your worker "
@@ -426,6 +429,12 @@ def open_editor(home, note, server, no_llm=False):
     env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
                AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"),
                AGENT_CONFIG_NO_LLM="1" if no_llm else "0")
+    if not no_llm:
+        worker_role()
+        for role in ("PLANNER", "WORKER"):
+            setting = f"AGENT_CONFIG_ACP_{role}_MODEL"
+            if not env.get(setting):
+                print(f"plan: {setting} is unset; using bob for {role.lower()}", file=sys.stderr, flush=True)
     # Only this editor gets the development runtime and CLI.
     env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
     # Session restoration runs on VimEnter and can close an earlier chat split.

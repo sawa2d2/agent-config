@@ -59,10 +59,10 @@ assert(text(buffer):find('Enter: send registered reply to owning conversation', 
 assert(item.category == 'permission')
 assert(text(buffer):find('Implement CSV export.', 1, true))
 assert(vim.fn.isdirectory(origin .. '.workers') == 0, 'Pre-worker item requires no worker')
-vim.env.AGENT_CONFIG_ACP_AGENT = 'claude'
+vim.env.AGENT_CONFIG_ACP_PLANNER_MODEL = 'claude'
 local second = assert(module.new())
 wait(function() return second.acp_connection:is_connected() end)
-vim.env.AGENT_CONFIG_ACP_AGENT = 'codex'
+vim.env.AGENT_CONFIG_ACP_PLANNER_MODEL = 'codex'
 local other_buffer, other_window = view(second, 'agent_config_actions')
 assert(vim.fn.getwininfo(other_window)[1].height == 12, 'New action pane needs 12 text rows')
 assert(other_buffer == buffer, 'All tabs share one action buffer')

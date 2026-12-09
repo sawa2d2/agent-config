@@ -430,25 +430,34 @@ The restriction does not replace Git server permissions or protect arbitrary Git
 
 ## Settings, installation and development testing
 
-The existing `deploy/nvim/plugin/agent-acp.lua` configures CodeCompanion:
+The cockpit requires Python 3.9+, Git, Neovim with `vim.system`, `getregion`
+and `getregionpos`, CodeCompanion with its dependencies, and the selected ACP
+agent. Export the two role selectors before launching `plan`. For example:
 
 ```bash
-export AGENT_CONFIG_ACP_AGENT=codex # or claude / bob
+export AGENT_CONFIG_ACP_PLANNER_MODEL=codex
+export AGENT_CONFIG_ACP_WORKER_MODEL=claude:sonnet
 ```
 
-Agent selection is required: unset, empty or invalid values print
-`set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}` in Neovim and stop ACP setup
-and cockpit opening without starting an agent. `claude` selects the upstream
-`claude_code` adapter; explicit `claude_code` remains supported.
+Each selector accepts `bob`, `claude`, or `codex` alone to use the provider's
+default model. To request a specific model, use `agent:model`, for example
+`codex:gpt-6.2-sol`. The `claude_code` alias is also accepted. An unset or
+empty selector uses Bob for that role and prints a warning at plan startup.
+`AGENT_CONFIG_ACP_AGENT` is retired. Migrate its value to the Planner selector
+and set the Worker selector independently.
 
-Cockpit no longer uses
-`AGENT_CONFIG_DELEGATE_AGENT` or `AGENT_CONFIG_DELEGATE_MODEL`; model selection
-belongs to the ACP chat. Python 3.9+, Git, Neovim with `vim.system`/`getregion`/
-`getregionpos`, CodeCompanion and its dependencies, and the configured ACP agent
-are required. Codex uses `codex-acp`, not the interactive Codex CLI.
-The plan Codex Planner sets `model=gpt-6.2-sol` and `reasoning_effort=medium`
-through ACP `session/set_config_option` after new, load, and explicit reset.
-Worker models, other agents, and personal Codex settings retain their configuration.
+The Planner uses CodeCompanion and the selected ACP adapter (Codex uses
+`codex-acp`). On session creation, load, and reset it applies any explicit
+model through ACP. Codex also sets medium reasoning. An unsupported explicit
+setting produces a configuration error. Restored conversations keep their
+original adapter.
+
+For new branch and directory Workers, the Worker selector chooses
+`bob-delegate`, `agent-delegate` (Claude), or `codex-delegate`. Calling a
+named delegate directly selects that provider. For Claude and Codex the model
+precedence is explicit `-m` / `--model`, the matching Worker selector's model,
+then the CLI default. Bob's Worker CLI supports bare `bob` only. Existing
+Workers retain their launch configuration.
 
 The integration was verified against installed CodeCompanion **19.27.0**. It
 uses `chat`, chat message/submit APIs, and a per-connection establishment hook

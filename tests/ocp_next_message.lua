@@ -34,7 +34,7 @@ for number = 1, #expected do
   submit()
   wait(function() return chat.current_request and #prompts() == number end)
   if number == 3 then write('My existing draft 日本語') end
-  vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/next-' .. vim.env.AGENT_CONFIG_ACP_AGENT .. '-' .. number)
+  vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/next-' .. vim.env.AGENT_CONFIG_ACP_PLANNER_MODEL .. '-' .. number)
   wait(function() return not chat.current_request end)
   assert(input() == expected[number], vim.inspect({ number = number, input = input() }))
   vim.wait(150, function() return #prompts() > number end, 10)

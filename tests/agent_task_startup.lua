@@ -67,9 +67,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
     vim.defer_fn(function()
       local ok, err = pcall(function()
         if unavailable then
-          local diagnostic = vim.env.TASK_RESTORE == 'unconfigured'
-            and 'set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}' or 'CodeCompanion.nvim is required'
-          assert(table.concat(messages, '\n'):find(diagnostic, 1, true), 'Keep the ACP diagnostic')
+          assert(table.concat(messages, '\n'):find('CodeCompanion.nvim is required', 1, true), 'Keep the ACP diagnostic')
           assert(vim.fn.maparg('iw', 'o', false, true).buffer == 1, 'Keep Plan text objects')
           for _, mapping in ipairs({ { '<Space>ar', 'n' }, { '<Space>aD', 'x' }, { '<Space>ad', 'x' } }) do
             assert(vim.fn.maparg(mapping[1], mapping[2], false, true).buffer == 1, 'Keep Plan mappings')

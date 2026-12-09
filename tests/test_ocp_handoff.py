@@ -25,7 +25,7 @@ class Integration(unittest.TestCase):
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    ACP_SCENARIO='notifications', HANDOFF_CASE=case, HANDOFF_TASK=task, AGENT_CONFIG_OCP_HANDOFF='1')
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  str(ROOT/'tests/worker_notifications_nvim.lua')],

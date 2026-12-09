@@ -49,6 +49,7 @@ echo '100 1 bash bash'
 echo '101 100 claude claude'
 SH
 chmod +x "$tmp/fake/gwt-path" "$tmp/fake/tmux" "$tmp/fake/ps"
+export AGENT_CONFIG_ACP_WORKER_MODEL=claude
 export TEST_ROOT="$tmp" PATH="$tmp/fake:$PATH" TMUX=/tmp/fake,1,0 TMUX_PANE=%1
 # A fake home keeps the trust entry out of the real ~/.claude.json.
 mkdir -p "$tmp/home"
@@ -83,6 +84,7 @@ delegate feat/y "fix the build" > /dev/null
 grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'fix the build'" "$tmp/tmux.log" || fail "prompt: $(cat "$tmp/tmux.log")"
 
 # A model is passed through to claude; a missing model value is rejected.
+export AGENT_CONFIG_ACP_WORKER_MODEL=claude:configured
 : > "$tmp/tmux.log"
 delegate --model sonnet feat/m "merge it" > /dev/null
 grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'--model' \$'sonnet' \$'merge it'" "$tmp/tmux.log" || fail "model: $(cat "$tmp/tmux.log")"
@@ -112,6 +114,7 @@ for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
   delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
   grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
+  grep -Fq "\$'--model' \$'configured'" "$tmp/tmux.log" || fail 'missing configured Claude model'
   grep -Fq 'Directory delegation:' "$tmp/tmux.log" || fail 'missing directory instructions'
   [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
 done

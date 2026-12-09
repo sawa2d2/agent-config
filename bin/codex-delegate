@@ -23,7 +23,7 @@ import plan_completion
 import worker_notifications
 import worker_log
 import worker_execution
-from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory
+from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory, worker_model
 
 
 def run(*args, cwd=None):
@@ -359,6 +359,15 @@ def delegation_policy(args, origin):
     return None
 
 
+def worker_command(model):
+    command = [launcher("codex"), "--sandbox", "danger-full-access",
+               "--ask-for-approval", "on-request"]
+    model = worker_model("codex", model)
+    if model:
+        command += ["--model", model]
+    return command
+
+
 def launch(args, context):
     root, common, worktrees = context
     if not os.environ.get("TMUX"):
@@ -387,10 +396,7 @@ def launch(args, context):
         for identity in args.plan_task:
             plan_completion.validate_delegation(identity, cwd=root)
     task_id = uuid.uuid4().hex
-    command = [launcher("codex"), "--sandbox", "danger-full-access",
-               "--ask-for-approval", "on-request"]
-    if args.model:
-        command += ["--model", args.model]
+    command = worker_command(args.model)
     command.append(worker_prompt(prompt, task_id))
     if args.worker_owned:
         command[-1] += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
@@ -480,10 +486,7 @@ def launch_directory(args):
     directory = Path(args.cwd).resolve(strict=True)
     if not directory.is_dir():
         raise ValueError(f"not a directory: {directory}")
-    command = [launcher("codex"), "--sandbox", "danger-full-access",
-               "--ask-for-approval", "on-request"]
-    if args.model:
-        command += ["--model", args.model]
+    command = worker_command(args.model)
     command.append(directory_prompt(args.branch))
     check_length(command)
     validate_session(args)

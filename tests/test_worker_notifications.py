@@ -44,7 +44,7 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODEX_HOME=str(isolated), CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_CONFIG_HOME=str(self.base/'config'), XDG_DATA_HOME=str(self.base/'data'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='codex', NOTIFICATION_CASE='real')
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='codex', NOTIFICATION_CASE='real')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                     str(ROOT/'tests/worker_notifications_nvim.lua')],
@@ -101,7 +101,7 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODEX_HOME=str(isolated), CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_CONFIG_HOME=str(self.base/'config'), XDG_DATA_HOME=str(self.base/'data'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='codex',
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='codex',
                    NOTIFICATION_CASE='real-continuation')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
@@ -312,7 +312,7 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    ACP_SCENARIO='restart-resume', NOTIFICATION_CASE='recovery')
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  str(ROOT/'tests/worker_notifications_ui.lua')],
@@ -340,7 +340,7 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    ACP_SCENARIO='notifications')
         # A separate real tmux worker survives the editor and its ACP process.
         # No provider CLI, user tmux server, or installed settings are touched.
@@ -425,7 +425,7 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
-                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_AGENT='bob',
+                   XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    ACP_SCENARIO='notifications', NOTIFICATION_CASE='continuation')
         if case:
             env['CONTINUATION_CASE'] = case
@@ -442,7 +442,7 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_CACHE_HOME=str(self.base/'cache'), TASK_REPO=str(self.repo),
-                   AGENT_CONFIG_ACP_AGENT='bob', AGENT_CONFIG_DELEGATE_CONFIRM='0', ACP_SCENARIO='notifications')
+                   AGENT_CONFIG_ACP_PLANNER_MODEL='bob', AGENT_CONFIG_DELEGATE_CONFIRM='0', ACP_SCENARIO='notifications')
 
         def nvim(case):
             (self.base/'sent').unlink(missing_ok=True)

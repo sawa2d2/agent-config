@@ -36,7 +36,7 @@ if vim.env.ACP_SCENARIO == 'no-agent' then
   assert(module.open() == nil)
   assert(#messages == 2, vim.inspect(messages))
   for _, message in ipairs(messages) do
-    assert(message:find('set AGENT_CONFIG_ACP_AGENT={codex|claude|bob}', 1, true), message)
+    assert(message:find('set AGENT_CONFIG_ACP_PLANNER_MODEL={codex|claude|bob}', 1, true), message)
   end
   assert(#vim.api.nvim_list_bufs() == buffers and #vim.api.nvim_list_wins() == windows)
   vim.cmd('qa!')
@@ -115,13 +115,17 @@ keys('<C-c>i<C-c>')
 assert(vim.fn.mode() == 'n', 'Idle Ctrl+C must return to Normal mode')
 assert(vim.api.nvim_buf_is_valid(chat.bufnr) and vim.api.nvim_win_is_valid(chat.ui.winnr))
 vim.api.nvim_set_current_win(plan_window)
-local expected = vim.env.AGENT_CONFIG_ACP_AGENT
+local expected, model = (vim.env.AGENT_CONFIG_ACP_PLANNER_MODEL or 'bob'):match('^([^:]+):?(.*)$')
 if expected == 'claude' then expected = 'claude_code' end
 assert(chat.adapter.name == expected, chat.adapter.name)
 if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failure' or vim.env.ACP_SCENARIO == 'model-failure' then
+  local diagnostic = 'no fallback'
+  if vim.env.ACP_SCENARIO == 'model-failure' then
+    diagnostic = 'Cannot configure Codex Planner model ' .. model .. ' with medium reasoning'
+  end
   wait_for(function()
     for _, message in ipairs(messages) do
-      if message:find('no fallback', 1, true) or message:find('Cannot configure Codex Planner', 1, true) then return true end
+      if message:find(diagnostic, 1, true) then return true end
     end
     return false
   end)
@@ -139,7 +143,7 @@ if panel_checks then
 end
 if scenario == 'model-resume' then
   if chat.adapter.name == 'codex' then
-    assert(chat.acp_connection:get_models().currentModelId == 'gpt-6.2-sol')
+    assert(chat.acp_connection:get_models().currentModelId == model)
     assert(chat.acp_connection:_find_config_option('thought_level').currentValue == 'medium')
   end
   local message = { role = 'user', content = 'Check resumed orchestrator configuration' }

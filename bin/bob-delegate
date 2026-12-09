@@ -58,6 +58,9 @@ if [[ -z $prompt ]]; then
   prompt="Use the takeover skill for task $selected_task; verify Git state before continuing."
 fi
 
+here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+python3 "$here/../lib/delegate_startup.py" --check -- '' bob "$prompt" || exit 1
+
 if [[ -z $directory ]]; then
   dir=$(gwt-path -b "$branch")
   # Only promptless continuation transfers the selection, never note contents.
@@ -76,7 +79,6 @@ mv -- "$trusted.bob-delegate.tmp" "$trusted"
 # each finished turn (Stop) and the session's end (SessionEnd) in $status.
 # Workspace settings keep this out of the user's global Bob settings, so other
 # Bob sessions are unaffected; Bob reads them because the folder is trusted.
-here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 status="$dir/.bob/delegate-status.json"
 if [[ -n $directory ]]; then
   echo "bob-delegate: directory mode does not install completion hooks" >&2

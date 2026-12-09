@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='bob-usage-live-') as temporary:
     (workspace / 'plan.md').write_text('# Isolated Bob usage verification\n')
     env = dict(os.environ, HOME=str(base), PATH=str(commands) + os.pathsep + os.environ['PATH'],
                TASK_ROOT=str(ROOT), TASK_BASE=str(base), CODECOMPANION_RUNTIME=str(plugin),
-               PLENARY_RUNTIME=str(plugin.parent / 'plenary-nvim'), AGENT_CONFIG_ACP_AGENT='bob',
+               PLENARY_RUNTIME=str(plugin.parent / 'plenary-nvim'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                AGENT_CONFIG_DELEGATE_WORKSPACE=str(workspace))
     for kind in ('STATE', 'DATA', 'CONFIG', 'CACHE'):
         env['XDG_' + kind + '_HOME'] = str(base / kind.lower())

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export AGENT_CONFIG_ACP_WORKER_MODEL=bob
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmp=$(mktemp -d)
@@ -59,6 +60,9 @@ export HOME="$tmp/home"
 git init -q "$tmp/repo"
 cd "$tmp/repo"
 git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+
+if AGENT_CONFIG_ACP_WORKER_MODEL=bob:unsupported delegate feat/model "task" 2>"$tmp/model-error"; then fail "accepted unsupported Bob model"; fi
+grep -q "Bob Worker CLI has no model option" "$tmp/model-error" || fail "missing Bob model diagnostic"
 
 # Without a note or a prompt nothing is created.
 if delegate feat/x 2>/dev/null; then fail 'ran without a note or prompt'; fi
