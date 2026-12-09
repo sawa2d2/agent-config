@@ -59,6 +59,44 @@ return function(chat, native_notify)
     return count
   end
   if vim.env.CONTINUATION_CASE then
+    if vim.env.CONTINUATION_CASE == 'superseded' then
+      data.finalized = { commit = string.rep('f', 40) }; save()
+      local old, uncertain, add_uncertain, successor = dofile(vim.env.TASK_ROOT .. '/tests/ocp_superseded_launch.lua')({ origin = origin, json = json })
+      local successor_path = vim.env.TASK_REPO .. '/.codex-tasks/' .. successor .. '.json'
+      local completed = vim.json.decode(vim.fn.readfile(successor_path)[1])
+      for key, value in pairs({ ocp_origin = origin .. '.other', plan_tasks = { string.rep('f', 32) },
+        created_at = '2025-12-31T00:00:00+00:00', finalized = { commit = 'conflicting-receipt' } }) do
+        local changed = vim.deepcopy(completed)
+        changed[key] = value
+        json(successor_path, changed)
+        local snapshot = vim.system({ 'codex-delegate', '--ocp', 'continue' }, {
+          text = true, stdin = vim.json.encode({ origin = origin }),
+        }):wait()
+        assert(snapshot.code == 0, snapshot.stderr)
+        local tracked = vim.tbl_filter(function(item) return item.worker == old and item.scope == 'reconcile' end,
+          vim.json.decode(snapshot.stdout).items)
+        assert(#tracked == 1, 'Suppressed uncertain successor evidence: ' .. key)
+      end
+      json(successor_path, completed)
+      add_uncertain()
+      for turn = 1, 2 do
+        tick()
+        wait(function() return prompts() == turn and not chat.current_request and #chat._cockpit.queue == 0 end)
+      end
+      local obsolete, tracked = 0, 0
+      for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+        local event = vim.json.decode(line)
+        if event.method == 'session/prompt' then
+          local work = assert(event.params.prompt[1].text:match('Evidence to recheck: ([^\n]+)'))
+          for _, item in ipairs(vim.json.decode(work)) do
+            if item.worker == old then obsolete = obsolete + 1 end
+            if item.worker == uncertain and item.scope == 'reconcile' then tracked = tracked + 1 end
+          end
+        end
+      end
+      assert(obsolete == 0 and tracked == 2, ('two polls: obsolete=%d uncertain=%d'):format(obsolete, tracked))
+      return
+    end
     if vim.env.CONTINUATION_CASE == 'reselect' then
       return dofile(vim.env.TASK_ROOT .. '/tests/ocp_reselect.lua')({ chat = chat, origin = origin,
         worker = worker, data = data, save = save, json = json, wait = wait, settle = settle, prompts = prompts,

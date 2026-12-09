@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import cockpit_actions
@@ -285,6 +286,47 @@ def read_plan(api, path, owner, assigned=False):
         return task
 
 
+def superseded_launch(api, worker, repo, origin, selected):
+    # launch() persists the pane before submitting any worker command. Missing
+    # historical fields cannot establish that the launcher never reached submit.
+    if (worker.get('launch') != 'failed' or not worker.get('launch_error')
+            or 'pane' not in worker or worker['pane'] is not None
+            or 'report' not in worker or worker['report'] is not None
+            or any(worker.get(k) for k in ('pane_pid', 'window', 'notifications', 'codex_session',
+                                           'execution_ack', 'execution', 'coordinator_progress'))
+            or (worker.get('role_sessions') or {}).get('worker')):
+        return None
+    ids = plans.worker_plan_ids(worker)
+    tasks = [api.read(plans.record(i, create=False)) for i in ids]
+    if not ids or not all(task.get('id') == i and task.get('completed') is True and task.get('binding')
+                          and task.get('continuation_origin', origin) == origin for i, task in zip(ids, tasks)):
+        return None
+    for ref in sorted(Path(origin + '.workers').glob('*.json')):
+        if ref.stem == worker['id'] or (selected is not None and ref.stem not in selected):
+            continue
+        try:
+            binding = api.read(ref)
+            if binding != dict(id=ref.stem, repo=repo):
+                continue
+            successor = api.read(Path(repo) / '.codex-tasks' / ref.name)
+        except (ValueError, OSError):
+            # snapshot reports unreadable peers under their own registry entries.
+            continue
+        if (not isinstance(successor, dict) or successor.get('id') != ref.stem or successor.get('ocp_origin') != origin
+                or set(plans.worker_plan_ids(successor)) != set(ids)
+                or not all(task.get('branch') == 'refs/heads/' + successor['branch'] for task in tasks)):
+            continue
+        receipt = successor.get('finalized')
+        if receipt:
+            if not receipt.get('commit') or not all(task.get('receipt') == receipt for task in tasks):
+                continue
+        elif (successor.get('report') or {}).get('state') != 'completed':
+            continue
+        if datetime.fromisoformat(successor['created_at']) > datetime.fromisoformat(worker['created_at']):
+            return successor['id']
+    return None
+
+
 def checked_progress(task):
     for key in ('completed', 'merged'):
         if key in task and not isinstance(task[key], bool):
@@ -415,7 +457,7 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
             worker = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
             identity = worker['id']
             evidence[identity] = worker
-            if identity != binding['id'] or worker.get('ocp_origin') != name:
+            if identity != ref.stem or identity != binding['id'] or worker.get('ocp_origin') != name:
                 raise ValueError('Worker origin association changed')
             assigned.update(plans.worker_plan_ids(worker))
             assigned_owners.update({task_id: identity for task_id in plans.worker_plan_ids(worker)})
@@ -438,6 +480,10 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                     continue
                 observe('coordinator', 'reconciliation', 'Running report lacks matching live worker evidence; inspect exact worker status/process before any follow-up', worker=identity)
                 deferred_workers.discard(identity)
+            successor = superseded_launch(api, worker, binding['repo'], name, selected)
+            if successor:
+                observe('none', 'done', 'Pre-start launch superseded by completed worker ' + successor, worker=identity)
+                continue
             tasks = []
             for task_id in plans.worker_plan_ids(worker):
                 task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)

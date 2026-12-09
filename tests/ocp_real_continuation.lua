@@ -37,8 +37,23 @@ return function(chat)
     assert(not record.completed and not record.merged and not record.binding, 'Research was finalized')
     table.insert(answers, record.answer_outcome.answer)
   end
+  local old, uncertain, add_uncertain = dofile(vim.env.TASK_ROOT .. '/tests/ocp_superseded_launch.lua')({
+    origin = origin, json = function(path, value)
+      vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
+      vim.fn.writefile({ vim.json.encode(value) }, path)
+    end,
+  })
   vim.wait(65000, function() return false end, 100)
   assert(turns == count, 'Answered research retriggered')
+  add_uncertain()
+  assert(vim.wait(40000, function()
+    local state = chat._cockpit.continuation or {}
+    local statuses = {}
+    for _, item in ipairs(state.details or {}) do
+      if item.worker then statuses[item.worker] = item.state end
+    end
+    return statuses[old] == 'done' and statuses[uncertain] == 'reconciliation' and turns > count
+  end, 100), 'Uncertain worker did not trigger actual cockpit reconciliation')
   assert(#vim.fn.readfile(source) == 2, 'Research archived or wrote plan')
-  vim.fn.writefile({ vim.json.encode({ turns = turns, answers = answers }) }, vim.env.TASK_BASE .. '/real-continuation-result')
+  vim.fn.writefile({ vim.json.encode({ turns = count, answers = answers }) }, vim.env.TASK_BASE .. '/real-continuation-result')
 end

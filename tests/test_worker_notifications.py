@@ -108,7 +108,7 @@ class Notifications(unittest.TestCase):
                                     str(ROOT/'tests/worker_notifications_nvim.lua')], env=env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         try:
-            stdout, stderr = process.communicate(timeout=420)
+            stdout, stderr = process.communicate(timeout=480)
         finally:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -128,7 +128,7 @@ class Notifications(unittest.TestCase):
                     calls.append(payload.get('arguments', payload.get('input', '')))
         self.assertTrue(any('answer-outcome' in call for call in calls), 'No actual outcome tool execution')
         print('Real isolated cockpit: two independent research TODOs answered across', result['turns'],
-              'automatic turns at 30 seconds; inconsistent progress reconciled; subsequent tick sent nothing; no archival.')
+              'automatic turns at 30 seconds; inconsistent progress reconciled; superseded launch stayed quiet for 65 seconds; uncertain worker triggered reconciliation; no archival.')
 
     def test_transition_and_delivery_errors(self):
         self.prepare()
@@ -397,6 +397,9 @@ class Notifications(unittest.TestCase):
         self.assertEqual(prompts[0]['params']['sessionId'], 'previous')
         self.assertIn('Independent worker completed offline', json.dumps(prompts))
         self.assertFalse(any(e.get('method') == 'session/prompt' for e in nvim('delivered', newer=True)))
+
+    def test_superseded_launch_failure(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'superseded')
 
     def test_continuation_queue(self):
         self.continuation_queue('worker_notifications_nvim.lua')
