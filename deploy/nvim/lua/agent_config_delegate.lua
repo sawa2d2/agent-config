@@ -261,7 +261,7 @@ local function drain(target)
     local message = { role = 'user', content = entry.content }
     target:add_message(message)
     target:add_buf_message(message)
-    notify('Sending to ' .. (target._cockpit.label or target.title or 'Chat') .. ' [ACP ' .. entry.session .. ']')
+    notify('Sending queued request')
     target:submit({ auto_submit = true, handoff = entry.handoff })
     if window then
       vim.api.nvim_win_set_cursor(window, { target.header_line + cursor[1], cursor[2] })
@@ -923,7 +923,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)
       if not tracked then failed(target, entry, question); return end
       entry.content, entry.session, entry.state = result.content .. context .. question, session, 'Queued'
-      notify('Queued (' .. pending(target) .. ' pending): ' .. entry.prompt)
+      notify('Queued (' .. pending(target) .. ' pending)')
       vim.cmd('redrawtabline')
       watch_queue(target)
     end, function(err) failed(target, entry, err) end)

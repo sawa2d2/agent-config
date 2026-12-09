@@ -3,9 +3,11 @@
 import json
 import os
 import shutil
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -348,6 +350,88 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['TASK_CLEAR_CONFIRM'] = '<CR>'
         self.env['TASK_CLEAR_REVIEW'] = '1'
         self.headless_nvim([('codex', 'clear-delegate-success')])
+
+    def test_delegate_terminal_single_confirmation(self):
+        """Actual terminal UI must reach fixture ACP with just the original Enter."""
+        tmux_binary = shutil.which('tmux', path=os.environ['PATH'])
+        if not PLUGIN.is_dir() or not tmux_binary or not shutil.which('nvim'):
+            self.skipTest('CodeCompanion, tmux and Neovim are required')
+        (self.base / 'agent-task').symlink_to(CLI)
+        (self.base / 'codex-delegate').symlink_to(ROOT / 'bin/codex-delegate')
+        self.script('codex-acp', (ROOT / 'tests/agent_task_acp.py').read_text())
+        for mode in ('current', 'clear'):
+            for shape, selection in (
+                    ('multiline', ['- selected 日本語', '  child details', '  final detail']),
+                    ('long', ['- ' + '長い選択 text ' * 80]),
+                    ('label', ['- short selection'])):
+                with self.subTest(mode=mode, shape=shape):
+                    case = self.base / (mode + '-' + shape)
+                    case.mkdir()
+                    (case / 'workspace').mkdir()
+                    (case / 'selection').write_text(json.dumps(selection))
+                    socket = str(case / 'tmux')
+                    editor_socket = str(case / 'nvim')
+                    env = dict(self.env, TASK_BASE=str(case), TASK_LOG=str(case / 'sent'),
+                               TASK_REPO=str(self.repo), CODECOMPANION_RUNTIME=str(PLUGIN),
+                               PLENARY_RUNTIME=str(PLUGIN.parent / 'plenary-nvim'),
+                               AGENT_CONFIG_ACP_AGENT='codex', AGENT_CONFIG_DELEGATE_CONFIRM='1',
+                               AGENT_CONFIG_DELEGATE_WORKSPACE=str(case / 'workspace'),
+                               TASK_TERMINAL_SHAPE=shape,
+                               ACP_SCENARIO='clear-delegate-success',
+                               XDG_STATE_HOME=str(case / 'state'), XDG_DATA_HOME=str(case / 'data'),
+                               XDG_CONFIG_HOME=str(case / 'config'), XDG_CACHE_HOME=str(case / 'cache'))
+                    env.pop('TMUX', None)
+                    env.pop('TMUX_PANE', None)
+
+                    def tmux(*args):
+                        return subprocess.check_output([tmux_binary, '-S', socket, *args],
+                                                       env=env, text=True)
+
+                    def screen():
+                        return tmux('capture-pane', '-p')
+
+                    def wait(test, description):
+                        deadline = time.monotonic() + 10
+                        while time.monotonic() < deadline:
+                            self.assertFalse((case / 'error').exists(),
+                                             (case / 'error').read_text() if (case / 'error').exists() else '')
+                            if test():
+                                return
+                            time.sleep(0.03)
+                        self.fail(description + '\n' + screen())
+
+                    command = shlex.join(['nvim', '-u', 'NONE', '-i', 'NONE', '--listen', editor_socket,
+                                          '-c', 'luafile ' + str(ROOT / 'tests/delegate_terminal.lua')])
+                    tmux('new-session', '-d', '-s', 'delegate', '-x', '80', '-y', '24', command)
+                    try:
+                        wait(lambda: (case / 'ready').exists(), 'Terminal did not become ready')
+                        tmux('send-keys', '-l', 'V' + 'j' * (len(selection) - 1) +
+                             (' aD' if mode == 'current' else ' ad'))
+                        confirmation = ('Delegate to current Planner?' if mode == 'current'
+                                        else 'Clear context and delegate?')
+                        wait(lambda: confirmation in screen(), 'Missing original confirmation')
+                        self.assertFalse((case / 'sent').exists(), 'Must wait for real confirmation')
+                        tmux('send-keys', 'Enter')
+
+                        def delivered():
+                            self.assertNotIn('Press ENTER', screen(), 'Unexpected second Enter wait')
+                            if not (case / 'sent').exists():
+                                return False
+                            expression = "luaeval('(function() local c = require(\"codecompanion\").last_chat(); return not c.current_request and #c._cockpit.queue == 0 end)()')"
+                            result = subprocess.run(['nvim', '--server', editor_socket, '--remote-expr', expression],
+                                                    env=env, capture_output=True, text=True, timeout=3)
+                            return result.returncode == 0 and result.stdout.strip() == 'true'
+
+                        wait(delivered, 'One confirmation did not complete ACP submission')
+                        events = [json.loads(line) for line in (case / 'acp.log').read_text().splitlines()]
+                        prompts = [event['params'] for event in events if event.get('method') == 'session/prompt']
+                        self.assertEqual(len(prompts), 1, 'Full payload must be delivered exactly once')
+                        payload = '\n'.join(part['text'] for part in prompts[0]['prompt'])
+                        self.assertEqual(payload.count('Selected text:\n' + '\n'.join(selection)), 1)
+                        self.assertNotIn('Unsent Planner draft', payload)
+                        self.assertEqual(prompts[0]['sessionId'], 'previous' if mode == 'current' else 'fresh')
+                    finally:
+                        subprocess.run([tmux_binary, '-S', socket, 'kill-server'], capture_output=True)
 
     def test_plan_delegate_mappings(self):
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
