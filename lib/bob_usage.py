@@ -30,7 +30,7 @@ def read(request):
         try:
             db.execute('BEGIN')
             task = db.execute('SELECT parent_id, project_id, costs FROM tasks WHERE id = ?', (session,)).fetchone()
-            if not task or task[0] is not None or task[1] != workspace:
+            if not task or task[0] is not None or task[1] not in (workspace, f"file:{workspace}"):
                 return result
             costs = json.loads(task[2] or '{}')
             if isinstance(costs, dict) and measured(costs.get('cost')):

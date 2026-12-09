@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='bob-usage-live-') as temporary:
     env.pop('TMUX_PANE', None)
     result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                              str(ROOT / 'tests/ocp_bob_usage_live.lua')], env=env,
-                            capture_output=True, text=True, timeout=110)
+                            cwd=workspace, capture_output=True, text=True, timeout=110)
     if result.returncode:
         print(result.stdout + result.stderr)
         raise SystemExit(result.returncode)
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='bob-usage-live-') as temporary:
     data = db.execute("SELECT data FROM messages WHERE task_id = ? AND role = 'assistant' "
                       'ORDER BY created_at DESC, rowid DESC LIMIT 1', (evidence['session'],)).fetchone()[0]
     db.close()
-    assert parent is None and project == str(workspace)
+    assert parent is None and project in (str(workspace), f"file:{workspace}")
     assert evidence['usage']['used'] == json.loads(data)['_meta']['spend']['contextTokens']
     assert evidence['usage']['cost']['amount'] == json.loads(costs)['cost']
     print(json.dumps(evidence, indent=2))

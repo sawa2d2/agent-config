@@ -366,7 +366,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             for session, parent, cost in [('previous', None, 1.25), ('fresh', None, 2.5),
                                            ('child', 'previous', 99), ('unrelated', None, 999)]:
                 db.execute('INSERT INTO tasks VALUES (?, ?, ?, ?, ?)',
-                           (session, parent, str(self.workspace), json.dumps(dict(cost=cost, contextTokens=9999)), '{}'))
+                           (session, parent, ('file:' if session in ('fresh', 'child') else '') + str(self.workspace),
+                            json.dumps(dict(cost=cost, contextTokens=9999)), '{}'))
                 for timestamp, tokens in [(1, 800), (2, 123)]:
                     db.execute('INSERT INTO messages VALUES (?, ?, ?, ?, ?)',
                                (session + str(timestamp), session, 'assistant',
@@ -380,7 +381,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             return json.loads(result.stdout)
         self.assertEqual(read_usage('previous'), dict(session='previous', used=123,
                                                      cost=dict(amount=1.25, currency='Bobcoins')))
-        for session, workspace in [('child', None), ('missing', None), ('previous', str(self.repo))]:
+        self.assertEqual(read_usage('fresh'), dict(session='fresh', used=123,
+                                                  cost=dict(amount=2.5, currency='Bobcoins')))
+        for session, workspace in [('child', None), ('missing', None), ('previous', str(self.repo)),
+                                   ('fresh', str(self.repo)), ('fresh', str(self.workspace) + '-other')]:
             self.assertEqual(read_usage(session, workspace), dict(session=session))
         self.assertEqual(database.read_bytes(), before, 'Read-only access must not change the source DB')
         self.headless_nvim([(agent, 'tab-usage') for agent in ('bob', 'codex', 'claude')]
