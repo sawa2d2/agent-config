@@ -313,17 +313,38 @@ def command(api, request):
         if op == 'cleanup-status':
             # Reuse the handoff's authoritative safety checks without claiming,
             # releasing or changing ownership, approval or notification state.
-            if not state or state['phase'] != 'active' or lease:
+            if lease:
                 return dict(eligible=False)
-            parent = predecessor(state['successor'])
-            if not parent or parent['origin'] != origin or parent['id'] != state['id']:
-                raise ValueError('Retired Planner successor identity changed')
             for path in Path(origin + '.actions').glob('*.json'):
                 action = api.read(path)
                 if action['origin'] != origin:
                     raise ValueError('Action origin association changed')
                 if action['status'] == 'open':
                     return dict(eligible=False)
+            if not state or state['phase'] in ('cancelled', 'recovered'):
+                # Ordinary unused Planners need no synthetic handoff. Retain
+                # inherited work and submitted manual conversations conservatively.
+                import work_recovery
+                allowed = scopes(api, origin, gate_actions=False)
+                if not allowed:
+                    return dict(eligible=False)
+                for scope in allowed:
+                    recovery = work_recovery.read(api, Path(scope['origin'] + '.actions'))
+                    if recovery.get('latest_user') or recovery.get('manual'):
+                        return dict(eligible=False)
+                    if (any(not w.get('finalized') for _, w in workers(api, scope)) or
+                            questions(api, scope) or coordinator_tasks(api, scope)):
+                        return dict(eligible=False)
+                try:
+                    fingerprint(api, allowed)
+                except ValueError as error:
+                    return dict(eligible=False, reason=str(error))
+                return dict(eligible=True)
+            if state['phase'] != 'active':
+                return dict(eligible=False)
+            parent = predecessor(state['successor'])
+            if not parent or parent['origin'] != origin or parent['id'] != state['id']:
+                raise ValueError('Retired Planner successor identity changed')
             scope = dict(origin=origin, workers=None)
             inherited = next(s for s in state['scopes'] if s['origin'] == origin)
             # Requests/bindings created after activation were never transferred.

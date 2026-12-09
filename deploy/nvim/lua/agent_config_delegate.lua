@@ -111,14 +111,15 @@ function M.scope(choice)
     '; select another item to change target, or :CockpitScope chat for independent work') or 'Scope: independent chat')
 end
 
--- Only durable active handoff sources are retired. Titles and missing ACP
--- processes are never evidence that a conversation is safe to close.
+-- Preserve live Plan routes; a removed heading alone never proves completion.
 local function cleanup_eligible(target)
   local state, connection = target._cockpit, target.acp_connection
-  if target == active() or target == default_chat then return false end
-  for _, routed in pairs(routes) do if routed == target then return false end end
+  if target == default_chat then return false end
+  for _, section in ipairs(require('agent_config_sections').saved(plan_buffer)) do
+    if routes[section.key] == target then return false end
+  end
   if not vim.api.nvim_tabpage_is_valid(state.tab) or not vim.api.nvim_buf_is_valid(target.bufnr)
-      or not connection or not connection.session_id or target.current_request or target.tool_orchestrator
+      or not connection or not connection:is_connected() or not connection.session_id or target.current_request or target.tool_orchestrator
       or connection._active_prompt or state.sending or state.execution or state.handoff_staging
       or state.recovery_pending or #state.queue > 0 or #(state.cancelled or {}) > 0
       or vim.trim(table.concat(state.draft or {}, '\n')) ~= ''
@@ -149,7 +150,7 @@ function M.refresh()
   end
   vim.cmd('redrawtabline')
   if #candidates == 0 then return end
-  vim.ui.select(candidates, { prompt = 'Close a retired Planner tab (cancel to keep all):',
+  vim.ui.select(candidates, { prompt = 'Close an unused idle Planner tab (cancel to keep all):',
     format_item = function(target)
       return target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)
     end,
@@ -161,6 +162,7 @@ function M.refresh()
       -- Remove the layout association before close() deletes its chat window;
       -- the ordinary WinClosed path otherwise invokes editor-wide confirm qall.
       conversations[tab] = nil
+      for key, routed in pairs(routes) do if routed == target then routes[key] = nil end end
       target:close()
       if vim.api.nvim_tabpage_is_valid(tab) then
         vim.cmd('tabclose ' .. vim.api.nvim_tabpage_get_number(tab))
@@ -809,7 +811,49 @@ function M.focus_origin(identity)
   return target
 end
 
--- Always open Default; only assigned work restores saved subsection tabs.
+-- Discovery reads exact origins, including anonymous and removed-section sessions.
+-- Explicit navigation reuses focus_origin; it does not replay interrupted input.
+local function restorable_origins()
+  local candidates = {}
+  local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins'
+  for _, path in ipairs(vim.fn.glob(directory .. '/*.json', false, true)) do
+    local ok, identity = pcall(function()
+      local identity = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      assert(type(identity) == 'table' and type(identity.workspace) == 'string' and
+        type(identity.adapter) == 'string' and type(identity.session) == 'string', 'Invalid saved origin identity')
+      return identity
+    end)
+    if not ok then
+      notify('Cannot inspect saved Planner origin ' .. path .. ': ' .. tostring(identity))
+    elseif identity.workspace == workspace and not origin_chat(identity) then
+      local checked, status = pcall(require('agent_config_handoff').call, { op = 'cleanup-status', origin = path })
+      if not checked then status = { eligible = false, reason = tostring(status) } end
+      if status.eligible ~= true then
+        candidates[#candidates + 1] = { origin = path, identity = identity, reason = status.reason }
+      end
+    end
+  end
+  return candidates
+end
+
+function M.restore()
+  vim.ui.select(restorable_origins(), { prompt = 'Reopen a saved Planner (no prompt replay):',
+    format_item = function(item)
+      return item.identity.adapter .. ' / ' .. item.identity.session ..
+        (item.reason and (' — ' .. item.reason) or '')
+    end,
+  }, function(item)
+    if not item then return end
+    local ok, err = pcall(function()
+      local identity = vim.json.decode(table.concat(vim.fn.readfile(item.origin), '\n'))
+      assert(vim.deep_equal(identity, item.identity), 'Saved Planner identity changed')
+      M.focus_origin(identity)
+    end)
+    if not ok then notify('Planner restore: ' .. tostring(err)) end
+  end)
+end
+
+-- Always open Default; saved subsection tabs retain their existing routing.
 function M.start()
   local restore_sections = vim.env.AGENT_CONFIG_NO_LLM ~= '1'
     and require('agent_config_plan').has_assigned_tasks(vim.api.nvim_get_current_buf())
@@ -834,7 +878,12 @@ function M.start()
     if vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
   end
   local chat = M.open()
-  if not chat or not restore_sections then return chat end
+  if not chat then return end
+  if vim.fn.exists(':CockpitRestore') == 0 then
+    vim.api.nvim_create_user_command('CockpitRestore', M.restore, {})
+  end
+  notify('Saved Planners with unresolved work: :CockpitRestore to inspect/reopen exact sessions (no prompt replay)')
+  if not restore_sections then return chat end
   local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
   if not ok then
     notify(tostring(sections))

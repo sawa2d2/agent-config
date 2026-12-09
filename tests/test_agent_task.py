@@ -254,6 +254,20 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
         plan = self.workspace / 'plan.md'
         plan.write_text(plan.read_text() + '### Never opened\nText\n### Marker only <!-- ocp:unassociated -->\n')
+        # Exact anonymous/deleted-section origins survive independently of Plan headings.
+        import hashlib
+        origins = self.base / 'state/nvim/agent-config/cockpit/origins'
+        for session_id in ('anonymous-unfinished', 'deleted-section-unfinished'):
+            identity = dict(workspace=str(self.workspace), adapter='bob', session=session_id)
+            key = hashlib.sha256(json.dumps(list(identity.values()), separators=(',', ':')).encode()).hexdigest()
+            origin = origins / (key + '.json')
+            origin.write_text(json.dumps(identity))
+            folder = Path(str(origin) + '.actions')
+            folder.mkdir(exist_ok=True)
+            (folder / '.recovery').write_text(json.dumps(dict(manual=True, latest_user=dict(id='unfinished'))))
+        session_ids = self.base / 'section-sessions'
+        session_ids.write_text(json.dumps(json.loads(session_ids.read_text()) +
+                                         ['anonymous-unfinished', 'deleted-section-unfinished']))
         saved_plan = plan.read_text()
         session = self.base / 'session.vim'
         session.write_text('silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
@@ -283,7 +297,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                           (self.base / 'acp.log').read_text().splitlines()[prior_events:]]
                 self.assertEqual(events.count('session/new'), 1 if restore == 'fresh' else 0,
                                  'Only a fresh Default may create a session')
-                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 1 if restore == 'zero' else 4)
+                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 3 if restore == 'zero' else 6)
                 self.assertEqual(events.count('session/prompt'), int(restore in ('zero', 'fresh')))
                 self.assertEqual(session.read_text(), 'silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
 
@@ -675,7 +689,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 4, 'restart-failure': 2}[scenario])
                     self.assertNotIn('session/prompt', methods)
                     continue
-                self.assertEqual(methods.count('session/new'), (6 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'tab-bob-usage'))))
+                self.assertEqual(methods.count('session/new'), (7 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'tab-bob-usage'))))
                 self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))

@@ -1064,18 +1064,27 @@ screen. Unsaved Plan edits are retained without a disk reload; composer drafts
 are retained too. The Plan's 30-second watcher and conversation callbacks remain
 running. Disk reload uses Neovim's file timestamp detection.
 
-If eligible retired Planner tabs exist, refresh offers an explicit tab selection;
-cancel keeps all tabs, and one selection closes only that tab. Retirement requires
-an activated durable context handoff. The current/default/routed Planner, drafts,
-live requests, queues, pending delivery/reservations, open approvals/actions and
-requests not transferred to the successor prevent cleanup. State is checked again
-after selection. Cleanup uses the existing chat close lifecycle without the
-editor-wide quit path; it does not archive tasks or alter session ownership.
+If unused idle Planner tabs exist, refresh offers an explicit tab selection;
+cancel keeps all tabs, and one selection closes only that tab. Anonymous and
+removed-section tabs can qualify without a handoff, including the current tab.
+Default and existing Plan routes remain open. Drafts, disconnected/uncertain or
+live execution, queues, pending delivery/reservations, open approvals/actions,
+submitted conversation recovery evidence and outstanding work prevent cleanup.
+Activated handoff sources retain their existing transferred-work checks. State
+and live routes are checked again after selection. Cleanup uses the existing
+chat close lifecycle without the editor-wide quit path; it does not delete
+history, archive tasks, touch external Workers or alter session ownership.
 
-Recovery covers the default association and saved sections still present in
-the plan. Anonymous `+` tabs are not automatically reconstructed; their origins
-and pending notifications remain stored, but require their exact session to be
-reopened. A deliberate conversation reset likewise leaves old workers bound to
+Startup retains the default and saved-section restoration paths and advertises
+`:CockpitRestore` regardless of assigned tasks in the Plan. This explicit picker
+lists exact existing workspace origins that cannot be proven unused, including
+anonymous and removed-section conversations and inspection failures. Selection
+revalidates the identity and uses existing exact-session navigation; live tabs
+are reused. No interrupted prompt is replayed. Recovery evidence is conservative:
+submitted manual conversations remain available without inferring completion
+from an assistant answer. Editor-local drafts and queues still require preserving
+before an intentional restart; they cannot be reconstructed from origin records.
+A deliberate conversation reset likewise leaves old workers bound to
 the old session. The initial association cannot retroactively identify an older
 Planner if unrelated sessions were already newer before this version first
 saved its default route. These cases are not repaired by guessing worker owners.

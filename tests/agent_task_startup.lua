@@ -3,6 +3,27 @@ vim.opt.runtimepath:prepend(vim.env.CODECOMPANION_RUNTIME)
 vim.opt.runtimepath:prepend(vim.env.PLENARY_RUNTIME)
 local unavailable = vim.env.TASK_RESTORE == 'unconfigured' or vim.env.TASK_RESTORE == 'missing-plugin'
 local messages, clock = {}, nil
+local function reopen_unresolved()
+  if vim.env.TASK_RESTORE == 'fresh' then return end
+  local module = require('agent_config_delegate')
+  for _, session in ipairs({ 'anonymous-unfinished', 'deleted-section-unfinished' }) do
+    local select = vim.ui.select
+    vim.ui.select = function(items, _, callback)
+      for _, item in ipairs(items) do
+        if item.identity.session == session then callback(item); return end
+      end
+      error('Missing exact saved origin: ' .. session)
+    end
+    vim.cmd('CockpitRestore')
+    vim.ui.select = select
+    local target = module.open()
+    assert(vim.wait(5000, function() return target.acp_connection:is_connected() end, 10))
+    assert(target.acp_connection.session_id == session, 'Reopen exact existing session')
+    local history = table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n')
+    assert(history:find('Previous workspace answer ' .. session, 1, true), 'Restore provider history')
+    assert(not target.current_request and #target._cockpit.queue == 0, 'Do not replay interrupted input')
+  end
+end
 if unavailable then
   vim.notify = function(message) table.insert(messages, message) end
   package.preload.codecompanion = function() error('CodeCompanion unavailable in this fixture') end
@@ -100,6 +121,17 @@ vim.api.nvim_create_autocmd('VimEnter', {
           vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
           return
         end
+        if vim.env.TASK_RESTORE ~= 'fresh' then
+          assert(vim.fn.exists(':CockpitRestore') == 2, 'Second startup must expose unresolved anonymous/deleted Planners')
+          local select, offered = vim.ui.select, nil
+          vim.ui.select = function(items, _, callback) offered = items; callback(nil) end
+          vim.cmd('CockpitRestore')
+          vim.ui.select = select
+          local found = {}
+          for _, item in ipairs(offered or {}) do found[item.identity.session] = true end
+          assert(found['anonymous-unfinished'] and found['deleted-section-unfinished'],
+            'Recovery selection must retain exact unresolved origins even without assigned Plan tasks')
+        end
         if vim.env.TASK_RESTORE == 'zero' or vim.env.TASK_RESTORE == 'fresh' then
           local api = vim.api
           local chat = require('codecompanion').last_chat()
@@ -158,6 +190,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
           end, 10), 'Selection must submit exactly once')
           local sent = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
           assert(sent:find('Selected text:\n- [ ] Select this', 1, true), 'Preserve selected text')
+          reopen_unresolved()
           vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
           return
         end
@@ -188,6 +221,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
             restored[id]:find('Previous workspace answer ' .. id, 1, true), 'Restore exact saved conversation')
         end
         assert(require('agent_config_delegate').tabline():find('Renamed', 1, true))
+        reopen_unresolved()
         vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
       end)
       if not ok then

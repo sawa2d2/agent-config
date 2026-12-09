@@ -66,6 +66,24 @@ class Handoff(unittest.TestCase):
         self.assertFalse(self.call('cleanup-status')['eligible'], 'Late requests were not transferred to the successor')
         self.assertFalse(self.call('cleanup-status', origin=str(self.successor))['eligible'])
 
+    def test_unused_cleanup_without_handoff(self):
+        # A never-assigned anonymous Planner is closable without retiring it.
+        self.assertTrue(self.call('cleanup-status', origin=str(self.successor))['eligible'])
+        folder = Path(str(self.successor) + '.actions')
+        for name, value in (
+            ('.execution', dict(token='uncertain')),
+            ('.continuations', dict(state='sending')),
+            ('wait.json', dict(origin=str(self.successor), status='open')),
+            ('.recovery', dict(manual=True, latest_user=dict(id='submitted'))),
+            ('.questions', {'q': dict(id='q', origin=str(self.successor), delivery='delivered')}),
+        ):
+            with self.subTest(name=name):
+                path = folder / name
+                self.save(path, value)
+                self.assertFalse(self.call('cleanup-status', origin=str(self.successor))['eligible'])
+                self.assertEqual(json.loads(path.read_text()), value)
+                path.unlink()
+
     def test_selection_is_scoped_to_execution_lease(self):
         selected = ['a' * 32]
         lease = self.call('acquire', plan_targets=selected)

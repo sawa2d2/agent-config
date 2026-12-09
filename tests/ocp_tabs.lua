@@ -111,15 +111,17 @@ function M.check(module, first, keys, wait_for)
     local continuation = require('agent_config_continuation')
     local clock = continuation.plan_watch(plan, '')
     assert(clock.callbacks[first] and clock.callbacks[eligible])
+    api.nvim_set_current_win(eligible._cockpit.editor)
     local before = #api.nvim_list_tabpages()
     local select, selection = vim.ui.select
     vim.ui.select = function(items, _, callback) selection = { items = items, callback = callback } end
-    module.refresh()
+    keys('<Space>ar')
     assert(log_refreshes == 1, 'Refresh must update Planner worker logs')
     assert(#api.nvim_list_tabpages() == before, 'Refresh must not close tabs without explicit selection')
     assert(selection and #selection.items == 1 and selection.items[1] == eligible,
       'Only retired idle tabs without drafts, requests or pending work may be offered')
     selection.callback(nil)
+    api.nvim_set_current_win(first._cockpit.editor)
     assert(api.nvim_tabpage_is_valid(eligible._cockpit.tab), 'Cancellation retains eligible tab')
     module.refresh()
     statuses[require('agent_config_worker_notifications').origin(eligible)] = false
@@ -146,6 +148,34 @@ function M.check(module, first, keys, wait_for)
     end
     live.current_request, pending.acp_connection._active_prompt = nil, nil
     queued._cockpit.queue = {}
+    -- Exercise the authoritative backend for unused anonymous and deleted routes.
+    handoff.call = original
+    api.nvim_set_current_win(first._cockpit.editor)
+    local lines = { '# Unsaved Plan draft', '## Removed <!-- ocp:removed -->', 'Work' }
+    api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+    local removed = module.route(plan, 3, 3)
+    wait_for(function() return removed.acp_connection:is_connected() end)
+    require('agent_config_input').clear(removed)
+    selection = nil
+    keys('<Space>ar')
+    for _, item in ipairs(selection and selection.items or {}) do
+      assert(item ~= removed, 'Keep a live Plan route')
+    end
+    api.nvim_buf_set_lines(plan, 0, -1, false, { '# Unsaved Plan draft' })
+    keys('<Space>ar')
+    assert(selection and vim.tbl_contains(selection.items, removed), 'Offer unused deleted section without handoff')
+    -- Restoring the heading while the picker is open restores its live route.
+    api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+    selection.callback(removed)
+    assert(api.nvim_tabpage_is_valid(removed._cockpit.tab), 'Recheck restored live route')
+    api.nvim_buf_set_lines(plan, 0, -1, false, { '# Unsaved Plan draft' })
+    keys('<Space>ar')
+    selection.callback(removed)
+    assert(not api.nvim_tabpage_is_valid(removed._cockpit.tab), 'Close only selected deleted route')
+    api.nvim_set_current_win(first._cockpit.editor)
+    keys('<Space>ar')
+    assert(selection and vim.tbl_contains(selection.items, denied), 'Offer unused anonymous Planner without handoff')
+    selection.callback(nil)
     vim.ui.select = select
     handoff.call = original
     return
