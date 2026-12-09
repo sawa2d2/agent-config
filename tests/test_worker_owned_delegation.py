@@ -299,6 +299,33 @@ class WorkerOwned(unittest.TestCase):
             report=report, reported_at='one', delivery='pending', review=review)])
         self.save(self.ledger, self.worker)
 
+    def test_scoped_revision_refreshes_merge_without_mandatory_independent_review(self):
+        self.review_fixture()
+        stale = self.action(dict(op='set', worker=self.identity, title='Merge', category='merge', request='Ready'))
+        window = self.tmux('display-message', '-p', '-t', self.pane, '#{window_id}')
+        self.event('task_started', 'busy-correction')
+        busy = subprocess.run([str(ROOT / 'bin/agent-send'), '--window', window,
+            '--origin', str(self.origin), '--revise-worker', self.identity, '--', 'Must not interrupt'],
+            env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertEqual([item['id'] for item in self.action(dict(op='list'))], [stale['id']])
+        self.assertEqual(self.received(), 0)
+        self.event('task_complete', 'busy-correction')
+        result = subprocess.run([str(ROOT / 'bin/agent-send'), '--window', window,
+            '--origin', str(self.origin), '--revise-worker', self.identity, '--', 'Accepted scoped correction'],
+            env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait(lambda: self.received() == 1)
+        self.assertEqual(self.action(dict(op='list')), [])
+        # Worker ownership keeps its existing optional independent review policy.
+        self.worker['report'] = dict(self.worker['report'], reported_at='revised', summary='Revised and verified')
+        self.worker['notifications'][0]['report'] = self.worker['report']
+        self.worker['notifications'][0].pop('review')
+        self.save(self.ledger, self.worker)
+        fresh = self.action(dict(op='set', worker=self.identity, title='Merge', category='merge', request='Revised ready'))
+        self.assertNotEqual(fresh['id'], stale['id'])
+        self.assertEqual([item['id'] for item in self.action(dict(op='list'))], [fresh['id']])
+
     def test_merge_registration_without_current_independent_verdict(self):
         self.review_fixture()
         reply = dict(target=str(self.origin), content='A "' + str(self.repo) + '"', worktree=str(self.repo))

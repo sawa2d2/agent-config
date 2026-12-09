@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Paste a message and Enter into the first pane of an existing tmux window."""
 import argparse
+from contextlib import nullcontext
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -11,8 +13,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--window', required=True, metavar='SESSION:INDEX|@ID',
                         help='exact session name and numeric window index, or window ID, on the current tmux server')
+    parser.add_argument('--origin', help='exact original OCP origin for an accepted scoped Worker correction')
+    parser.add_argument('--revise-worker', help='exact Worker ID accepting the correction; withdraw its unsubmitted stale Merge on success')
     parser.add_argument('message', help='literal text; use -- before messages starting with a dash')
     args = parser.parse_args()
+    if bool(args.origin) != bool(args.revise_worker):
+        parser.error('--origin and --revise-worker must be supplied together')
+    if args.revise_worker and not args.message.strip():
+        parser.error('a scoped correction requires a nonempty message')
     if re.fullmatch(r'@[0-9]+', args.window):
         target = args.window
     elif re.fullmatch(r'[^:]+:[0-9]+', args.window):
@@ -28,21 +36,43 @@ def main():
                      capture_output=True, text=True).stdout.splitlines()
         pane = min((int(index), pane_id) for index, pane_id in
                    (line.split() for line in panes))[1]
-        if args.message:
-            buffer = 'agent-send-' + uuid.uuid4().hex
-            tmux('load-buffer', '-b', buffer, '-', input=args.message.encode())
-            try:
-                # Preserve newlines and request bracketed paste when the receiver supports it.
-                tmux('paste-buffer', '-p', '-r', '-t', pane, '-b', buffer)
-            finally:
-                tmux('delete-buffer', '-b', buffer)
-        tmux('send-keys', '-t', pane, 'Enter')
+        scope = nullcontext(None)
+        if args.revise_worker:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
+            import cockpit_actions
+            scope = cockpit_actions.revision_send(dict(origin=args.origin, worker=args.revise_worker), pane)
+        with scope as worker:
+            if args.message:
+                buffer = 'agent-send-' + uuid.uuid4().hex
+                tmux('load-buffer', '-b', buffer, '-', input=args.message.encode())
+                try:
+                    # Preserve newlines and request bracketed paste when the receiver supports it.
+                    if worker:
+                        condition = '#{&&:#{==:#{pid},' + str(worker['tmux_server']) + '},#{&&:#{==:#{@codex_delegate_task},' + worker['id'] + '},#{==:#{pane_pid},' + str(worker['pane_pid']) + '}}}'
+                        try:
+                            result = tmux('if-shell', '-F', '-t', pane, condition,
+                                'paste-buffer -p -r -t ' + pane + ' -b ' + buffer +
+                                ' ; send-keys -t ' + pane + ' Enter ; display-message -p sent',
+                                'display-message -p identity-changed', capture_output=True, text=True)
+                        except (subprocess.CalledProcessError, OSError):
+                            print('agent-send: scoped transport outcome uncertain; inspect the exact Worker report/pane; do not retry', file=sys.stderr)
+                            raise
+                        if result.stdout.strip() == 'identity-changed':
+                            raise ValueError('Worker identity changed at transport; input was not sent')
+                        if result.stdout.strip() != 'sent':
+                            raise ValueError('Scoped transport outcome uncertain; inspect the exact Worker report/pane; do not retry')
+                    else:
+                        tmux('paste-buffer', '-p', '-r', '-t', pane, '-b', buffer)
+                finally:
+                    tmux('delete-buffer', '-b', buffer)
+            if not worker:
+                tmux('send-keys', '-t', pane, 'Enter')
     except subprocess.CalledProcessError as error:
         if error.stderr:
             print(error.stderr.strip(), file=sys.stderr)
         print('agent-send: tmux command failed', file=sys.stderr)
         return 1
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f'agent-send: {error}', file=sys.stderr)
         return 1
     return 0

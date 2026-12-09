@@ -1048,7 +1048,19 @@ archive or merge is introduced. Delivery success still does not attest review;
 only the coordinator's explicit evidence-based acknowledgement does.
 
 After review, execute the next authorized coordinator step or send a necessary
-scoped follow-up to the assigned worker using the delegation procedure. Resume
+scoped follow-up to the assigned worker using the delegation procedure. For an
+accepted correction superseding Merge readiness, send through
+`agent-send --window @ID --origin /exact/original-origin.json --revise-worker WORKER_ID -- "message"`.
+Only confirmed tmux delivery withdraws the exact origin/Worker's unsubmitted Merge;
+pending/sent approvals and unrelated actions remain. Delivery errors preserve
+actions and the last successful revision record without adding an uncertainty
+reservation. Only provably unsent failures may be submitted
+after correcting their cause. Never replay uncertain delivery; inspect the exact
+Worker and authoritative outcome through the existing report/review path before
+a next request. The command does not retry transport. After the revised completed report,
+record the existing Managed coordinator review before registering one fresh Merge.
+Worker-owned execution keeps its existing optional independent review policy.
+Generic `agent-send` invocations do not change actions. Resume
 actionable assigned pending work at these existing boundaries without repeated
 permission. Genuine external blockers, required user decisions/approval and
 explicit pauses stop affected work; unrelated backlog ideas remain unapproved.

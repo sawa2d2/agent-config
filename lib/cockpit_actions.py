@@ -104,6 +104,74 @@ def window(name, task_id):
     return None
 
 
+@contextmanager
+def revision_send(request, pane):
+    """Accept one scoped correction only at the existing send success boundary."""
+    name = origin(request)
+    with locked(name) as folder:
+        task = worker(name, request['worker'])
+        if task.get('finalized') or task.get('pane') != pane:
+            raise ValueError('Revision target is not the exact assigned Worker pane')
+        observed = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane,
+            '#{pid}\t#{@codex_delegate_task}\t#{pane_pid}\t#{pane_dead}'], text=True).strip()
+        if (not task.get('tmux_server') or not task.get('pane_pid') or observed.split('\t') !=
+                [str(task['tmux_server']), task['id'], str(task['pane_pid']), '0']):
+            raise ValueError('Revision Worker tmux ownership changed; no send permitted')
+        if worker_execution.transferred(task) and worker_execution.evidence(task)['state'] != 'idle':
+            raise ValueError('Exact Worker is busy; correction was not sent')
+        path = folder / ('.revision-' + task['id'])
+        previous = read(path) if path.exists() else None
+        if previous and (previous['delivery'] != 'sent' or
+                         (task.get('report') or {}).get('reported_at') == previous['reported_at']):
+            raise ValueError('Revision delivery is uncertain or awaiting a revised report; do not resend')
+        for flight in (folder / '.continuations', folder / ('.continuations-' + task['id'])):
+            reservation = read(flight) if flight.exists() else None
+            if reservation and (reservation.get('uncertain') or reservation.get('state') in ('queued', 'sending')):
+                raise ValueError('Continuation delivery is pending or uncertain; no competing revision send')
+        merges = [read(entry) for entry in folder.glob('*.json')]
+        merges = [item for item in merges if item['origin'] == name and item.get('worker') == task['id']
+                  and item['category'] == 'merge' and item['status'] == 'open']
+        # Failed transport leaves readiness and actions untouched. Generic sends
+        # already require exact-owner inspection of uncertain delivery, not replay;
+        # do not introduce a separate reservation with no reconciliation path.
+        yield task
+        save(path, dict(delivery='sent', reported_at=(task.get('report') or {}).get('reported_at'),
+                        stale=[item['id'] for item in merges]))
+        for item in merges:
+            if not item.get('delivery'):
+                save(folder / (item['id'] + '.json'), dict(item, status='resolved',
+                    resolution='Withdrawn after successful delivery of an accepted scoped Worker revision'))
+
+
+def revision_merge_ready(folder, task, item_id, previous):
+    path = folder / ('.revision-' + task['id'])
+    if not path.exists():
+        return
+    # Already activated approvals retain their existing update/delivery rules.
+    if (previous and previous['status'] == 'open' and previous['category'] == 'merge'
+            and previous.get('delivery') and previous.get('worker') == task['id']):
+        return
+    revision = read(path)
+    report = task.get('report') or {}
+    if (revision['delivery'] != 'sent' or report.get('state') != 'completed'
+            or not report.get('reported_at') or report['reported_at'] == revision['reported_at']):
+        raise ValueError('Merge requires a revised completed report after the scoped correction')
+    if not worker_execution.transferred(task):
+        import worker_notifications
+        reports = worker_notifications.review_reports(task)
+        if (not reports or reports[-1]['report'] != report or
+                (reports[-1]['review'] or {}).get('reported_at') != report['reported_at']):
+            raise ValueError('Merge requires existing coordinator re-review of the revised report')
+    if item_id in revision['stale']:
+        raise ValueError('Do not reopen the stale Merge action; register a fresh reviewed action')
+    for entry in folder.glob('*.json'):
+        item = read(entry)
+        if (item['origin'] == task['ocp_origin'] and item.get('worker') == task['id']
+                and item['category'] == 'merge' and item['status'] == 'open'
+                and item['id'] not in revision['stale'] and item['id'] != item_id):
+            raise ValueError('A fresh Merge action already exists for this revised report')
+
+
 def command(request):
     op = request['op']
     if op == 'results':
@@ -280,6 +348,8 @@ def command(request):
             worker_id = request.get('worker', (previous or {}).get('worker'))
             if worker_id:
                 assigned = worker(name, worker_id)
+                if request['category'] == 'merge':
+                    revision_merge_ready(folder, assigned, item_id, previous)
             candidates = request.get('candidates')
             if candidates is not None and (request['category'] != 'decision'
                     or not isinstance(candidates, list) or any(
