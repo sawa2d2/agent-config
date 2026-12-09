@@ -142,6 +142,12 @@ examples:
                         help="windows shown without a split, including the current one "
                              "(0: all; default: 30, or 0 with --since/--until)")
     parser.add_argument("--json", action="store_true", help="print per-session rows as JSON")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--sessions", action="store_true", help="Codex session profiling by request timestamp")
+    profile.add_argument("--hourly", action="store_true", help="Codex local clock-hour profiling")
+    parser.add_argument("--sort", choices=("start", "weighted", "per_req", "excess"), default="start")
+    parser.add_argument("--top", type=int, help="limit profiling rows")
+    parser.add_argument("--baseline", type=float, default=10000, help="reference weighted tokens per request")
     parser.add_argument("--graph", action="store_true",
                         help="open an interactive matplotlib window (optional dependency)")
     args = parser.parse_args()
@@ -160,6 +166,15 @@ examples:
         parser.error("--since must precede --until")
     args.windows = (args.windows if args.windows is not None else
                     0 if args.since or args.until else 30)
+    if args.sessions or args.hourly:
+        if args.agent != "codex" or args.cut or args.graph:
+            parser.error("profiling requires codex without split or graph")
+    elif args.top is not None or args.sort != "start":
+        parser.error("--top and --sort require profiling")
+    if args.top is not None and args.top < 1:
+        parser.error("--top must be positive")
+    if not math.isfinite(args.baseline) or args.baseline < 0:
+        parser.error("--baseline must be finite and nonnegative")
     return args
 
 
@@ -209,6 +224,9 @@ def ratio(previous, current):
 def main():
     args = arguments()
     backend = import_module(f".{args.agent}", __package__)
+    if args.sessions or args.hourly:
+        print_profile(backend.read_sessions(), args, backend)
+        return
     sessions = sorted((row for row in backend.read_sessions() if selected(row, args)),
                       key=lambda row: row["start"])
     if args.json:
@@ -220,3 +238,58 @@ def main():
         print_split(sessions, args.cut, backend.SPLIT_ROWS, backend.SPLIT_LEGEND)
     else:
         backend.print_windows(sessions, Windows(args.window, args.windows))
+
+
+def print_profile(sessions, args, backend):
+    """Aggregate only requests inside the selected half-open time interval."""
+    groups = {}
+    since = args.since
+    if since is None and args.until is None and args.windows:
+        since = parse_time((datetime.now().astimezone().date() -
+                            timedelta(days=args.windows - 1)).isoformat())
+    for session in sessions:
+        if args.project and args.project not in session.get("project", ""):
+            continue
+        records = [r for r in session["request_times"]
+                   if (since is None or r["time"] >= since)
+                   and (args.until is None or r["time"] < args.until)]
+        if len(records) < args.min_requests:
+            continue
+        for r in records:
+            key = (r["time"].astimezone().replace(minute=0, second=0, microsecond=0).isoformat()
+                   if args.hourly else session["id"])
+            group = groups.setdefault(key, {"records": [], "sessions": set(), "session": session})
+            group["records"].append(r)
+            group["sessions"].add(session["id"])
+    rows = []
+    for key, group in groups.items():
+        records = group["records"]
+        n = len(records)
+        row = {k: backend.total(r[k] for r in records) for k in backend.METRICS}
+        row.update(requests=n, sessions=len(group["sessions"]),
+                   start=(key if args.hourly else min(r["time"] for r in records).isoformat()),
+                   end=max(r["time"] for r in records).isoformat(),
+                   models=sorted({r["model"] for r in records if r["model"]}),
+                   unknown_model_requests=sum(r["model"] is None for r in records),
+                   baseline=args.baseline)
+        if not args.hourly:
+            session = group["session"]
+            row.update(id=key, project=session["project"],
+                       session_start=session["start"].isoformat(),
+                       parent_thread_id=session.get("parent_thread_id"))
+        row["per_req"] = row["weighted"] / n if row["weighted"] is not None else None
+        row["excess"] = row["weighted"] - n * args.baseline if row["weighted"] is not None else None
+        rows.append(row)
+    if args.sort == "start":
+        rows.sort(key=lambda r: parse_time(r["start"]))
+    else:
+        rows.sort(key=lambda r: (r[args.sort] is not None, r[args.sort] or 0), reverse=True)
+    for row in rows[:args.top]:
+        if args.json:
+            print(json.dumps(row, ensure_ascii=False))
+        else:
+            print(row["start"], row.get("id", ""), "requests=" + str(row["requests"]),
+                  "sessions=" + str(row["sessions"]),
+                  " ".join(k + "=" + backend.display(row[k]) for k in
+                           ("weighted", "per_req", "excess", "uncached", "cache_read", "output", "reasoning")),
+                  "models=" + ",".join(row["models"]), row.get("project", ""))
