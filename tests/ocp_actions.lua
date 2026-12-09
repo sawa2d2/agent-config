@@ -102,7 +102,7 @@ assert(vim.deep_equal(first.messages, first_history) and vim.deep_equal(second.m
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent first draft')
 assert(api.nvim_buf_get_lines(second.bufnr, second.header_line, -1, false)[1] == 'Unsent second draft')
 vim.ui.select = function(choices, _, callback)
-  assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'Other (describe)', 'Cancel' }))
+  assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'It failed', 'Other (describe)', 'Cancel' }))
   callback(nil, nil)
 end
 select(other_window, 'Before delegation')
@@ -133,13 +133,13 @@ action({ op = 'resolve', origin = origin, id = pending.id, resolution = 'Withdra
 other = action({ op = 'set', origin = other_origin, id = other.id, title = 'Other decision',
   category = 'decision', request = 'Describe your choice.' })
 wait(function() return text(buffer):find('Describe your choice.', 1, true) end)
-vim.ui.select = function(choices, _, callback)
-  assert(vim.deep_equal(choices, { 'Other (describe)', 'Cancel' }))
-  callback('Cancel', 2)
-end
+local original_input = vim.ui.input
+vim.ui.select = function() error('Candidate-less Decide needs no menu') end
+vim.ui.input = function(_, callback) callback(nil) end
 select(other_window, 'Other decision')
+vim.ui.input = original_input
 vim.ui.select = function(choices, _, callback)
-  assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'Other (describe)', 'Cancel' }))
+  assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'It failed', 'Other (describe)', 'Cancel' }))
   callback(nil, nil)
 end
 assert(not second.current_request and vim.fn.pumvisible() == 0)
@@ -163,7 +163,7 @@ select(window, 'Before delegation')
 assert(not first.current_request and vim.deep_equal(first.messages, history), 'Verification needs actual user input')
 assert(api.nvim_get_current_win() == first.ui.winnr)
 assert(api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Unsent verification draft')
-assert(text(buffer):find('Enter: choose It worked, I will do it now, Other (describe), Cancel', 1, true))
+assert(text(buffer):find('Enter: choose It worked, I will do it now, It failed, Other (describe), Cancel', 1, true))
 assert(action({ op = 'list', origin = origin })[1].delivery == nil)
 vim.cmd('stopinsert')
 local manual_command = 'touch "' .. vim.env.TASK_BASE .. '/manual-must-not-run"'

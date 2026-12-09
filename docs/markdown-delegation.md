@@ -694,14 +694,15 @@ Enter (or `a`) on any line of an entry acts on its exact owning conversation,
 loading its saved ACP session if necessary:
 
 - **Decide:** with registered `candidates`, offer those literal answers plus
-  **Other (describe)** and **Cancel**. With no candidates, offer **Other (describe)**
-  and **Cancel**. Send only a selected candidate or confirmed nonblank free text
-  to the exact owning conversation, preserving drafts. Cancel, dismissed input
+  **Other (describe)** and **Cancel**. With no candidates, open free-text input directly.
+  Send only a selected candidate or confirmed nonblank free text to the exact
+  owning conversation, preserving drafts. Cancel, dismissed input
   and blank text send nothing.
-- **Verify:** offer **It worked**, **I will do it now**, **Other (describe)** and **Cancel**.
+- **Verify:** offer **It worked**, **I will do it now**, **It failed**, **Other (describe)** and **Cancel**.
+  **It failed** accepts optional detail.
   Send only the actual selected answer or confirmed free text to the exact owning
-  conversation, preserving drafts. Cancel, dismissed input and blank text send
-  nothing. Delivery uses the existing durable claim/sent boundary and never resolves
+  conversation, preserving drafts. Cancel, dismissed input and blank **Other**
+  responses send nothing. Delivery uses the existing durable claim/sent boundary and never resolves
   the action. A sent **I will do it now** keeps that Verify visible for a later intentional
   Enter/result. Each activation atomically claims its persisted response revision;
   stale callbacks and uncertain pending deliveries cannot claim another send.
@@ -712,7 +713,8 @@ loading its saved ACP session if necessary:
   human-only operation. Done accepts an optional result; No longer needed accepts
   an optional reason. Never execute shell commands or submit a registered reply.
 - **Merge / Permit:** submit only the displayed registered `reply`, through the
-  existing human submission/approval hook. Without a reply, only open the conversation.
+  existing human submission/approval hook. Without a reply, Enter opens the Planner conversation.
+  For a Worker, Enter reports the missing reply and Space opens its window.
 
 Complete executable preparation, changes and verification within existing authorization
 before exposing the remaining human-only operation. Permit is only for genuinely
@@ -743,7 +745,8 @@ pane, including after refresh or restart, while their open records remain availa
 to the owning coordinator until it handles and resolves them. Opening a composer
 alone leaves the request visible. Uncertain failures remain pending for inspection.
 
-Manual Enter closes only the selected request through the existing action resolution
+Worker Manual Enter sends the selected result to the exact Worker for handling.
+Planner Manual Enter closes only the selected request through the existing action resolution
 API, retaining its record and resolution, and queues the user's result to its exact
 owning conversation. Cancel or dismissing either prompt leaves it untouched. The
 former `x` shortcut is removed. Closing a request does not send registered approval,
@@ -1720,8 +1723,9 @@ limitation below. Enter submissions use the same `submit` operation.
 
 Submit `{"op":"submit","id":"...","revision":"...","choice":"...","answer":"..."}`.
 Decide accepts `candidate` (an exact registered literal) or nonempty `other` text.
-Verify accepts `verify-worked`, `verify-defer`, or nonempty `other` text. Manual
-accepts `manual-done` or `manual-unneeded`, with optional detail in `answer`.
+For native prompts, `accepts_custom` indicates whether a custom-answer mapping is available.
+Verify accepts `verify-worked`, `verify-failed` with optional detail in `answer`,
+`verify-defer`, or nonempty `other` text. Manual accepts `manual-done` or `manual-unneeded`, with optional detail in `answer`.
 Merge/Permit accept only `registered`, with no answer, using the stored reply.
 Cancel stays browser-local. Success is `{"ok":true}`; expected errors return
 `{"error":"...","code":"stale|pending|unavailable|invalid"}` and exit nonzero.

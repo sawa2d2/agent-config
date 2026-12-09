@@ -61,6 +61,53 @@ return function(owner, module, keys, wait)
     local hint = role == 'W' and 'Space: open Worker window' or 'Space: open Planner tab'
     assert(api.nvim_buf_get_lines(buffer, row + 1, row + 2, false)[1]:find(hint, 1, true))
     assert(vim.deep_equal(record, vim.fn.readfile(path)))
+    if role == 'W' then
+      local replies = require('agent_config_action_reply')
+      local send, select, input, confirm = replies.send, vim.ui.select, vim.ui.input, vim.fn.confirm
+      local received
+      replies.send = function(selected, target, response)
+        assert(selected.id == item.id and selected.worker == id and target == nil)
+        received = response or selected.reply or true
+      end
+      local function enter(category, candidates, guidance)
+        run({ 'agent-task', 'action' }, vim.json.encode({
+          op = 'set', origin = origin, worker = id, id = item.id, title = title,
+          request = category, category = category, candidates = candidates,
+        }))
+        wait(function()
+          local lines = api.nvim_buf_get_lines(buffer, 0, -1, false)
+          for i, line in ipairs(lines) do
+            if line == title and lines[i + 1] == category then
+              assert(lines[i + 2]:find(guidance, 1, true) and lines[i + 2]:find(hint, 1, true), lines[i + 2])
+              api.nvim_win_set_cursor(window, { i, 0 })
+              return true
+            end
+          end
+        end)
+        received = nil
+        keys('<CR>')
+      end
+      vim.fn.confirm = function(_, options) assert(options == '&Done\n&No longer needed\n&Cancel'); return 2 end
+      vim.ui.input = function(_, done) done('already saved') end
+      enter('manual', nil, 'No longer needed')
+      assert(received == 'No longer needed: already saved')
+      vim.ui.select = function(choices, _, done)
+        assert(vim.deep_equal(choices, { 'CSV', 'Other (describe)', 'Cancel' }))
+        done('CSV', 1)
+      end
+      enter('decision', { 'CSV' }, 'choose answer')
+      assert(received == 'CSV')
+      vim.ui.select = function(choices, _, done)
+        assert(vim.deep_equal(choices, { 'It worked', 'I will do it now', 'It failed', 'Other (describe)', 'Cancel' }))
+        done('It failed', 3)
+      end
+      vim.ui.input = function(_, done) done('missing export') end
+      enter('verification', nil, 'It failed')
+      assert(received == 'It failed: missing export')
+      enter('permission', nil, 'no registered reply')
+      assert(received == nil)
+      replies.send, vim.ui.select, vim.ui.input, vim.fn.confirm = send, select, input, confirm
+    end
   end
   for _, chat in ipairs({ owner, other }) do
     assert(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false)[1] == 'Draft ' .. chat.bufnr)

@@ -146,7 +146,7 @@ local function snapshot(item)
   if #candidates == 0 and not custom then return end
   return { id = item.id, origin = item.origin, native = true, category = 'decision',
     destination = { workspace = item.workspace, session = item.session, adapter = item.adapter },
-    title = item.title, request = prompt, candidates = candidates,
+    title = item.title, request = prompt, candidates = candidates, accepts_custom = custom ~= nil,
     response_revision = item.include_line and api.nvim_buf_get_changedtick(item.chat.bufnr) or 0 },
     by_label, custom
 end

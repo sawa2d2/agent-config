@@ -32,9 +32,10 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await page.getByLabel('Owner token').fill(token);
       await page.getByRole('button', {name:'Connect', exact:true}).click();
       await page.getByText('No action required.', {exact:true}).waitFor();
-      let revision='r1', writes=[], deferred=false, failure='stale', release;
+      let revision='r1', writes=[], deferred=false, failure='stale', release, custom=true;
       const items=()=> ['decision','verification','manual','merge','permission'].map(category=> ({
         id:category, revision, category, title:category, owner:'Planner', request:'Review <script>literal</script>',
+        ...(category==='decision'?{accepts_custom:custom}:{}),
         candidates:category==='decision'?['CSV']:[],
         ...(category==='merge'?{reply:{content:'A "/exact/worktree"'}}:{}),
         ...(category==='verification'&&deferred?{delivery:'sent',response:'I will do it now'}:{})
@@ -75,6 +76,12 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await select('decision'); failure=null;
       await page.getByRole('button',{name:'Send answer',exact:true}).click(); await finish(); await refresh();
       assert.equal(await page.getByLabel('Answer',{exact:true}).inputValue(),'');
+      custom=false; await refresh();
+      assert.equal(await page.locator('textarea').count(),0);
+      assert.equal(await page.getByRole('button',{name:'Send answer',exact:true}).count(),0);
+      await page.getByRole('button',{name:'CSV',exact:true}).click(); await finish();
+      assert.equal(writes.at(-1).answer,'CSV');
+      custom=true; await refresh();
       await select('permission');
       await page.getByText('No registered approval; send unavailable.',{exact:true}).waitFor();
       assert.equal(await page.getByRole('button',{name:'Send registered approval',exact:true}).count(),0);
@@ -88,6 +95,10 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await page.getByRole('status').filter({hasText:'remains actionable'}).waitFor();
       await refresh(); assert.equal(await page.getByRole('button',{name:'Worked',exact:true}).isEnabled(),true);
       await page.getByRole('button',{name:'Worked',exact:true}).click(); await finish();
+      await refresh(); await page.getByLabel('Answer',{exact:true}).fill('missing export');
+      await page.getByRole('button',{name:'Failed',exact:true}).click(); await finish();
+      assert.equal(writes.at(-1).choice,'verify-failed');
+      assert.equal(writes.at(-1).answer,'missing export');
       await refresh(); await select('manual');
       await page.getByLabel('Answer',{exact:true}).fill('already handled');
       await page.getByRole('button',{name:'No longer needed',exact:true}).click(); await finish();

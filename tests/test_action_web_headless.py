@@ -94,6 +94,7 @@ class Headless(unittest.TestCase):
             ('decision', 'other', 'A /not-an-approval', {}),
             ('verification', 'verify-defer', '', {}),
             ('verification', 'verify-worked', '', {}),
+            ('verification', 'verify-failed', '', {}),
             ('manual', 'manual-done', 'Checked', {}),
             ('manual', 'manual-unneeded', '', {}),
             ('permission', 'registered', '', dict(reply=dict(target=str(self.origin), task='fixture', content='Implement fixture only'))),

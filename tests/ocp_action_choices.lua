@@ -46,7 +46,7 @@ local ui_select, ui_input = vim.ui.select, vim.ui.input
 for index = 1, 8 do
   local verification = index <= 3
   local approval_text = 'A "' .. vim.env.TASK_BASE .. '/development target"'
-  local candidates = verification and { 'It worked', 'I will do it now' } or { index == 4 and approval_text or 'CSV', 'JSON' }
+  local candidates = verification and { 'It worked', 'I will do it now', 'It failed' } or { index == 4 and approval_text or 'CSV', 'JSON' }
   if index >= 7 then candidates = {} end
   local item = action({ op = 'set', origin = origin, title = 'Choice fixture ' .. index,
     category = verification and 'verification' or 'decision', request = 'Report actual result or choose format.',
@@ -63,10 +63,14 @@ for index = 1, 8 do
     callback = done
     done(chosen and choices[chosen] or nil, chosen)
   end
-  vim.ui.input = function() error('Cancellation must not request text') end
-  select(item.title) -- Cancel
-  assert(menus == 1, 'Enter must offer the literal choices')
-  chosen = nil; select(item.title) -- dismissed selection
+  if #candidates > 0 then
+    vim.ui.input = function() error('Cancellation must not request text') end
+    select(item.title)
+    assert(menus == 1, 'Enter must offer the literal choices')
+    chosen = nil; select(item.title)
+  else
+    vim.ui.select = function() error('Candidate-less Decide needs no menu') end
+  end
   chosen = #candidates + 1
   for _, value in ipairs({ false, '', '   ' }) do
     vim.ui.input = function(_, done) done(value or nil) end
@@ -103,7 +107,12 @@ for index = 1, 8 do
   local queued = index % 2 == 0
   if queued then first.current_request = {} end -- exercise normal and busy delivery
   select(item.title)
-  if chosen == #candidates + 1 then
+  if index == 3 then
+    finish(nil)
+    assert(#prompts() == before)
+    select(item.title)
+    finish('')
+  elseif chosen == #candidates + 1 then
     api.nvim_set_current_tabpage(second._cockpit.tab)
     finish(content)
     finish(content) -- duplicate callback must fail the durable claim
@@ -141,7 +150,7 @@ for index = 1, 8 do
       text():find('Verification incomplete: I will do it now', 1, true) end)
     -- Poll reloads the persisted sent record. A new intentional Enter may answer;
     -- callbacks from the previous revision must never claim that opportunity.
-    chosen = 3
+    chosen = 4
     select(item.title)
     local stale_text = finish
     chosen = 1

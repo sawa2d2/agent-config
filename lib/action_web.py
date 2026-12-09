@@ -20,6 +20,8 @@ class Error(ValueError):
 
 def revision(item):
     snapshot = {key: item.get(key) for key in action_transport.REVALIDATION_FIELDS}
+    if item.get('native'):
+        snapshot['accepts_custom'] = item.get('accepts_custom', False)
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False,
                                      separators=(',', ':')).encode()).hexdigest()
 
@@ -60,6 +62,8 @@ def command(args, request):
             row = {key: item[key] for key in ('id', 'category', 'title', 'request', 'candidates',
                                               'delivery', 'response') if key in item}
             row.update(revision=revision(item), owner=title)
+            if item.get('native'):
+                row['accepts_custom'] = item.get('accepts_custom', False)
             if item['category'] in ('merge', 'permission') and item.get('reply'):
                 row['reply'] = dict(content=item['reply']['content'])
             display.append(row)
@@ -87,8 +91,10 @@ def command(args, request):
     if category in ('decision', 'verification'):
         if category == 'decision' and choice == 'candidate' and answer in (item.get('candidates') or []):
             payload['response'] = answer
-        elif choice == 'other' and answer.strip():
+        elif choice == 'other' and answer.strip() and (not item.get('native') or item.get('accepts_custom')):
             payload['response'] = answer
+        elif category == 'verification' and choice == 'verify-failed':
+            payload['response'] = 'It failed' + (': ' + answer if answer.strip() else '')
         elif category == 'verification' and choice in ('verify-worked', 'verify-defer'):
             payload['response'] = 'It worked' if choice == 'verify-worked' else 'I will do it now'
         else:

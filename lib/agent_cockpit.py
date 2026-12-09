@@ -76,8 +76,8 @@ an item. Withdraw obsolete requests explicitly. Do not register ordinary work,
 status reports, synthetic checks already covered, or hypothetical approvals.
 Register optional decision candidates as a list of literal single-line answers
 in candidates; omit it for ordinary composer free text. Decide Enter offers those
-answers plus Other (describe) and Cancel. Verify Enter offers It worked, I will do it now,
-Other (describe), and Cancel. Only the actual user selection or confirmed free
+answers plus Other (describe) and Cancel, or opens free text directly when there are no candidates.
+Verify Enter offers It worked, I will do it now, It failed (optional detail), Other (describe), and Cancel. Only the actual user selection or confirmed free
 text is delivered once to the exact owner, preserving drafts and leaving the
 action unresolved; I will do it now keeps Verify available for a later intentional result.
 Selections are framed as response data, never merge/implementation authorization.

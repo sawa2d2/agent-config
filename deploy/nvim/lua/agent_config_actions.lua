@@ -96,44 +96,48 @@ function M.watch(workspace, editor)
     local item = selected or rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
     if item.chat then return require('agent_config_prompt_choices').select(item) end
-    if worker_owned(item) then
-      if item.delivery and not deferred(item) then return end
-      if item.category == 'manual' or item.category == 'decision' or item.category == 'verification' then
-        local captured = vim.deepcopy(item)
-        vim.ui.input({ prompt = item.title .. ': ' }, function(response)
-          if response and vim.trim(response) ~= '' then send_reply(captured, nil, response) end
-        end)
-      elseif item.reply and item.reply ~= vim.NIL then send_reply(item, nil)
-      else vim.notify('No registered reply; open the exact worker with Space') end
-      return
-    end
-    if item.category == 'manual' then close_request(item); return end
+    local worker = worker_owned(item)
+    if worker and item.delivery and not deferred(item) then return end
+    if item.category == 'manual' then close_request(vim.deepcopy(item)); return end
     local key = item.origin .. '/' .. item.id
-    if waiting[key] then return end
-    local target = require('agent_config_delegate').focus_origin(item.destination)
-    if not target then return end
+    local target
+    if not worker then
+      if waiting[key] then return end
+      target = require('agent_config_delegate').focus_origin(item.destination)
+      if not target then return end
+    end
     if item.category == 'decision' or item.category == 'verification' then
-      if not ready(target, item.destination) then
-        vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
+      local function can_submit()
+        if worker or ready(target, item.destination) then return true end
+        vim.notify('Conversation is loading; press Enter/a again after it is ready')
       end
-      local candidates = item.category == 'verification' and { 'It worked', 'I will do it now' } or item.candidates
-      if not candidates or candidates == vim.NIL then candidates = {} end
-      if item.delivery and not deferred(item) then return end
-      -- Capture the owning action before asynchronous free-text input or polling.
+      if not can_submit() or (item.delivery and not deferred(item)) then return end
+      -- Capture the owning action before asynchronous input or polling.
       item = vim.deepcopy(item)
+      local function submit(content)
+        if content and vim.trim(content) ~= '' and can_submit() then send_reply(item, target, content) end
+      end
+      local verify = item.category == 'verification'
+      local candidates = verify and { 'It worked', 'I will do it now', 'It failed' } or item.candidates
+      if type(candidates) ~= 'table' or #candidates == 0 then
+        vim.ui.input({ prompt = 'Response: ' }, submit)
+        return
+      end
       local choices = vim.list_extend(vim.deepcopy(candidates), { 'Other (describe)', 'Cancel' })
-      vim.ui.select(choices, { prompt = item.title }, function(choice, index)
+      vim.ui.select(choices, { prompt = item.title }, function(_, index)
         if not index or index > #candidates + 1 then return end
-        local function submit(content)
-          if not content or vim.trim(content) == '' then return end
-          if not ready(target, item.destination) then
-            vim.notify('Conversation is loading; press Enter/a again after it is ready'); return
-          end
-          send_reply(item, target, content)
-        end
-        if index <= #candidates then submit(candidates[index])
+        if verify and candidates[index] == 'It failed' then
+          vim.ui.input({ prompt = 'Failure detail (optional): ' }, function(detail)
+            if detail then submit('It failed' .. (vim.trim(detail) ~= '' and ': ' .. detail or '')) end
+          end)
+        elseif index <= #candidates then submit(candidates[index])
         else vim.ui.input({ prompt = 'Response: ' }, submit) end
       end)
+      return
+    end
+    if worker then
+      if item.reply and item.reply ~= vim.NIL then send_reply(item, nil)
+      else vim.notify('No registered reply; open the exact worker with Space') end
       return
     end
     if not item.reply or item.reply == vim.NIL or item.delivery then return end
@@ -148,11 +152,14 @@ function M.watch(workspace, editor)
     vim.keymap.set('n', key, reply, { buffer = buffer, desc = 'Perform displayed category action' })
   end
   close_request = function(item)
-    local selected = vim.fn.confirm('Close request: ' .. item.title, '&Done\n&No longer needed\n&Cancel', 3)
+    local prompt = worker_owned(item) and 'Report result: ' or 'Close request: '
+    local selected = vim.fn.confirm(prompt .. item.title, '&Done\n&No longer needed\n&Cancel', 3)
     if selected ~= 1 and selected ~= 2 then return end
     local choice = selected == 1 and 'Done' or 'No longer needed'
     vim.ui.input({ prompt = selected == 1 and 'Result (optional): ' or 'Reason (optional): ' }, function(detail)
       if detail == nil then return end
+      local resolution = choice .. (vim.trim(detail) ~= '' and ': ' .. detail or '')
+      if worker_owned(item) then send_reply(item, nil, resolution); return end
       local delegate = require('agent_config_delegate')
       local target = delegate.focus_origin(item.destination)
       if not target then return end
@@ -160,7 +167,6 @@ function M.watch(workspace, editor)
       if not connection or not connection:is_connected() or connection.session_id ~= item.destination.session then
         vim.notify('Conversation is loading; press Enter again after it is ready'); return
       end
-      local resolution = choice .. (vim.trim(detail) ~= '' and ': ' .. detail or '')
       local result = vim.system({ 'agent-task', 'action' }, { text = true,
         stdin = vim.json.encode({ op = 'resolve', origin = item.origin, id = item.id, resolution = resolution }),
       }):wait()
@@ -223,24 +229,24 @@ function M.watch(workspace, editor)
         vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
         local operation_row = #lines + 1
         if item.category == 'decision' then
-          table.insert(lines, 'Enter: choose answer, Other (describe), or Cancel')
-          if item.candidates and item.candidates ~= vim.NIL then
+          if type(item.candidates) == 'table' and #item.candidates > 0 then
+            table.insert(lines, 'Enter: choose answer, Other (describe), or Cancel')
             for _, candidate in ipairs(item.candidates) do table.insert(lines, 'Choice: ' .. candidate) end
-          end
+          else table.insert(lines, 'Enter: type an answer') end
         elseif item.category == 'verification' then
-          table.insert(lines, 'Enter: choose It worked, I will do it now, Other (describe), Cancel')
+          table.insert(lines, 'Enter: choose It worked, I will do it now, It failed, Other (describe), Cancel')
           if deferred(item) then table.insert(lines, 'Verification incomplete: I will do it now; Enter to report a later result') end
         elseif item.category == 'manual' then
-          table.insert(lines, 'Enter: close request and report result')
+          table.insert(lines, worker and 'Enter: report Done or No longer needed' or 'Enter: close request and report result')
         elseif item.reply and item.reply ~= vim.NIL then
           table.insert(lines, item.delivery == 'pending' and 'Pending / inspect owning conversation (Enter)' or 'Enter: send registered reply to owning conversation')
           vim.list_extend(lines, vim.split(item.reply.content, '\n', { plain = true }))
         else
-          table.insert(lines, 'Enter: open owning conversation (no registered reply)')
+          table.insert(lines, worker and 'Enter unavailable (no registered reply)' or 'Enter: open owning conversation (no registered reply)')
         end
         if worker then
-          lines[operation_row] = 'Enter: send actual answer to exact Worker | Space: open Worker window'
-          if item.delivery == 'pending' then lines[operation_row] = 'Delivery uncertain; inspect exact Worker (Space), no replay' end
+          if item.delivery == 'pending' then lines[operation_row] = 'Enter unavailable (delivery pending)' end
+          lines[operation_row] = lines[operation_row] .. ' | Space: open Worker window'
         else
           lines[operation_row] = lines[operation_row] .. ' | Space: open Planner tab'
         end
