@@ -43,6 +43,8 @@ local function register(chat, title, offered, include_line)
       table.insert(item.choices, choice)
     end
   end
+  item.id = vim.fn.sha256(vim.v.servername .. ':' .. vim.fn.getpid() .. ':' .. tostring(vim.uv.hrtime()))
+  item.origin = require('agent_config_progress').origin(chat)
   pending[chat.bufnr] = item
   require('agent_config_actions').refresh()
 end
@@ -108,17 +110,95 @@ function M.install()
   api.nvim_create_autocmd('BufWipeout', { callback = function(ev) pending[ev.buf] = nil end })
 end
 
+local function context(item)
+  if item.include_line then
+    return api.nvim_buf_get_lines(item.chat.bufnr, item.include_line - 1, item.include_line, false)[1]
+  end
+  return item.title
+end
+
+-- Export only live native responses. The terminal's decision menu supplies
+-- named candidates and a separate free-text "Other" operation.
+local function snapshot(item)
+  local prompt = context(item)
+  if not prompt then return end
+  local candidates, by_label, custom = {}, {}, nil
+  local seen, duplicate = {}, false
+  for _, choice in ipairs(item.choices) do
+    if seen[choice.label] then duplicate = true end
+    seen[choice.label] = true
+  end
+  for _, choice in ipairs(item.choices) do
+    if not choice.preview and mapping(item.chat, choice.key).callback == choice.callback then
+      if choice.input then custom = choice
+      else
+        local label = choice.label
+        if duplicate then label = choice.key .. ': ' .. label end
+        table.insert(candidates, label)
+        by_label[label] = choice
+      end
+    end
+  end
+  if #candidates == 0 and not custom then return end
+  return { id = item.id, origin = item.origin, native = true, category = 'decision',
+    destination = { workspace = item.workspace, session = item.session, adapter = item.adapter },
+    title = item.title, request = prompt, candidates = candidates,
+    response_revision = item.include_line and api.nvim_buf_get_changedtick(item.chat.bufnr) or 0 },
+    by_label, custom
+end
+
+function M.shared(workspace, origins)
+  local rows = {}
+  for _, item in ipairs(M.items()) do
+    if item.workspace == workspace and vim.fs.dirname(item.origin) == origins then
+      local row = snapshot(item)
+      if row then table.insert(rows, row) end
+    end
+  end
+  return rows
+end
+
+-- Capture the native custom-answer continuation so both clients finish the
+-- same mapping after their own input has been collected.
+local function custom_input(choice)
+  local input = vim.ui.input
+  local opts, submit
+  vim.ui.input = function(options, finish) opts, submit = options, finish end
+  local ok, err = pcall(choice.callback)
+  vim.ui.input = input
+  if not ok then error(err) end
+  return opts, submit
+end
+
+function M.answer(row, operation, answer)
+  for _, item in ipairs(M.items()) do
+    if item.id == row.id then
+      api.nvim_win_call(item.chat.ui.winnr, function()
+        assert(current(item), 'Action changed')
+        local live, choices, custom = snapshot(item)
+        assert(vim.deep_equal(live, row), 'Action changed')
+        local choice = operation == 'candidate' and choices[answer] or (operation == 'other' and custom)
+        assert(choice and type(answer) == 'string' and answer ~= '', 'Invalid native response')
+        item.menu = nil
+        if choice.input then
+          local _, submit = custom_input(choice)
+          assert(submit, 'Action changed')
+          submit(answer)
+        else
+          choice.callback()
+        end
+      end)
+      return 'ok'
+    end
+  end
+  error('Action disappeared')
+end
+
 function M.select(item)
   if not current(item) then return end
   local chat = item.chat
-  local function context()
-    if item.include_line then
-      return api.nvim_buf_get_lines(chat.bufnr, item.include_line - 1, item.include_line, false)[1]
-    end
-    return item.title
-  end
   local tick = item.include_line and api.nvim_buf_get_changedtick(chat.bufnr)
-  local prompt = context()
+  local prompt = context(item)
   if not prompt then return end
   local ticket = {}
   item.menu = ticket
@@ -143,13 +223,8 @@ function M.select(item)
         if not choice.input then return choice.callback() end
         -- The native custom-answer mapping opens asynchronous input. Recheck
         -- ownership at its completion too, before CodeCompanion resolves it.
-        local input = vim.ui.input
-        local input_opts, submit
-        vim.ui.input = function(opts, finish) input_opts, submit = opts, finish end
-        local ok, err = pcall(choice.callback)
-        vim.ui.input = input
-        if not ok then error(err) end
-        if submit then input(input_opts, function(answer) if valid() then submit(answer) end end) end
+        local opts, submit = custom_input(choice)
+        if submit then vim.ui.input(opts, function(answer) if valid() then submit(answer) end end) end
       end)
     end)
 end

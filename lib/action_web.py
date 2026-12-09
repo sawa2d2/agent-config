@@ -39,7 +39,7 @@ def command(args, request):
     allowed = {'op'} if request['op'] == 'list' else {'op', 'id', 'revision', 'choice', 'answer'}
     if set(request) - allowed:
         raise Error('invalid', 'Unexpected request field')
-    items = action_transport.listing(args, include_sent=request['op'] != 'list')
+    items = action_transport.listing(args, include_sent=request['op'] != 'list', include_prompts=True)
     if request['op'] == 'list':
         titles = [display_owner(item) for item in items]
         missing = [index for index, title in enumerate(titles) if not title]
@@ -73,6 +73,8 @@ def command(args, request):
     if revision(item) != request['revision']:
         raise Error('stale', 'Action changed; refresh')
     if request['op'] == 'cleanup':
+        if item.get('native'):
+            raise Error('invalid', 'Choose a native prompt response')
         return action_cleanup.resolve(args, item, request)
     category = item['category']
     if item.get('delivery') and not (category == 'verification' and item['delivery'] == 'sent'
@@ -102,11 +104,17 @@ def command(args, request):
         if not item.get('reply'):
             raise Error('unavailable', 'No registered reply; send unavailable')
     try:
-        action_transport.send(payload)
-    except ValueError as error:
+        if item.get('native'):
+            action_transport.editor_call(action_transport.cockpit_owner(args.workspace),
+                dict(op='prompt-answer', workspace=args.workspace, item=item, choice=choice, answer=answer))
+        else:
+            action_transport.send(payload)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         # Transports perform final snapshot/connection/claim checks. Do not expose
         # internal paths or registered authority metadata.
         message = str(error)
+        if 'Invalid native response' in message:
+            raise Error('invalid', 'Choice or answer is not valid for this prompt') from error
         if 'pending' in message or 'already pending or sent' in message:
             raise Error('pending', 'Delivery pending; inspect the owning conversation') from error
         if 'Action changed' in message or 'Action disappeared' in message or 'activation changed' in message:

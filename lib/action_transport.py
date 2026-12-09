@@ -15,10 +15,21 @@ def clean(value):
     return ' '.join(str(value).split()).translate({n: None for n in range(32)})
 
 
-def listing(args, include_sent=False):
+def listing(args, include_sent=False, include_prompts=False):
     items = cockpit_actions.command(dict(op='list', directory=args.origins, workspace=args.workspace))
+    if include_prompts:
+        items.extend(live_prompts(args))
     return [item for item in items if include_sent or item.get('delivery') != 'sent' or (
         item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))]
+
+
+def live_prompts(args):
+    try:
+        owner = cockpit_owner(args.workspace)
+        return json.loads(editor_call(owner, dict(op='prompts', workspace=args.workspace, origins=args.origins)))
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        # Native callbacks exist only in an identifiable, connected editor.
+        return []
 
 
 def status():
@@ -36,7 +47,7 @@ def status():
     except FileNotFoundError:
         return 0
     args = SimpleNamespace(origins=str(origins), workspace=str((Path.home() / 'cockpit-workspace').resolve()))
-    count = len(listing(args))
+    count = len(listing(args, include_prompts=True))
     if count:
         print(f'● {count}')
     return 0
@@ -105,7 +116,7 @@ def editor_call(owner, request):
     expression = 'luaeval("assert(loadfile(_A[1]))().call(_A[2])", ' + json.dumps([helper, json.dumps(request)]) + ')'
     result = subprocess.run(['nvim', '--headless', '--server', owner['server'], '--remote-expr', expression],
                             capture_output=True, text=True, timeout=10)
-    if result.returncode or (request.get('op') != 'titles' and result.stdout.strip() != 'ok'):
+    if result.returncode or (request.get('op') not in ('titles', 'prompts') and result.stdout.strip() != 'ok'):
         raise ValueError(result.stdout + result.stderr)
     return result.stdout.strip()
 

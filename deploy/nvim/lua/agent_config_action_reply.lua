@@ -66,6 +66,13 @@ function M.call(encoded)
   end
   local workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
   assert(workspace == request.workspace and package.loaded.agent_config_delegate, 'Cockpit workspace is not open')
+  if request.op == 'prompts' then
+    local prompts = require('agent_config_prompt_choices')
+    return vim.json.encode(prompts.shared and prompts.shared(workspace, request.origins) or {})
+  end
+  if request.op == 'prompt-answer' then
+    return require('agent_config_prompt_choices').answer(request.item, request.choice, request.answer)
+  end
   if request.op == 'titles' then
     local titles = {}
     for _, identity in ipairs(request.destinations) do

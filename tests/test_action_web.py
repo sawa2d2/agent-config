@@ -80,7 +80,7 @@ class Cockpit(unittest.TestCase):
     def test_json_delivery_and_boundaries(self):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
             base = Path(temporary)
-            workspace = base / 'workspace'
+            workspace = base / 'cockpit-workspace'
             workspace.mkdir()
             development = base/'development'
             subprocess.run(['git', 'init', '-q', '-b', 'main', str(development)], check=True)
@@ -111,7 +111,7 @@ class Cockpit(unittest.TestCase):
             socket = str(base / 'tmux')
             def tmux(*args):
                 return subprocess.check_output(['tmux', '-S', socket, *args], text=True).strip()
-            tmux('new-session', '-d', '-s', 'web', '-x', '160', '-y', '50')
+            tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'web', '-x', '160', '-y', '50')
             cleanup.callback(subprocess.run, ['tmux', '-S', socket, 'kill-server'], capture_output=True)
             pane = tmux('display-message', '-p', '#{pane_id}')
             server_pid = tmux('display-message', '-p', '#{pid}')
@@ -177,6 +177,9 @@ class Cockpit(unittest.TestCase):
                 return [e['params'] for e in map(json.loads, (base/'acp.log').read_text().splitlines()) if e['method']=='session/prompt']
             def rpc(expression):
                 return subprocess.check_output(['nvim', '--server', editor_socket, '--remote-expr', expression], text=True).strip()
+            if hasattr(self, 'exercise_prompts'):
+                self.exercise_prompts(base, env, tmux, wait, rpc, web, submit)
+                return
             decision = action(op='set', category='decision', title='Choose', request='Pick literal', candidates=['CSV', 'JSON'])
             row = listed(decision)
             if self.http:
