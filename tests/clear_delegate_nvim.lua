@@ -39,8 +39,10 @@ return function(module, chat, original, keys, wait_for, messages)
     assert(old == chat and fresh == successor)
     local connection = fresh.acp_connection
     assert(connection:is_connected() and connection.session_id == 'fresh')
-    assert(connection:get_models().currentModelId == 'gpt-6.2-sol')
-    assert(connection:_find_config_option('thought_level').currentValue == 'medium')
+    if fresh.adapter.name == 'codex' then
+      assert(connection:get_models().currentModelId == 'gpt-6.2-sol')
+      assert(connection:_find_config_option('thought_level').currentValue == 'medium')
+    end
     assert(not table.concat(vim.api.nvim_buf_get_lines(fresh.bufnr, 0, -1, false), '\n'):find('Previous workspace', 1, true))
     assert(vim.deep_equal(chat.messages, history) and chat.acp_connection.session_id == 'previous')
     activate(old, fresh)
@@ -156,8 +158,18 @@ return function(module, chat, original, keys, wait_for, messages)
     confirm(vim.env.TASK_CLEAR_CONFIRM or 'y')
     if scenario == 'clear-delegate-failure' then
       wait_for(function() return table.concat(messages, '\n'):find('Context clear failed', 1, true) end)
-      assert(chat.acp_connection.session_id == 'previous')
-      assert(vim.deep_equal(chat.messages, history) and vim.deep_equal(chat._cockpit.queue, queue))
+      vim.cmd('CockpitQueue')
+      local diagnostic = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+      assert(diagnostic:find('session/new (-32603): reset failed', 1, true), diagnostic)
+      assert(not diagnostic:find('PRIVATE_RPC_DATA', 1, true), 'Never expose raw ACP error data')
+      assert(not diagnostic:find('UNRELATED_RPC_ERROR', 1, true), 'Correlate the diagnostic with the establishment request')
+      vim.cmd('close')
+      vim.wait(250) -- Allow later queue ticks to expose an unintended automatic resend.
+      assert(chat.acp_connection.session_id == 'previous' and chat._cockpit.label == original_label)
+      assert(vim.deep_equal(chat.messages, history))
+      assert(#chat._cockpit.queue == #queue + 1)
+      for index, entry in ipairs(queue) do assert(vim.deep_equal(chat._cockpit.queue[index], entry)) end
+      assert(chat._cockpit.queue[#queue + 1].state == 'Failed')
       assert(vim.deep_equal(vim.api.nvim_buf_get_lines(original, 0, -1, false), before))
       assert(prepared == 0 and sent == 0 and not cleared)
       assert(vim.fn.glob(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/*.json') == '')
@@ -188,10 +200,10 @@ return function(module, chat, original, keys, wait_for, messages)
       end
       assert(#successor._cockpit.queue == 0)
       local association = vim.fn.stdpath('state') .. '/agent-config/cockpit/defaults/' ..
-        vim.fn.sha256('codex') .. '/' .. vim.fn.sha256(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE) .. '.json'
+        vim.fn.sha256(chat.adapter.name) .. '/' .. vim.fn.sha256(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE) .. '.json'
       assert(vim.json.decode(table.concat(vim.fn.readfile(association), '\n')).sessionId == 'fresh')
       assert(module.focus_origin({ workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,
-        adapter = 'codex', session = 'previous' }) == chat, 'Retain exact live owner')
+        adapter = chat.adapter.name, session = 'previous' }) == chat, 'Retain exact live owner')
       local release = pending_poll
       -- Subsequent polls proceed normally; only the in-flight old poll was held.
       vim.system = system

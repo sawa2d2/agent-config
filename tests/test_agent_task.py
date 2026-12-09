@@ -400,7 +400,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', 'tabs'), ('bob', 'message-boundaries')])
 
     def test_clear_context_delegate(self):
-        self.headless_nvim([('codex', 'clear-delegate-' + case) for case in ('success', 'cancel', 'failure')])
+        self.headless_nvim([(agent, 'clear-delegate-' + case)
+                            for agent in ('codex', 'bob') for case in ('success', 'cancel', 'failure')])
 
     def test_clear_context_delegate_enter(self):
         self.env['TASK_CLEAR_CONFIRM'] = '<CR>'

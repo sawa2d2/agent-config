@@ -96,7 +96,9 @@ for line in sys.stdin:
         scenario = os.environ.get('ACP_SCENARIO')
         assert scenario.startswith('section-navigation-') or scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
         if scenario in ('reset-failure', 'clear-delegate-failure') or os.environ.get('HANDOFF_CASE') == 'newfailure':
-            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed'))), flush=True)
+            if scenario == 'clear-delegate-failure':
+                print(json.dumps(dict(jsonrpc='2.0', id=-999, error=dict(code=-32602, message='UNRELATED_RPC_ERROR'))), flush=True)
+            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed', data=dict(detail='PRIVATE_RPC_DATA')))), flush=True)
             continue
         session_id = 'first' if scenario == 'new' else 'fresh'
         if scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid())

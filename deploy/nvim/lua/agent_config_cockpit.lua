@@ -146,9 +146,13 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     return true
   end
   -- Observe the actual ACP write boundary, not queue/claim bookkeeping.
+  local establishment_request
   local write_message = connection.write_message
   function connection:write_message(data)
     local ok, message = pcall(vim.json.decode, data)
+    if ok and establishment_request and message.method == establishment_request.method then
+      establishment_request.id = message.id
+    end
     local entry = chat._cockpit.queue[1]
     if ok and message.method == 'session/prompt' and entry and entry.state == 'Sending' then
       entry.transport_attempted = true
@@ -160,6 +164,16 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   local handle_rpc = connection.handle_rpc_message
   function connection:handle_rpc_message(line)
     local ok, message = pcall(vim.json.decode, line)
+    if ok and establishment_request and establishment_request.id ~= nil and
+        establishment_request.id == message.id and
+        type(message.error) == 'table' then
+      -- Upstream's async callback returns nil on RPC errors. Keep only bounded,
+      -- request-correlated detail; error.data and the raw payload stay private.
+      local code = type(message.error.code) == 'number' and tostring(message.error.code) or 'unknown'
+      local detail = type(message.error.message) == 'string' and
+        message.error.message:gsub('%c', ' '):sub(1, 240) or 'Unknown error'
+      establishment_request.error = establishment_request.method .. ' (' .. code .. '): ' .. detail
+    end
     -- Ctrl+C may have detached the submitted entry from the FIFO.
     local entry = self._agent_config_transport_entry
     if ok and entry and entry.rpc_id == message.id and
@@ -272,11 +286,15 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       self._loading_session = true
       self._on_session_update = function(update) table.insert(updates, update) end
     end
-    local result = self:send_rpc_request(latest and self.METHODS.SESSION_LOAD or self.METHODS.SESSION_NEW, params)
+    establishment_request = { method = latest and self.METHODS.SESSION_LOAD or self.METHODS.SESSION_NEW }
+    local result = self:send_rpc_request(establishment_request.method, params)
+    local detail = establishment_request.error
+    establishment_request = nil
     self._loading_session, self._on_session_update = nil, nil
     if not result or (not latest and not result.sessionId) then
       self.session_id = nil
-      return fail('ACP workspace resume/start failed; no fallback or automatic resend')
+      return fail('ACP workspace resume/start failed; no fallback or automatic resend' ..
+        (detail and ('; ' .. detail) or ''))
     end
     if result.configOptions then self:_apply_config_options(result.configOptions) end
     if not self:_agent_config_configure_session(latest and latest.sessionId or result.sessionId) then

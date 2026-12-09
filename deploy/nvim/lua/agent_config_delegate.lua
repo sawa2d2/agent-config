@@ -1056,7 +1056,11 @@ function M.visual(clear_context, current_planner)
       local connection = target.acp_connection
       if clear_context and connection and connection._agent_config_session_error then
         timer:stop(); timer:close()
-        failed(target, entry, 'Context clear failed: ' .. connection._agent_config_session_error)
+        -- Staging failed before prepare/send. Retain the diagnostic on the
+        -- original Planner, whose session and history are still authoritative.
+        local owner = retained or target
+        failed(owner, entry, 'Context clear failed: ' .. connection._agent_config_session_error)
+        table.insert(owner._cockpit.queue, entry)
       elseif connection and connection:is_connected() then
         if clear_context and not retained then
           -- Keep the exact old session alive for its workers and in-flight polls.
