@@ -121,7 +121,7 @@ def evidence(worker):
             if not payload.get('turn_id'):
                 raise ValueError('Worker lifecycle lacks an exact turn ID')
             return dict(state='busy' if payload['type'] == 'task_started' else 'idle',
-                        turn=payload['turn_id'], path=str(paths[0]), offset=size)
+                        turn=payload['turn_id'], lifecycle=payload['type'], path=str(paths[0]), offset=size)
     raise ValueError('Worker lifecycle is unknown; no send permitted')
 
 

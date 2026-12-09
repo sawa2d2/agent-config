@@ -131,6 +131,58 @@ class WorkerOwned(unittest.TestCase):
         self.tick()
         self.assertEqual(self.received(), 100)
 
+    def test_completed_report_handoff_wait_and_new_assignment(self):
+        task_path, task = self.bind_todo()
+        self.review_fixture()
+        self.tick()
+        self.wait(lambda: self.received() == 1)
+        self.assertIn('actual next owner', (self.base / 'received').read_text())
+        # Repeating identical report content retains the notification revision.
+        self.worker['report'] = dict(self.worker['report'], reported_at='repeated')
+        self.save(self.ledger, self.worker)
+        for _ in range(3):
+            self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.assertEqual(self.received(), 1)
+        self.assertNotIn('finalized', json.loads(self.ledger.read_text()))
+        self.assertFalse(json.loads(task_path.read_text()).get('completed'))
+        task['progress']['next'] = 'Verify the newly assigned correction'
+        self.save(task_path, task)
+        for count in (2, 3):
+            self.assertEqual(self.tick()[0]['state'], 'sent')
+            self.wait(lambda: self.received() == count)
+
+    def test_aborted_handoff_remains_actionable(self):
+        self.review_fixture()
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 1)
+        self.event('turn_aborted', '0')
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 2)
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+
+    def test_coordinator_next_step_waits_for_worker_assignment(self):
+        task_path, task = self.bind_todo()
+        task['progress'].update(actor='coordinator', next='Inspect the handoff')
+        self.save(task_path, task)
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.assertEqual(self.received(), 0)
+        task['progress'].update(actor='worker', next='Implement the correction')
+        self.save(task_path, task)
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 1)
+
+    def test_new_assignment_before_first_completed_report_tick(self):
+        task_path, task = self.bind_todo()
+        self.review_fixture()
+        self.worker['report']['reported_at'] = '2026-12-09T10:00:00+00:00'
+        self.save(self.ledger, self.worker)
+        task['progress_history'] = [dict(progress=task['progress'], at='2026-12-09T19:01:00+09:00')]
+        self.save(task_path, task)
+        for count in (1, 2):
+            self.assertEqual(self.tick()[0]['state'], 'sent')
+            self.wait(lambda: self.received() == count)
+        self.assertNotIn('actual next owner', (self.base / 'received').read_text())
+
     def test_changed_endpoint_is_not_idle(self):
         self.tmux('set-option', '-p', '-t', self.pane, '@codex_delegate_task', 'different')
         state = self.tick()
@@ -301,7 +353,10 @@ class WorkerOwned(unittest.TestCase):
 
     def test_scoped_revision_refreshes_merge_without_mandatory_independent_review(self):
         self.review_fixture()
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 1)
         stale = self.action(dict(op='set', worker=self.identity, title='Merge', category='merge', request='Ready'))
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
         window = self.tmux('display-message', '-p', '-t', self.pane, '#{window_id}')
         self.event('task_started', 'busy-correction')
         busy = subprocess.run([str(ROOT / 'bin/agent-send'), '--window', window,
@@ -309,14 +364,16 @@ class WorkerOwned(unittest.TestCase):
             env=self.env, text=True, capture_output=True)
         self.assertNotEqual(busy.returncode, 0)
         self.assertEqual([item['id'] for item in self.action(dict(op='list'))], [stale['id']])
-        self.assertEqual(self.received(), 0)
+        self.assertEqual(self.received(), 1)
         self.event('task_complete', 'busy-correction')
         result = subprocess.run([str(ROOT / 'bin/agent-send'), '--window', window,
             '--origin', str(self.origin), '--revise-worker', self.identity, '--', 'Accepted scoped correction'],
             env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.wait(lambda: self.received() == 1)
+        self.wait(lambda: self.received() == 2)
         self.assertEqual(self.action(dict(op='list')), [])
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 3)
         # Worker ownership keeps its existing optional independent review policy.
         self.worker['report'] = dict(self.worker['report'], reported_at='revised', summary='Revised and verified')
         self.worker['notifications'][0]['report'] = self.worker['report']

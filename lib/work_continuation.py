@@ -36,6 +36,40 @@ def release_reserved(path, **evidence):
     cockpit_actions.save(path, dict(state='idle', **evidence) if evidence else None)
 
 
+def assigned_step(progress):
+    return [progress.get('actor'), progress.get('next'), progress.get('scope', 'execute')]
+
+
+def completed_worker_step(api, folder, worker, worker_steps, task_revisions, handoff):
+    """A report may leave a handoff to perform, but it never closes a plan task."""
+    report = worker['report']
+    revision_path = folder / ('.revision-' + worker['id'])
+    if revision_path.exists():
+        revision = api.read(revision_path)
+        if revision.get('delivery') == 'sent' and revision['reported_at'] == report['reported_at']:
+            return 'execute', handoff
+
+    # The notification keeps its revision when the Worker repeats identical report content.
+    latest = (worker.get('notifications') or [{}])[-1]
+    reported_at = (latest.get('report') or report)['reported_at']
+    for task_id, step in worker_steps.items():
+        history = task_revisions[task_id].get('progress_history') or []
+        for index in range(len(history) - 1, -1, -1):
+            entry = history[index]
+            if assigned_step(entry['progress']) != step or not entry.get('at'):
+                break
+            if datetime.fromisoformat(entry['at']) <= datetime.fromisoformat(reported_at):
+                break
+            if index == 0 or assigned_step(history[index - 1]['progress']) != step:
+                return 'execute', handoff
+
+    if not handoff or handoff['report'] != reported_at:
+        return 'handoff', dict(report=reported_at, steps=worker_steps)
+    if any(step != handoff['steps'].get(i) for i, step in worker_steps.items()):
+        return 'execute', handoff
+    return 'wait', handoff
+
+
 def worker_tick(api, request):
     """Plan-open polling, independent of a Planner conversation's lifetime."""
     results = []
@@ -85,11 +119,26 @@ def worker_tick(api, request):
                                 reason='Receipt and archive verified' if archived else
                                     'Merge succeeded; receipt-only archive recovery in ' + worker['execution']['route']['repo'] + ': ' + recovery))
                             continue
+                        handoff = (flight or {}).get('handoff')
+                        if flight and flight['state'] == 'sending':
+                            observed = worker_execution.evidence(worker)
+                            if not worker_execution.delivered_turn_finished(observed, flight):
+                                results.append(dict(worker=worker_id, state='waiting', reason='Send in flight or uncertain; no replay'))
+                                continue
+                            if observed['lifecycle'] == 'task_complete':
+                                handoff = flight.get('next_handoff', handoff)
+                            release_reserved(path, previous=flight['token'], handoff=handoff)
+                        if flight and flight['state'] == 'queued':
+                            if flight['expires'] > time.time():
+                                results.append(dict(worker=worker_id, state='waiting', reason='Continuation reserved'))
+                                continue
+                            release_reserved(path, handoff=handoff)
                         actions = [api.read(p) for p in folder.glob('*.json')]
                         if any(a.get('status') == 'open' and a.get('worker') == worker_id for a in actions):
                             results.append(dict(worker=worker_id, state='waiting', reason='Open Action Required'))
                             continue
                         tasks, reconcile, task_revisions = [], [], {}
+                        worker_steps = {}
                         for task_id in plans.worker_plan_ids(worker):
                             task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)
                             task_revisions[task_id] = task
@@ -112,37 +161,47 @@ def worker_tick(api, request):
                                 reconcile.append(task_id + ': Human wait has no matching open action; reconcile only')
                             if not task.get('completed'):
                                 tasks.append(task_id)
+                                if progress.get('actor') != 'coordinator':
+                                    worker_steps[task_id] = assigned_step(progress)
                         if plans.worker_plan_ids(worker) and not tasks:
                             results.append(dict(worker=worker_id, state='done', reason='No unfinished assigned TODO'))
                             continue
-                        observed = worker_execution.evidence(worker)
-                        if flight and flight['state'] == 'sending':
-                            if worker_execution.delivered_turn_finished(observed, flight):
-                                release_reserved(path, previous=flight['token'])
-                                flight = None
-                            else:
-                                results.append(dict(worker=worker_id, state='waiting', reason='Send in flight or uncertain; no replay'))
+                        if tasks and not worker_steps and not reconcile:
+                            results.append(dict(worker=worker_id, state='waiting', reason='Next step belongs to coordinator'))
+                            continue
+                        report = worker.get('report') or {}
+                        step = 'execute'
+                        next_handoff = handoff
+                        if report.get('state') == 'completed' and not reconcile:
+                            step, next_handoff = completed_worker_step(
+                                api, folder, worker, worker_steps, task_revisions, handoff)
+                            if step == 'wait':
+                                results.append(dict(worker=worker_id, state='waiting', reason='Reported work handed off'))
                                 continue
+                        observed = worker_execution.evidence(worker)
                         if observed['state'] == 'busy':
                             results.append(dict(worker=worker_id, state='waiting', reason='Exact worker turn active'))
-                            continue
-                        if flight and flight['state'] == 'queued' and flight['expires'] > time.time():
-                            results.append(dict(worker=worker_id, state='waiting', reason='Continuation reserved'))
                             continue
                         token = uuid.uuid4().hex
                         # Same durable queued/start/release lifecycle as Planner
                         # continuations, indexed by the distinct execution owner.
-                        flight = reserve(path, token, editor_pid=request['editor_pid'],
+                        flight = reserve(path, token, handoff=handoff, editor_pid=request['editor_pid'],
                                          **{k: v for k, v in observed.items() if k != 'state'})
                         worker_execution.evidence(worker)
-                        if any(api.read(plans.record(i, create=False)) != revision for i, revision in task_revisions.items()):
-                            release_reserved(path)
-                            results.append(dict(worker=worker_id, state='waiting', reason='TODO changed before send; recheck next poll'))
+                        if ((cockpit_actions.worker(name, worker_id).get('report') or {}) != report or
+                                any(api.read(plans.record(i, create=False)) != revision for i, revision in task_revisions.items())):
+                            release_reserved(path, handoff=handoff)
+                            results.append(dict(worker=worker_id, state='waiting', reason='Report or TODO changed before send; recheck next poll'))
                             continue
+                        if step == 'handoff':
+                            flight['next_handoff'] = next_handoff
                         start_reserved(path, flight)
+                        instruction = ('Advance the completed report to its actual next owner. Register an outstanding '
+                            'worker-owned human request if needed. ' if step == 'handoff' else
+                            'Recheck current TODO, report revision and Git evidence. ')
                         worker_execution.send(worker,
                             'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
-                            worker_id + '. Recheck current TODO, report revision and Git evidence. ' +
+                            worker_id + '. ' + instruction +
                             'Preserve exact human approval, runtime permissions and receipt-only completion. ' +
                             'Never infer completion from a finished turn or replay uncertain operations. ' +
                             'Use the existing worker Action Required route for genuine human input. No new authority is granted.' +
