@@ -15,6 +15,10 @@ local function current(item)
     chat.current_request == item.request and not (item.request and item.request.cancelled)
 end
 
+function M.focus(item)
+  if current(item) then api.nvim_set_current_win(item.chat.ui.winnr) end
+end
+
 function M.items()
   local items = {}
   for _, item in pairs(pending) do

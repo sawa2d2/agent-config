@@ -674,7 +674,7 @@ Plan Web lists **Action Required** across all exact origins in its configured
 workspace. The default cockpit layout hides the Action Required and Worker logs panes.
 Recorded actions, origin creation, worker history, notifications, the existing
 continuation watcher and user drafts are retained. The opt-in legacy editor
-renderer opens with `:CockpitActions` in an OCP chat tab. Its **[Prompt]** rows
+renderer opens with `:CockpitActions` in an OCP chat tab. Its **P [Prompt]** rows
 show live CodeCompanion permission requests and questions. Select a row and
 press Enter or `a` to choose from that prompt. Dismissing the picker leaves the
 request open. Choosing Cancel, Skip, View or a custom answer uses the chat's
@@ -682,9 +682,10 @@ own handler. These editor-local prompts expire with the request or chat.
 
 Persisted entries cover merge approval, genuinely additional
 permission, specification/design decisions, real user verification, and human-only
-manual operations. Each entry starts with `MM:DD-HH:mm[category]from`: local registration time,
+manual operations. In the editor, each entry starts with `P` (Planner) or `W` (Worker), followed by
+`MM:DD-HH:mm[category]from` showing local registration time,
 short display category (`Merge`, `Permit`, `Decide`, `Verify`, `Manual`, right-padded to width 6),
-and owning Planner title. The second line is the task title, followed by the
+and the owning Planner title or Worker branch. The second line is the task title, followed by the
 request text. The stored category for Manual is `manual`. No worker or branch is
 needed for a pre-delegation discussion. No plan association is created. Worker
 reports and logs are not action state.
@@ -748,10 +749,12 @@ owning conversation. Cancel or dismissing either prompt leaves it untouched. The
 former `x` shortcut is removed. Closing a request does not send registered approval,
 complete or archive a plan task, or merge a branch.
 
-Space on any line opens only that action's explicitly associated live worker tmux
-pane. The existing exact origin/worker association and server/task/pane ownership
-are rechecked at activation. Missing or stale association produces feedback without
-switching to another worker or sending a message.
+Space on any line of a **P** entry focuses the owning Neovim conversation tab,
+including when the request mentions an associated Worker. A saved conversation
+can reopen by its exact workspace, adapter and session. Space on a **W** entry
+opens its Worker tmux window and selects the recorded pane after checking the
+origin, Worker, server and pane identity. Space preserves drafts and leaves
+the request open.
 
 Register decision `candidates` as an optional list of nonempty single-line literal
 answers, for example `"candidates":["CSV","JSON","Both formats"]` on a `decision`

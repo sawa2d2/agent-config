@@ -203,6 +203,11 @@ if scenario == 'live-input' then
   vim.cmd('qa!')
   return
 end
+if scenario == 'actions' and vim.env.TASK_ACTION_CASE == 'navigation' then
+  dofile(vim.env.TASK_ROOT .. '/tests/ocp_action_navigation.lua')(chat, module, keys, wait_for)
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'actions' then
   dofile(vim.env.TASK_ROOT .. '/tests/' .. (vim.env.TASK_ACTION_CASE == 'waiting' and 'ocp_action_waiting.lua' or vim.env.TASK_ACTION_CASE == 'choices' and 'ocp_action_choices.lua' or 'ocp_actions.lua'))
   vim.cmd('qa!')

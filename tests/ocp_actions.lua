@@ -46,7 +46,7 @@ assert(item.worker == nil and item.plan == nil)
 wait(function() return text(buffer):find('May I implement', 1, true) end)
 local function heading(entry, label)
   local identity = vim.json.decode(table.concat(vim.fn.readfile(entry.origin), '\n'))
-  return os.date('%m:%d-%H:%M', math.floor(entry.created_at)) .. '[' .. label .. ']' .. module.origin_title(identity)
+  return 'P ' .. os.date('%m:%d-%H:%M', math.floor(entry.created_at)) .. '[' .. label .. ']' .. module.origin_title(identity)
 end
 assert(api.nvim_buf_get_lines(buffer, 0, 1, false)[1] == heading(item, 'Permit'))
 assert(api.nvim_buf_get_lines(buffer, 1, 3, false)[1] == item.title)
@@ -200,7 +200,7 @@ vim.fn.writefile({ vim.json.encode(saved_identity) }, saved_origin)
 local saved = action({ op = 'set', origin = saved_origin, title = 'Restored discussion', category = 'verification', request = 'Restart the UI, then report whether it reopened: A "/legacy/worktree".' })
 wait(function() return text(buffer):find('Restored discussion', 1, true) end)
 assert(text(buffer):find(heading(saved, 'Verify'), 1, true))
-select(window, 'Restored discussion') -- prose is never an executable reply
+select(window, 'Restored discussion', '<Space>') -- restore without activating the request
 local restored = module.open()
 wait(function() return restored.acp_connection:is_connected() end)
 assert(restored.acp_connection.session_id == 'saved-action-session')

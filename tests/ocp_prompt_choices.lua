@@ -11,12 +11,12 @@ return function(first, second, buffer, window)
       if line:find(needle, 1, true) then return i end
     end
   end
-  local function open(needle)
+  local function open(needle, key)
     assert(vim.wait(4000, function() return row(needle) end), 'Action Required missing live prompt: ' .. needle)
     api.nvim_set_current_tabpage(second._cockpit.tab)
     api.nvim_set_current_win(window)
     api.nvim_win_set_cursor(window, { row(needle), 0 })
-    vim.cmd('execute "normal \\<CR>"')
+    api.nvim_feedkeys(api.nvim_replace_termcodes(key or '<CR>', true, false, true), 'xt', false)
   end
   assert(table.concat(api.nvim_buf_get_lines(first.bufnr, 0, -1, false), '\n'):find(title, 1, true))
   local original = vim.ui.select
@@ -26,6 +26,9 @@ return function(first, second, buffer, window)
     menu, done = {}, function(i) cb(i and items[i], i) end
     for _, item in ipairs(items) do table.insert(menu, opts.format_item and opts.format_item(item) or item) end
   end
+  open(title, '<Space>')
+  assert(api.nvim_get_current_win() == first.ui.winnr and not menu and #answers == 0)
+  assert(row('P [Prompt]') and row('Space: open Planner tab'))
   open(title)
   assert(vim.deep_equal(menu, { 'Accept', 'Reject', 'Cancel' }), vim.inspect(menu))
   done(nil)

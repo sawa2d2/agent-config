@@ -2,6 +2,10 @@
 local M = {}
 local categories = { merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify', manual = 'Manual' }
 
+local function worker_owned(item)
+  return type(item.execution) == 'table' and item.execution.owner == 'worker'
+end
+
 local shared
 function M.refresh()
   if M._refresh then M._refresh() end
@@ -92,7 +96,7 @@ function M.watch(workspace, editor)
     local item = selected or rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
     if item.chat then return require('agent_config_prompt_choices').select(item) end
-    if item.execution and item.execution ~= vim.NIL then
+    if worker_owned(item) then
       if item.delivery and not deferred(item) then return end
       if item.category == 'manual' or item.category == 'decision' or item.category == 'verification' then
         local captured = vim.deepcopy(item)
@@ -174,12 +178,17 @@ function M.watch(workspace, editor)
   vim.keymap.set('n', '<Space>', function()
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
-    if item.chat then return end
+    if item.chat then
+      return require('agent_config_prompt_choices').focus(item)
+    end
+    if not worker_owned(item) then
+      return require('agent_config_delegate').focus_origin(item.destination)
+    end
     local result = vim.system({ 'agent-task', 'action' }, { text = true,
       stdin = vim.json.encode({ op = 'jump', origin = item.origin, id = item.id, worker = item.worker }),
     }):wait()
     if result.code ~= 0 then vim.notify('Worker unavailable: ' .. (result.stderr ~= '' and result.stderr or result.stdout)) end
-  end, { buffer = buffer, desc = 'Open explicitly associated worker pane' })
+  end, { buffer = buffer, desc = 'Open owning Planner tab or Worker window' })
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
   local function stop()
@@ -194,9 +203,9 @@ function M.watch(workspace, editor)
     local lines, mapped = {}, {}
     for _, item in ipairs(require('agent_config_prompt_choices').items()) do
       local first = #lines + 1
-      table.insert(lines, '[Prompt] ' .. (item.chat._cockpit.label or item.chat.title or ('Chat ' .. item.chat._cockpit.number)))
+      table.insert(lines, 'P [Prompt] ' .. (item.chat._cockpit.label or item.chat.title or ('Chat ' .. item.chat._cockpit.number)))
       vim.list_extend(lines, vim.split(item.title, '\n', { plain = true }))
-      table.insert(lines, 'Enter: choose a response')
+      table.insert(lines, 'Enter: choose a response | Space: open Planner tab')
       for row = first, #lines do mapped[row] = item end
       table.insert(lines, '')
     end
@@ -204,9 +213,12 @@ function M.watch(workspace, editor)
       if (item.delivery ~= 'sent' or deferred(item)) and not (delivered[item.origin .. '/' .. item.id] and
           vim.deep_equal(delivered[item.origin .. '/' .. item.id], item.reply)) then
         local first = #lines + 1
-        table.insert(lines, (type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown') ..
-          string.format('[%-6s]', categories[item.category] or item.category) ..
-          require('agent_config_delegate').origin_title(item.destination))
+        local worker = worker_owned(item)
+        local owner = worker and ((item.execution.route or {}).branch or item.worker) or
+          require('agent_config_delegate').origin_title(item.destination)
+        local time = type(item.created_at) == 'number' and os.date('%m:%d-%H:%M', math.floor(item.created_at)) or 'Time unknown'
+        table.insert(lines, string.format('%s %s[%-6s]%s', worker and 'W' or 'P', time,
+          categories[item.category] or item.category, owner))
         table.insert(lines, item.title)
         vim.list_extend(lines, vim.split(item.request, '\n', { plain = true }))
         local operation_row = #lines + 1
@@ -226,10 +238,11 @@ function M.watch(workspace, editor)
         else
           table.insert(lines, 'Enter: open owning conversation (no registered reply)')
         end
-        lines[operation_row] = lines[operation_row] .. ' | Space: open worker pane'
-        if item.execution and item.execution ~= vim.NIL then
-          lines[operation_row] = 'Enter: send actual answer to exact Worker | Space: open worker pane'
+        if worker then
+          lines[operation_row] = 'Enter: send actual answer to exact Worker | Space: open Worker window'
           if item.delivery == 'pending' then lines[operation_row] = 'Delivery uncertain; inspect exact Worker (Space), no replay' end
+        else
+          lines[operation_row] = lines[operation_row] .. ' | Space: open Planner tab'
         end
         for row = first, #lines do mapped[row] = item end
         table.insert(lines, '')

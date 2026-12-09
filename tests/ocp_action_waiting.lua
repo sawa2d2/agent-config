@@ -81,7 +81,7 @@ assert(#action({ op = 'list', origin = origin }) == 1)
 assert(item.worker == nil and item.plan == nil, 'Investigation must not invent a worker or plan binding')
 wait(function() return text(buffer):find(item.title, 1, true) end)
 select(item.title, '<Space>')
-assert(table.concat(notice, '\n'):find('No explicitly associated worker', 1, true), 'Space must report absent association')
+assert(api.nvim_get_current_win() == first.ui.winnr, 'Space must focus the owning Planner conversation')
 assert(#prompts() == 0 and not first.current_request)
 local connection = first.acp_connection
 local connected = connection.is_connected

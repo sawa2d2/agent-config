@@ -424,6 +424,24 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['TASK_ACTION_CASE'] = 'choices'
         self.test_action_required()
 
+    def test_action_owner_navigation(self):
+        (self.base / 'tmux').unlink()
+        socket = str(self.base / 'actions.sock')
+        command = ['tmux', '-S', socket, '-f', '/dev/null']
+        with subprocess.Popen(command + ['-C', 'new-session', '-s', 'plan'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+            try:
+                while not client.stdout.readline().startswith('%session-changed'):
+                    self.assertIsNone(client.poll())
+                pane, server = subprocess.check_output(
+                    command + ['display-message', '-p', '-t', 'plan', '#{pane_id} #{pid}'],
+                    text=True).split()
+                self.env.update(TMUX=f'{socket},{server},0', TMUX_PANE=pane, TASK_ACTION_CASE='navigation')
+                self.headless_nvim([('codex', 'actions')])
+            finally:
+                client.terminate()
+                subprocess.run(command + ['kill-server'], capture_output=True)
+
     def test_automatic_worker_logs(self):
         self.headless_nvim([('codex', 'worker-logs')])
 
@@ -740,7 +758,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                                              'Closing the editor must not control tmux workers')
                 command = {'bob': 'bob', 'codex': 'codex-acp', 'claude': 'claude-agent-acp',
                            'claude_code': 'claude-agent-acp'}[choice or 'bob']
-                self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' and self.env.get('TASK_ACTION_CASE') not in ('waiting', 'choices') else command)
+                self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' and not self.env.get('TASK_ACTION_CASE') else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
                 settings = [event['params'] for event in events if event['method'] == 'session/set_config_option']
@@ -765,8 +783,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     continue
                 if scenario == 'actions':
                     self.assertEqual(methods.count('session/new'), 1)
-                    self.assertEqual(methods.count('session/load'), 1 if self.env.get('TASK_ACTION_CASE') == 'choices' else 2, events)
-                    self.assertEqual(methods.count('session/prompt'), {'waiting': 2, 'choices': 10}.get(self.env.get('TASK_ACTION_CASE'), 9), events)
+                    self.assertEqual(methods.count('session/load'), 1 if self.env.get('TASK_ACTION_CASE') in ('choices', 'navigation') else 2, events)
+                    self.assertEqual(methods.count('session/prompt'), {'waiting': 2, 'choices': 10, 'navigation': 0}.get(self.env.get('TASK_ACTION_CASE'), 9), events)
                     continue
                 if scenario.startswith('section-navigation-'):
                     self.assertEqual(methods.count('session/new'), 3)
