@@ -145,7 +145,12 @@ to send an exact Visual selection to the agent beside `plan.md`. Set
 `plan` opens the note and a CodeCompanion ACP side chat, automatically
 resuming the previous workspace session without sending a startup prompt. The
 installer supplies the plan CLI and managed runtime link; dotfiles supplies the
-Visual mapping. See [Markdown delegation](docs/markdown-delegation.md) for
+Visual mapping. The chat requires CodeCompanion 19.27.0 and its dependencies,
+installed separately with `bash scripts/install-nvim-acp && bash nix/apply`,
+plus the selected agent's ACP executable. Installing Bob Shell alone does not
+install the Neovim plugins. If CodeCompanion cannot load, `plan` keeps the notes
+available and reports the dependency error; selections cannot be sent until it
+is resolved. See [Markdown delegation](docs/markdown-delegation.md) for
 configuration, scope rules, examples, and installation after merge.
 
 ## Delegation from chat

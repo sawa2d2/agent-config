@@ -14,8 +14,12 @@ end
 
 local ok, codecompanion = pcall(require, "codecompanion")
 if not ok then
+  -- LuaJIT replaces the original exception with "loop or previous error" on retry.
+  vim.g.agent_config_codecompanion_load_error = tostring(codecompanion)
+  vim.notify("agent-config: CodeCompanion.nvim is required: " .. tostring(codecompanion), vim.log.levels.WARN)
   return
 end
+vim.g.agent_config_codecompanion_load_error = nil
 
 local function acp_action(chat, action)
   local connection = chat.acp_connection

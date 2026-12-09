@@ -61,6 +61,42 @@ vim.api.nvim_create_autocmd('VimEnter', {
           assert(not clock.paused, 'Resume the Plan watcher without ACP')
           assert(#vim.api.nvim_list_tabpages() == 1 and #vim.api.nvim_list_wins() == 1)
           assert(not package.loaded.agent_config_cockpit, 'No conversation starts without ACP')
+          if vim.env.TASK_RESTORE == 'missing-plugin' then
+            local problems = {}
+            local function check(condition, message)
+              if not condition then table.insert(problems, message) end
+            end
+            local cause = 'CodeCompanion unavailable in this fixture'
+            check(table.concat(messages, '\n'):find(cause, 1, true), 'Startup must report the dependency load error')
+            messages = {}
+            local getcharstr, echo = vim.fn.getcharstr, vim.api.nvim_echo
+            local prompted, reads = false, 0
+            vim.api.nvim_echo = function(chunks, history, opts)
+              if chunks[1] and chunks[1][1] == 'Delegate to current Planner? [Y/n]' then prompted = true end
+              return echo(chunks, history, opts)
+            end
+            vim.fn.getcharstr = function()
+              reads = reads + 1
+              assert(prompted, 'Confirm before creating a conversation')
+              return '\r'
+            end
+            local tab, buffer = vim.api.nvim_get_current_tabpage(), vim.api.nvim_get_current_buf()
+            vim.api.nvim_win_set_cursor(0, { 2, 0 })
+            vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('V<Space>aD', true, false, true), 'xt', false)
+            vim.fn.getcharstr, vim.api.nvim_echo = getcharstr, echo
+            local diagnostic_text = table.concat(messages, '\n')
+            check(prompted and reads == 1, 'Actual Plan aD must confirm exactly once')
+            check(diagnostic_text:find('CodeCompanion.nvim is required', 1, true) and
+              diagnostic_text:find(cause, 1, true), 'Selection must report the dependency load error')
+            check(not diagnostic_text:find('Could not open section conversation', 1, true),
+              'Selection must retain the specific diagnostic instead of a generic failure')
+            check(#vim.api.nvim_list_tabpages() == 1, 'Failed creation must leave one tab; actual=' .. #vim.api.nvim_list_tabpages())
+            check(vim.api.nvim_get_current_tabpage() == tab and vim.api.nvim_get_current_buf() == buffer,
+              'Failed creation must return to the original plan')
+            check(vim.fn.filereadable(vim.env.TASK_LOG) == 0 and
+              vim.fn.filereadable(vim.env.TASK_BASE .. '/acp.log') == 0, 'Failure must not start ACP or send')
+            assert(#problems == 0, table.concat(problems, '\n') .. '\nSelection diagnostics: ' .. diagnostic_text)
+          end
           vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
           return
         end

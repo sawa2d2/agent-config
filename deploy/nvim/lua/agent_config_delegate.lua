@@ -51,7 +51,16 @@ function M.new(section_key)
   if not plan_buffer or not vim.api.nvim_buf_is_valid(plan_buffer) then return M.open() end
   vim.cmd('tabnew')
   vim.api.nvim_win_set_buf(0, plan_buffer)
-  return M.open(true, type(section_key) == 'string' and section_key or nil)
+  local tab = vim.api.nvim_get_current_tabpage()
+  local ok, target = pcall(M.open, true, type(section_key) == 'string' and section_key or nil)
+  if not ok or not target then
+    if vim.api.nvim_tabpage_is_valid(tab) then
+      select_tab(tab)
+      vim.cmd('tabclose')
+    end
+    if not ok then error(target, 0) end
+  end
+  return target
 end
 
 local function notify(message)
@@ -468,7 +477,10 @@ function M.open(fresh, section_key, resume_origin)
     return chat
   end
   local ok, cc = pcall(require, 'codecompanion')
-  if not ok then notify('CodeCompanion.nvim is required'); return end
+  if not ok then
+    notify('CodeCompanion.nvim is required: ' .. (vim.g.agent_config_codecompanion_load_error or tostring(cc)))
+    return
+  end
   workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace')
   workspace = vim.uv.fs_realpath(workspace)
   if not workspace then notify('Cockpit workspace does not exist'); return end
@@ -824,7 +836,7 @@ function M.route(buffer, first, last)
   if target and (not vim.api.nvim_buf_is_valid(target.bufnr) or
       not vim.api.nvim_tabpage_is_valid(target._cockpit.tab)) then target = nil end
   if not target then target = M.new(section.id and section.key or nil) end
-  if not target then error('Could not open section conversation') end
+  if not target then return end -- M.open already reported the specific failure.
   routes[section.key] = target
   if not section.id then default_chat = target end
   target._cockpit.label = section.label or section.title
@@ -983,6 +995,7 @@ function M.visual(clear_context, current_planner)
     if not current_planner or not target then
       local routed, destination = pcall(M.route, source_buffer, a[2], last_row)
       if not routed then notify(tostring(destination)); return end
+      if not destination then return end
       target = destination
     end
     request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
