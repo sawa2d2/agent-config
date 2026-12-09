@@ -747,6 +747,29 @@ printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Save prepared 
 printf '%s\n' '{"op":"resolve","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","resolution":"Handled the user decision: support both formats."}' | agent-task action
 ```
 
+For Bob Shell 2.1.0, use a quoted here-document for literal JSON stdin:
+
+```sh
+agent-task action <<'OCP_JSON'
+{"op":"list","origin":"/exact/origin.json"}
+OCP_JSON
+agent-task action <<'OCP_JSON'
+{"op":"set","origin":"/exact/origin.json","title":"Export behavior","category":"decision","request":"Choose CSV or JSON as the default export.","candidates":["CSV","JSON"]}
+OCP_JSON
+```
+
+Use this form for updates and resolution too. Keep `execute_command.cwd` at
+the current workspace (or omit it), and invoke `agent-task` through PATH.
+Keep the delimiter quoted and place its terminator alone on a new line, so
+apostrophes, JSON backslashes and shell syntax in the body remain literal.
+Do not change to the origin/delegate directory, wrap the command in a shell,
+or use an echo/printf pipe. The generated settings add only `agent-task action`,
+without allowing general producer commands, arbitrary shells, other `agent-task`
+commands, or workspace-external execution. Existing user approvals and explicit
+command denials remain intact. Registering a Permit/Merge request still requires
+the actual human response; it neither grants approval nor authorizes agents to
+call `claim`/`sent`.
+
 On receiving an Action Required response, lightly check current action/task/worker/Git
 state when relevant before acting. If the request is already completed, cancelled,
 or superseded, explain why and resolve/withdraw only that action; do not execute it

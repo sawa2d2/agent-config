@@ -11,7 +11,8 @@ check() { python3 -c "import json, sys; d = json.load(open(sys.argv[1])); assert
 
 bob_commands='["cat", "git diff", "git log", "git rev-parse", "git show", "git status", "grep", "head", "tail", "ls", "sort", "wc", "which", "du", "df"]'
 rtk_commands='["rtk read", "rtk git diff", "rtk git log", "rtk git show", "rtk git status", "rtk grep", "rtk ls", "rtk wc", "rtk du", "rtk df"]'
-executors="[{\"toolId\": \"execute_command\", \"approvedCommands\": $bob_commands + $rtk_commands, \"deniedCommands\": []}]"
+action_commands='["agent-task action"]'
+executors="[{\"toolId\": \"execute_command\", \"approvedCommands\": $bob_commands + $rtk_commands + $action_commands, \"deniedCommands\": []}]"
 
 # Creates the file with the defaults when missing.
 bash "$root/scripts/install-bob-settings" > /dev/null
@@ -56,10 +57,13 @@ printf '%s\n' '{"approval": {"outsideWorkspaceAllowed": false, "allowed_permissi
 cp "$settings" "$tmp/kept.json"; cp "$tmp/own.json" "$settings"
 bash "$root/scripts/install-bob-settings" > /dev/null
 check "d['approval'] == {'outsideWorkspaceAllowed': True, 'allowed_permissions': ['mcp', 'read', 'execute'], 'allowedExecutors': $executors, 'permissionOptions': [{'groupId': 'edit'}, {'groupId': 'read', 'enableOutsideWorkspace': True}]}"
-# The user's own command lists are kept; only the rtk forms are added.
-printf '%s\n' '{"approval": {"allowedExecutors": [{"toolId": "execute_command", "approvedCommands": ["git status", "rtk ls"], "deniedCommands": ["rm"]}]}}' > "$settings"
+# Keep command denials and external execute restrictions, adding only the
+# specific rtk and Action Required prefixes (never echo, a shell or all
+# agent-task). An existing user-approved echo remains the user's setting.
+printf '%s\n' '{"approval": {"permissionOptions": [{"groupId": "execute", "enableOutsideWorkspace": false}], "allowedExecutors": [{"toolId": "execute_command", "approvedCommands": ["git status", "rtk ls", "echo"], "deniedCommands": ["rm", "agent-task action"]}, {"toolId": "custom", "approvedCommands": ["custom read"], "deniedCommands": []}]}}' > "$settings"
 bash "$root/scripts/install-bob-settings" > /dev/null
-check "d['approval']['allowedExecutors'] == [{'toolId': 'execute_command', 'approvedCommands': ['git status', 'rtk ls'] + [c for c in $rtk_commands if c != 'rtk ls'], 'deniedCommands': ['rm']}]"
+check "d['approval']['allowedExecutors'] == [{'toolId': 'execute_command', 'approvedCommands': ['git status', 'rtk ls', 'echo'] + [c for c in $rtk_commands if c != 'rtk ls'] + ['agent-task action'], 'deniedCommands': ['rm', 'agent-task action']}, {'toolId': 'custom', 'approvedCommands': ['custom read'], 'deniedCommands': []}]"
+check "d['approval']['permissionOptions'] == [{'groupId': 'execute', 'enableOutsideWorkspace': False}, {'groupId': 'read', 'enableOutsideWorkspace': True}]"
 cp "$tmp/kept.json" "$settings"
 
 # Leaves a complete file untouched.
