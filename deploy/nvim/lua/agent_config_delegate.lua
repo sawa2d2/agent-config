@@ -7,6 +7,24 @@ local routes = {}
 local default_chat
 local internal_tab_switch = false
 local cursor_sections = {}
+local pane_ratio
+
+local function pane_widths(target)
+  if not target then return end
+  local chat, editor = target.ui.winnr, target._cockpit.editor
+  if not chat or not editor or not vim.api.nvim_win_is_valid(chat) or
+      not vim.api.nvim_win_is_valid(editor) then return end
+  return vim.api.nvim_win_get_width(chat), vim.api.nvim_win_get_width(editor)
+end
+
+local function apply_pane_ratio(target)
+  if not pane_ratio then return end
+  local left, right = pane_widths(target)
+  if left then
+    vim.api.nvim_win_set_width(target.ui.winnr, math.floor((left + right) * pane_ratio + 0.5))
+  end
+end
+
 local function select_tab(tab)
   internal_tab_switch = true
   vim.api.nvim_set_current_tabpage(tab)
@@ -427,10 +445,17 @@ local function setup_plan()
         remember_cursor(target._cockpit.editor)
       end,
     })
+    vim.api.nvim_create_autocmd('TabLeave', {
+      callback = function()
+        local left, right = pane_widths(active())
+        if left then pane_ratio = left / (left + right) end
+      end,
+    })
     vim.api.nvim_create_autocmd('TabEnter', {
       callback = function()
         local target = active()
         if not target then return end
+        apply_pane_ratio(target)
         local editor = target._cockpit.editor
         if not editor or not vim.api.nvim_win_is_valid(editor) or
             vim.api.nvim_win_get_buf(editor) ~= plan_buffer then return end
@@ -629,6 +654,7 @@ function M.open(fresh, section_key, resume_origin)
   default_chat = default_chat or chat
   chat._cockpit.tab = tab
   chat._cockpit.editor = editor
+  apply_pane_ratio(chat)
   -- Session layouts can leave another native tab showing only this plan.
   -- Close the redundant view, keeping its buffer in the cockpit editor.
   for _, other in ipairs(vim.api.nvim_list_tabpages()) do

@@ -8,11 +8,11 @@ local function hidden()
   end
 end
 function M.start(module, plan)
-  assert(module.start() == nil)
+  local chat = assert(module.start(), 'Startup opens the Default conversation')
   hidden()
-  assert(#api.nvim_tabpage_list_wins(0) == 1)
+  assert(#api.nvim_tabpage_list_wins(0) == 2)
   assert(api.nvim_get_current_win() == plan)
-  assert(vim.fn.filereadable(vim.env.TASK_BASE .. '/started') == 0)
+  assert(chat._cockpit.editor == plan)
 end
 function M.check(module, first, wait)
   local function layout(target)
@@ -31,8 +31,36 @@ function M.check(module, first, wait)
   local second = assert(module.new())
   wait(function() return second.acp_connection:is_connected() end)
   layout(second)
+  api.nvim_win_set_width(second.ui.winnr, 31)
+  local resized = api.nvim_win_get_width(second.ui.winnr)
+  assert(resized == 31)
   vim.cmd('tabprevious')
   layout(first)
+  assert(api.nvim_win_get_width(first.ui.winnr) == resized,
+    'Returning to an existing OCP tab must share the resized width: expected ' .. resized ..
+      ', got ' .. api.nvim_win_get_width(first.ui.winnr))
+  local third = assert(module.new())
+  wait(function() return third.acp_connection:is_connected() end)
+  layout(third)
+  assert(api.nvim_win_get_width(third.ui.winnr) == resized,
+    'New OCP tabs must inherit the shared pane ratio')
+  api.nvim_win_set_width(third.ui.winnr, 45)
+  vim.cmd('tabprevious')
+  layout(first)
+  assert(api.nvim_win_get_width(first.ui.winnr) == 45,
+    'The most recently resized OCP tab must update the shared ratio')
+  vim.cmd('tablast')
+  layout(second)
+  assert(api.nvim_win_get_width(second.ui.winnr) == 45,
+    'Every existing OCP tab must adopt the shared ratio')
+  local ratio = 45 / (45 + api.nvim_win_get_width(second._cockpit.editor))
+  vim.cmd('tabnew')
+  vim.o.columns = 120
+  vim.cmd('tabprevious')
+  layout(second)
+  local left, right = api.nvim_win_get_width(second.ui.winnr), api.nvim_win_get_width(second._cockpit.editor)
+  assert(left == math.floor((left + right) * ratio + 0.5),
+    'Share the pane ratio across editor sizes, rather than a fixed column count')
   assert(vim.deep_equal(before, api.nvim_buf_get_lines(notes, 0, -1, false)))
   assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0)
 end
