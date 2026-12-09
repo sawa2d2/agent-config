@@ -51,6 +51,24 @@ local function identify(buffer, section)
   return section
 end
 
+-- A browser selection survives line shifts and registration of the ocp marker.
+function M.web(buffer, row)
+  local _, owners, sections = scan(buffer)
+  local counts = {}
+  for _, section in ipairs(sections) do
+    section.key = vim.fn.sha256(vim.json.encode({ section.parent or false, section.title }))
+    counts[section.key] = (counts[section.key] or 0) + 1
+  end
+  local available = {}
+  for _, section in ipairs(sections) do
+    if counts[section.key] == 1 then
+      table.insert(available, { key = section.key, row = section.row,
+        title = section.parent and (section.parent .. ' / ' .. section.title) or section.title })
+    end
+  end
+  return available, row and owners[row] and owners[row].key
+end
+
 -- Read existing identities without registering headings or changing notes.
 function M.saved(buffer)
   local _, _, sections = scan(buffer)

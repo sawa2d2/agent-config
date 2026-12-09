@@ -77,7 +77,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await page.getByRole('button',{name:'Send answer',exact:true}).click(); await finish(); await refresh();
       assert.equal(await page.getByLabel('Answer',{exact:true}).inputValue(),'');
       custom=false; await refresh();
-      assert.equal(await page.locator('textarea').count(),0);
+      assert.equal(await page.locator('#detail textarea').count(),0);
       assert.equal(await page.getByRole('button',{name:'Send answer',exact:true}).count(),0);
       await page.getByRole('button',{name:'CSV',exact:true}).click(); await finish();
       assert.equal(writes.at(-1).answer,'CSV');
@@ -87,7 +87,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       assert.equal(await page.getByRole('button',{name:'Send registered approval',exact:true}).count(),0);
       await select('merge');
       assert.equal(await page.locator('pre').textContent(),'A "/exact/worktree"');
-      assert.equal(await page.locator('textarea').count(),0);
+      assert.equal(await page.locator('#detail textarea').count(),0);
       await page.getByRole('button',{name:'Send registered approval',exact:true}).click(); await finish();
       assert.deepEqual(writes.at(-1),{op:'submit',id:'merge',revision:'r2',choice:'registered',answer:''});
       await refresh(); await select('verification');
@@ -109,6 +109,25 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         await page.getByRole('button',{name:'CSV',exact:true}).click(); await finish();
         await page.getByRole('status').filter({hasText:code}).waitFor();
       }
+      let submissions = [];
+      await page.unroute('**/api');
+      await page.route('**/api', route => {
+        const body = route.request().postDataJSON();
+        if (body.op === 'list') return route.fulfill({json:{items:[],task_requests:true}});
+        if (body.op === 'sections') return route.fulfill({json:{sections:[{key:'one',title:'One'},{key:'two',title:'Two'}]}});
+        submissions.push(body);
+        return submissions.length === 1 ? route.fulfill({status:503,json:{error:'Saved task; retry'}})
+          : route.fulfill({json:{id:'saved-id',status:'Queued for Planner'}});
+      });
+      await page.getByRole('button',{name:'Refresh',exact:true}).click();
+      await page.getByLabel('Plan section').selectOption('two');
+      await page.getByLabel('Request text').fill('First line\n日本語');
+      await page.getByRole('button',{name:'Submit task'}).click();
+      await page.getByRole('button',{name:'Retry task'}).click();
+      await page.getByText('Queued for Planner · saved-id').waitFor();
+      assert.deepEqual(submissions[0],submissions[1]);
+      assert.equal(submissions[0].section,'two');
+      assert.equal(submissions[0].text,'First line\n日本語');
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.close();
     }

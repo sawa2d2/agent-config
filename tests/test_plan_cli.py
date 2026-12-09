@@ -52,6 +52,13 @@ class PlanCLI(unittest.TestCase):
         self.assertFalse(self.plan.exists())
         self.assertFalse((self.base / 'invoked').exists())
 
+    def test_web_launch(self):
+        result = self.call('--web', '--host', 'plan.local', '--port', '0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.base / 'invoked').read_text().splitlines(),
+                         ['edit', '--web', '--bind', '127.0.0.1', '--host', 'plan.local', '--port', '0'])
+        self.assertNotEqual(self.call('--web', 'show').returncode, 0)
+
     def test_no_llm_forwarding(self):
         result = self.call('--no-llm')
         self.assertEqual(result.returncode, 0, result.stderr)

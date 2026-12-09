@@ -386,6 +386,7 @@ function M.enqueue(target, content, session, selection)
   end
   table.insert(target._cockpit.queue, entry)
   watch_queue(target)
+  return entry
 end
 
 function M.stage(source)
@@ -626,7 +627,7 @@ function M.open(fresh, section_key, resume_origin)
         failed(target, entry, result.error or 'ACP request failed')
       else
         if entry.complete then
-          local ok, err = pcall(entry.complete)
+          local ok, err = pcall(entry.complete, result)
           if not ok then failed(target, entry, err); return end
         end
         table.remove(target._cockpit.queue, 1)

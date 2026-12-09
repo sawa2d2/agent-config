@@ -282,7 +282,7 @@ def send(task, completion=None):
                                     ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))
 
 
-def edit(no_llm=False):
+def edit(no_llm=False, web=None):
     home = workspace()
     note = home / "plan.md"
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
@@ -306,6 +306,8 @@ def edit(no_llm=False):
                 running = json.load(owner)
             except json.JSONDecodeError:
                 raise ValueError("OCP is already running for this plan, but its tmux pane is unavailable")
+            if web and not running.get("web"):
+                raise ValueError("The owning cockpit is already open without --web")
             return existing_pane(running, session)
         if session is not None:
             # A live owner may have moved panes since taking its session lock.
@@ -329,6 +331,8 @@ def edit(no_llm=False):
                             print('OCP owner pane is unavailable; ignoring its unrelated session lock.')
                             continue
                         if current_session == session:
+                            if web and not other.get("web"):
+                                raise ValueError("The owning cockpit is already open without --web")
                             return existing_pane(other, session)
         home.mkdir(parents=True, exist_ok=True)
         if note.is_symlink() and not note.exists():
@@ -341,9 +345,23 @@ def edit(no_llm=False):
         owner.seek(0)
         owner.truncate()
         server = str(state / (identity[:16] + ".sock"))
-        json.dump(dict(running, source=str(note.resolve()), server=server), owner)
+        json.dump(dict(running, source=str(note.resolve()), server=server, web=bool(web)), owner)
         owner.flush()
         # Keep the lock for the editor's lifetime; process exit releases it.
+        if web:
+            import plan_web_server
+            import threading
+            host = plan_web_server.Server(web.bind, web.port, web.host, home)
+            host.editor = server
+            plan_web_server.announce(host)
+            thread = threading.Thread(target=host.serve_forever, daemon=True)
+            thread.start()
+            try:
+                return open_editor(home, note, server, no_llm)
+            finally:
+                host.shutdown()
+                host.server_close()
+                thread.join()
         return open_editor(home, note, server, no_llm)
 
 
@@ -366,7 +384,7 @@ def plan_server(note):
 
 def plan_rpc(server, operation, payload):
     expression = "luaeval(\"require('agent_config_plan')." + operation + "(_A)\", " + json.dumps(json.dumps(payload)) + ")"
-    result = subprocess.run(['nvim', '--server', server, '--remote-expr', expression],
+    result = subprocess.run(['nvim', '--headless', '--server', server, '--remote-expr', expression],
                             text=True, capture_output=True, timeout=10)
     if result.returncode or result.stdout.startswith('error:'):
         raise ValueError('Owning plan editor: ' + (result.stdout + result.stderr).strip())

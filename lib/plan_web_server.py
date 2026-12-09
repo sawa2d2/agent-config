@@ -17,8 +17,10 @@ STATUS = {'stale': 409, 'pending': 409, 'unavailable': 503, 'invalid': 400}
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    editor = None
 
     def __init__(self, bind, port, host, workspace):
+        ipaddress.IPv4Address(bind)
         path = Path(workspace)
         if not path.is_absolute() or not path.is_dir():
             raise ValueError('Workspace must be an existing absolute directory')
@@ -81,7 +83,27 @@ class Server(ThreadingHTTPServer):
         return result
 
     def call(self, request):
-        return asyncio.run(self.invoke(request))
+        if request['op'] in ('sections', 'task'):
+            from agent_cockpit import plan_rpc
+            note = (Path(self.workspace) / 'plan.md').resolve()
+            result = json.loads(plan_rpc(self.editor, 'web', dict(request, source=str(note))))
+            if result.pop('processed', False):
+                from plan_completion import record
+                try:
+                    task = json.loads(record(result['id'], create=False).read_text())
+                except FileNotFoundError:
+                    return result
+                if task.get('id') != result['id'] or task.get('source') != str(note):
+                    raise ValueError('Task identity changed')
+                if task.get('binding'):
+                    result['status'] = 'Task bound to ' + task['branch']
+                if task.get('progress', {}).get('summary'):
+                    result['status'] = task['progress']['summary']
+            return result
+        result = asyncio.run(self.invoke(request))
+        if self.editor and request['op'] == 'list' and 'items' in result:
+            result['task_requests'] = True
+        return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -156,9 +178,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(self.rfile.read(int(lengths[0])))
             # Local action-web also supports cleanup; never proxy it over HTTP.
-            if not isinstance(data, dict) or data.get('op') not in ('list', 'submit'):
+            operations = ('list', 'submit', 'sections', 'task') if self.server.editor else ('list', 'submit')
+            if not isinstance(data, dict) or data.get('op') not in operations:
                 raise ValueError()
-            allowed = {'op'} if data['op'] == 'list' else {'op', 'id', 'revision', 'choice', 'answer'}
+            allowed = {'op'} if data['op'] in ('list', 'sections') else {'op', 'id', 'revision', 'choice', 'answer'}
+            if data['op'] == 'task':
+                allowed = {'op', 'id', 'section', 'text'}
+                if (set(data) != allowed or any(not isinstance(v, str) for v in data.values())
+                        or not re.fullmatch('[0-9a-f]{32}', data['id'])
+                        or not re.fullmatch('[0-9a-f]{64}', data['section'])
+                        or not data['text'].strip() or any(c in data['text'] for c in ('\r', '\0'))):
+                    raise ValueError()
             if set(data) - allowed or (data['op'] == 'submit' and
                     (any(not isinstance(data.get(k), str) or not data[k] for k in ('id', 'revision', 'choice')) or
                      not isinstance(data.get('answer', ''), str))):
@@ -183,6 +213,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.busy.discard(key)
 
 
+def announce(server):
+    print('Plan Web: '+server.origin, flush=True)
+    print('Owner token: '+(server.token if 'AGENT_CONFIG_PLAN_WEB_TOKEN' not in os.environ
+                          else 'configured via AGENT_CONFIG_PLAN_WEB_TOKEN'), flush=True)
+    print('HTTP is plaintext. Use only a trusted LAN; keep this token private. Ctrl+C stops hosting.', flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', required=True)
@@ -191,14 +228,10 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8765)
     args = parser.parse_args(argv)
     try:
-        ipaddress.IPv4Address(args.bind)
         server = Server(args.bind, args.port, args.host, args.workspace)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    print('Plan Web: '+server.origin, flush=True)
-    print('Owner token: '+(server.token if 'AGENT_CONFIG_PLAN_WEB_TOKEN' not in os.environ
-                          else 'configured via AGENT_CONFIG_PLAN_WEB_TOKEN'), flush=True)
-    print('HTTP is plaintext. Use only a trusted LAN; keep this token private. Ctrl+C stops hosting.', flush=True)
+    announce(server)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

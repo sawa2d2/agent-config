@@ -42,7 +42,7 @@ def print_worker_logs(task_id):
 def main():
     parser = argparse.ArgumentParser(
         prog="plan",
-        usage="%(prog)s [--no-llm] [COMMAND]",
+        usage="%(prog)s [--no-llm] [--web] [COMMAND]",
         description="Open or inspect a Markdown plan.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Paths:
@@ -67,6 +67,10 @@ Cockpit setup (run these yourself; plan does not perform setup):
 """,
     )
     parser.add_argument("--no-llm", action="store_true", help="Open notes and shared actions without a model.")
+    parser.add_argument("--web", action="store_true", help="Host Plan Web while the cockpit is open.")
+    parser.add_argument("--bind", default="127.0.0.1", help="Plan Web listen address")
+    parser.add_argument("--host", default="127.0.0.1", help="Plan Web browser hostname or IPv4 address")
+    parser.add_argument("--port", type=int, default=8765, help="Plan Web HTTP port")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("show", help="Print PLAN_FILE.")
     commands.add_parser("path", help="Print the PLAN_FILE path.")
@@ -77,6 +81,8 @@ Cockpit setup (run these yourself; plan does not perform setup):
     logs = commands.add_parser("worker-log", help="Print saved Worker logs in this repository, without opening an editor or calling a model.")
     logs.add_argument("task_id", nargs="?", help="Show only this exact Worker task ID; otherwise show all recorded Workers.")
     args = parser.parse_args()
+    if args.web and args.command:
+        parser.error("--web requires launching the cockpit")
     if args.no_llm and args.command is not None:
         parser.error("--no-llm requires launching plan without a subcommand")
     workspace = Path.home() / "cockpit-workspace"
@@ -102,7 +108,12 @@ Cockpit setup (run these yourself; plan does not perform setup):
                     "unset PLAN_FILE or point it at the cockpit plan"
                 )
             try:
-                return subprocess.run(["agent-task", "edit"] + (["--no-llm"] if args.no_llm else [])).returncode
+                command = ["agent-task", "edit"]
+                if args.no_llm:
+                    command.append("--no-llm")
+                if args.web:
+                    command.extend(["--web", "--bind", args.bind, "--host", args.host, "--port", str(args.port)])
+                return subprocess.run(command).returncode
             except FileNotFoundError:
                 raise ValueError(
                     "agent-task command not found; put agent-config's agent-task on PATH"

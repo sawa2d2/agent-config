@@ -1786,6 +1786,26 @@ use deterministic transports, not a live model or browser deployment.
 
 ### Standalone Plan Web HTTP UI
 
+To open the cockpit and host its task request form for the lifetime of the editor,
+run `plan --web`. The default URL is `http://127.0.0.1:8765`. For a phone on
+the same trusted LAN, specify the address the phone will open. For example:
+
+```bash
+plan --web --bind 0.0.0.0 --host 192.168.1.20 --port 8765
+```
+
+Connect with the printed owner token or the configured token described below.
+Choose a plan section, enter the request, and press **Submit task**. This
+authorizes delegation of that request within the section's routing and Git
+permissions. The owning editor saves the task marker and queues the request for
+the section's Planner. **Check task** checks the same submission. If the plan has
+an unsaved draft, save it in the editor when ready and press **Retry task**.
+After a partial failure, keep the section and text unchanged and retry in the
+same browser page. The marker identifies the saved item across retries.
+An uncertain Planner delivery requires inspection in the owning cockpit.
+A queued submission does not confirm Worker startup. The standalone command
+below serves the existing Action Required interface.
+
 The host and minimal searchable UI live entirely in agent-config. Python's standard
 library is sufficient; no local-ai server, modules, settings or install is required.
 Run from the development checkout (replace the workspace and LAN address with the

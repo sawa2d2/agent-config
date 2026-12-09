@@ -253,6 +253,124 @@ function M.add(encoded)
   return ok and result or ('error: ' .. tostring(result))
 end
 
+local web_queue = {}
+
+local function task_command(action, data)
+  local process = vim.system({ 'agent-task', action }, { text = true, stdin = vim.json.encode(data) }):wait()
+  local result = vim.json.decode(process.stdout)
+  assert(process.code == 0, result.error or process.stderr)
+  return result
+end
+
+function M.web(encoded)
+  local request = vim.json.decode(encoded)
+  local id, saved
+  local ok, result = pcall(function()
+    local b = buffer(request.source, true)
+    local sections = require('agent_config_sections').web(b)
+    if request.op == 'sections' then return { sections = sections } end
+    id = vim.fn.sha256(request.source .. request.id):sub(1, 32)
+    local signature = vim.fn.sha256(vim.json.encode({ request.section, request.text }))
+    local directory = vim.fn.stdpath('state') .. '/agent-config/web-requests'
+    local receipt = directory .. '/' .. id
+    local pending = web_queue[id]
+    local record = vim.uv.fs_stat(receipt) and vim.fn.readfile(receipt) or {}
+    assert(not record[1] or record[1] == signature, 'Request ID already used')
+    saved = record[2] ~= nil
+    local function persist(state)
+      vim.fn.mkdir(directory, 'p', 448)
+      assert(vim.fn.writefile({ signature, state }, receipt .. '.tmp', 's') == 0)
+      assert(vim.uv.fs_rename(receipt .. '.tmp', receipt))
+    end
+    if record[2] == 'delivered' then
+      return { id = id, processed = true, status = 'Planner processed the request; see the cockpit for worker status.' }
+    elseif record[2] == 'sending' then
+      if pending and pending.entry.state == 'Sending' then return { id = id, status = 'Planner working' } end
+      error('Delivery uncertain; inspect the owning cockpit before another launch')
+    end
+    if pending then
+      assert(pending.signature == signature, 'Request ID already used')
+      if pending.entry.state == 'Queued' then return { id = id, status = 'Queued for Planner' } end
+      -- A failure before the durable send claim is safe to retry.
+      for i, entry in ipairs(pending.target._cockpit.queue) do
+        if entry == pending.entry then table.remove(pending.target._cockpit.queue, i); break end
+      end
+      web_queue[id] = nil
+      error((pending.entry.error or pending.entry.state) .. '; retry to submit the saved task')
+    end
+    check_disk(b)
+    local section
+    for _, candidate in ipairs(sections) do
+      if candidate.key == request.section then section = candidate end
+    end
+    assert(section, 'Section changed; refresh sections')
+    local parts = vim.split(request.text, '\n', { plain = true })
+    local marker = ' <!-- agent-task:' .. id .. ' -->'
+    local bullet = parts[1]:match('^%[[xX]%] ') and '- [ ] ' or '- '
+    parts[1] = bullet .. parts[1] .. marker
+    for i = 2, #parts do parts[i] = '    ' .. parts[i] end
+    local row
+    local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+    for i, line in ipairs(lines) do
+      if vim.endswith(line, marker) then
+        assert(not row and vim.deep_equal(vim.list_slice(lines, i, i + #parts - 1), parts),
+          'Task marker or text changed; inspect the plan')
+        row = i
+      end
+    end
+    assert(not vim.bo[b].modified, 'Save or reconcile the plan draft in the owning editor and retry')
+    if not row then
+      assert(not record[2], 'Saved task marker is missing; inspect the plan')
+      row = section.row + 1
+      vim.api.nvim_buf_set_lines(b, section.row, section.row, false, parts)
+      vim.api.nvim_buf_call(b, function() vim.cmd('silent update') end)
+      assert(not vim.bo[b].modified, 'Editor could not save the task; inspect the plan draft')
+    end
+    saved = true
+    local _, owner = require('agent_config_sections').web(b, row)
+    assert(owner == section.key, 'Task section changed')
+    if not record[2] then persist('saved') end
+    assert(vim.env.AGENT_CONFIG_NO_LLM ~= '1', 'Open a model-enabled cockpit to delegate')
+    local delegate = require('agent_config_delegate')
+    local window = vim.api.nvim_get_current_win()
+    local target = delegate.route(b, row, row)
+    if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
+    assert(target, 'Section Planner unavailable')
+    assert(vim.wait(4000, function()
+      local c = target.acp_connection
+      return c and c:is_connected() and c.session_id ~= nil
+    end, 50), 'Section Planner unavailable; retry when connected')
+    local connection = target.acp_connection
+    local selection = { lines = vim.api.nvim_buf_get_lines(b, 0, -1, false),
+      start = { row - 1, 0 }, ['end'] = { row + #parts - 2, 0 }, kind = 'line',
+      source = request.source, server = vim.v.servername }
+    check_disk(b)
+    assert(not vim.bo[b].modified and vim.deep_equal(vim.list_slice(selection.lines, row, row + #parts - 1), parts),
+      'Plan changed during connection; retry')
+    local _, current_section = require('agent_config_sections').web(b, row)
+    assert(current_section == request.section, 'Task section changed')
+    local task = task_command('prepare', { request = selection })
+    assert(task.completion.id == id, 'Saved task identity changed')
+    local delivery = task_command('send', { request = selection, reviewed = task, confirmed = true })
+    assert(not delivery.continuations, 'Target already has an owner; review in the cockpit')
+    local context = require('agent_config_worker_notifications').context(target)
+    local prompt = delivery.content .. context .. '\nOwner request via Plan Web: delegate this saved task (' ..
+      id .. ') now using its section routing and permissions. Request text:\n' .. request.text
+    local entry = delegate.enqueue(target, prompt, connection.session_id)
+    entry.plan_targets, entry.selected_request = delivery.plan_targets, true
+    entry.claim = function() persist('sending') end
+    entry.complete = function(outcome)
+      assert(outcome.status == 'success', 'Planner did not confirm completion')
+      persist('delivered')
+      web_queue[id] = nil
+    end
+    web_queue[id] = { entry = entry, target = target, signature = signature }
+    return { id = id, status = 'Queued for Planner' }
+  end)
+  return vim.json.encode(ok and result or { id = id, code = 'unavailable',
+    error = (saved and ('Saved task ' .. id .. '. ') or '') .. tostring(result) })
+end
+
 function M.progress(encoded)
   local ok, result = pcall(function()
     local task = vim.json.decode(encoded)

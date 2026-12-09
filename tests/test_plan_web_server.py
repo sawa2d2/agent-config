@@ -5,6 +5,10 @@ import io
 import http.client
 import json
 import os
+import pty
+import shutil
+import subprocess
+import time
 from pathlib import Path
 import sys
 import tempfile
@@ -55,6 +59,65 @@ class Http(unittest.TestCase):
             self.assertEqual(self.request(method='GET', path='/../bin/agent-task')[0], 404)
             self.assertEqual(self.request(method='OPTIONS')[0], 501)
             call.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim required for owning-editor RPC')
+    def test_task_retry_uses_saved_marker_and_preserves_dirty_editor(self):
+        base = Path(self.directory.name)
+        note = base / 'plan.md'
+        note.write_text('## First\n## Second\n')
+        socket = str(base/'editor.sock')
+        root = Path(__file__).resolve().parents[1]
+        editor = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '--listen', socket,
+                                   '--cmd', 'lua vim.opt.rtp:prepend(vim.env.RUNTIME)', str(note)],
+                                  env=dict(os.environ, RUNTIME=str(root/'deploy/nvim'), XDG_STATE_HOME=str(base/'state'),
+                                           AGENT_CONFIG_NO_LLM='1'), stderr=subprocess.DEVNULL)
+        self.addCleanup(editor.wait, 5)
+        self.addCleanup(editor.terminate)
+        deadline = time.monotonic() + 5
+        while not Path(socket).exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        def editor_call(expr):
+            return subprocess.check_output(['nvim', '--server', socket, '--remote-expr', expr], text=True)
+        def post(**body):
+            status, result = self.request(json.dumps(body))
+            return status, json.loads(result)
+        self.assertEqual(post(op='sections')[0], 400)
+        self.server.editor = socket
+        # plan --web runs in a terminal. A graphical RPC client emits terminal
+        # controls on stdout instead of the JSON consumed by the HTTP handler.
+        master, terminal = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+        run = subprocess.run
+        with patch('agent_cockpit.subprocess.run', side_effect=lambda *args, **kw: run(*args, stdin=terminal, **kw)):
+            status, response = post(op='sections')
+        self.assertEqual(status, 200, response)
+        second = response['sections'][1]
+        data = dict(op='task', id='ab'*16, section=second['key'], text='First line\n日本語')
+        self.assertEqual(self.request(json.dumps(data), headers=dict(self.headers, Authorization='Bearer wrong'))[0], 401)
+        self.assertEqual(post(**dict(data, workspace='/other'))[0], 400)
+        editor_call("append(0, 'Unsaved draft')")
+        self.assertIn('draft', post(**data)[1]['error'])
+        self.assertEqual(note.read_text(), '## First\n## Second\n')
+        editor_call("execute('write')")
+        for attempt in range(2):
+            status, response = post(**data)
+            self.assertEqual(status, 503)
+            self.assertIn('Saved task', response['error'])
+            self.assertIn('model-enabled cockpit', response['error'])
+            self.assertEqual(note.read_text(), 'Unsaved draft\n## First\n## Second\n- First line <!-- agent-task:' +
+                             response['id'] + ' -->\n    日本語\n')
+        # A completed Planner turn can still leave a concrete delegation blocker.
+        identity = response['id']
+        state = base/'state'
+        receipt = next((state/'nvim/agent-config/web-requests').iterdir())
+        receipt.write_text(receipt.read_text().replace('saved\n', 'delivered\n'))
+        records = state/'agent-config/plan-tasks'
+        records.mkdir(parents=True)
+        (records/(identity + '.json')).write_text(json.dumps(dict(
+            id=identity, source=str(note), progress={'summary': 'Branch already exists'})))
+        with patch.dict(os.environ, XDG_STATE_HOME=str(state)):
+            self.assertEqual(post(**data), (200, dict(id=identity, status='Branch already exists')))
 
     def test_duplicate_headers(self):
         with patch.object(self.server, 'call') as call:

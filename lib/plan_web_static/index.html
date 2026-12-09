@@ -1,3 +1,36 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Plan Web</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
-<body><main><h1>Plan Web</h1><h2>Action Required</h2><form id="login"><label>Owner token<input id="token" type="password" autocomplete="off" required></label><button>Connect</button></form><p>HTTP is plaintext. Use only on a trusted LAN.</p><button id="refresh">Refresh</button><button id="logout">Forget token and drafts</button><p id="status" role="status"></p><label>Search requests<input id="search" type="search"></label><nav id="list" aria-label="Requests"></nav><section id="detail"></section></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Plan Web</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Plan Web</h1>
+  <form id="login">
+    <label>Owner token<input id="token" type="password" autocomplete="off" required></label>
+    <button>Connect</button>
+  </form>
+  <p>HTTP is plaintext. Use only on a trusted LAN.</p>
+  <button id="refresh">Refresh</button>
+  <button id="logout">Forget token and drafts</button>
+  <p id="status" role="status"></p>
+  <section id="tasks" hidden>
+    <h2>Request a task</h2>
+    <form id="task-form">
+      <label>Plan section<select id="section" required></select></label>
+      <label>Request text<textarea id="task-text" required></textarea></label>
+      <button id="task-submit">Submit task</button>
+    </form>
+    <p id="task-status" aria-live="polite"></p>
+  </section>
+  <h2>Action Required</h2>
+  <label>Search requests<input id="search" type="search"></label>
+  <nav id="list" aria-label="Requests"></nav>
+  <section id="detail"></section>
+</main>
+</body>
+</html>

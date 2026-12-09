@@ -1,1 +1,18 @@
 :root{font-family:system-ui,sans-serif;color-scheme:light dark}body{margin:0}main{max-width:52rem;margin:auto;padding:1rem}button,input,textarea{font:inherit;padding:.7rem;box-sizing:border-box}button{cursor:pointer;margin:.3rem .3rem .3rem 0;min-height:44px;max-width:100%;overflow-wrap:anywhere}button:disabled{cursor:default}input,textarea{display:block;width:100%;margin:.4rem 0}nav button{display:block;width:100%;text-align:left}section{border-top:1px solid gray;margin-top:1rem}p,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{padding:1rem;border:1px solid gray}label{display:block}textarea{min-height:8rem}
+select{display:block;box-sizing:border-box;width:100%;font:inherit;padding:.7rem;margin:.4rem 0 1rem}#tasks button{width:100%}
+#tasks {
+  padding: clamp(.875rem, 3vw, 1.4rem);
+  border: 1px solid GrayText;
+  border-radius: .75rem;
+}
+#tasks h2 { margin-top: 0; }
+#task-form textarea { resize: vertical; }
+#task-submit {
+  background: #205b99;
+  border: 0;
+  border-radius: .4rem;
+  color: white;
+  font-weight: 600;
+}
+#task-submit:disabled { opacity: .65; }
+#task-status:empty { display: none; }

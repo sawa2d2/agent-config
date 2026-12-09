@@ -172,8 +172,16 @@ def main():
             return 0
         if action in ("migrate-history", "reconcile-worker", "complete-worker", "bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):
             return plan_completion.command(action, sys.argv[2:])
-        if action == "edit" and sys.argv[2:] in ([], ["--no-llm"]):
-            return edit(no_llm="--no-llm" in sys.argv[2:])
+        if action == "edit":
+            import argparse
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--web", action="store_true")
+            parser.add_argument("--no-llm", action="store_true")
+            parser.add_argument("--host", default="127.0.0.1")
+            parser.add_argument("--bind", default="127.0.0.1")
+            parser.add_argument("--port", type=int, default=8765)
+            args = parser.parse_args(sys.argv[2:])
+            return edit(args.no_llm, args if args.web else None)
         require(action in ("prepare", "send") and len(sys.argv) == 2,
                 "Usage: agent-task actions-status | action-web --workspace PATH | action-popup --workspace PATH --json | plan-web | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [gfinish arguments]")
         data = json.load(sys.stdin)
