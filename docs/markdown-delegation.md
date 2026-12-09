@@ -671,12 +671,16 @@ workspace resume, not pane pairing/paste or `AGENT_CONFIG_DELEGATE_AGENT` settin
 ## Action Required
 
 Plan Web lists **Action Required** across all exact origins in its configured
-workspace. The cockpit no longer opens Action Required or Worker logs panes.
+workspace. The default cockpit layout hides the Action Required and Worker logs panes.
 Recorded actions, origin creation, worker history, notifications, the existing
 continuation watcher and user drafts are retained. The opt-in legacy editor
-renderer remains available to internal callers; Web is the supported interface.
+renderer opens with `:CockpitActions` in an OCP chat tab. Its **[Prompt]** rows
+show live CodeCompanion permission requests and questions. Select a row and
+press Enter or `a` to choose from that prompt. Dismissing the picker leaves the
+request open. Choosing Cancel, Skip, View or a custom answer uses the chat's
+own handler. These editor-local prompts expire with the request or chat.
 
-Only explicitly registered user actions appear: merge approval, genuinely additional
+Persisted entries cover merge approval, genuinely additional
 permission, specification/design decisions, real user verification, and human-only
 manual operations. Each entry starts with `MM:DD-HH:mm[category]from`: local registration time,
 short display category (`Merge`, `Permit`, `Decide`, `Verify`, `Manual`, right-padded to width 6),

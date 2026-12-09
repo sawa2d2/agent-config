@@ -171,6 +171,14 @@ for line in sys.stdin:
         with open(output, 'w') as stream:
             json.dump(text, stream)
         os.replace(output, os.environ['TASK_LOG'])
+        if scenario == 'actions' and text == 'Exercise fixture permission':
+            permission = dict(sessionId=session_id, toolCall=dict(toolCallId='wire-1', kind='execute', title='Wire permission'),
+                              options=[dict(kind='allow_once', optionId='allow-88', name='Allow once'),
+                                       dict(kind='reject_once', optionId='deny-31', name='Deny once')])
+            print(json.dumps(dict(jsonrpc='2.0', method='session/request_permission', id=987, params=permission)), flush=True)
+            reply = json.loads(next(sys.stdin))
+            assert reply == dict(jsonrpc='2.0', id=987, result=dict(outcome=dict(outcome='selected', optionId='deny-31')))
+            Path(os.environ['TASK_BASE'], 'wire-permission').write_text(json.dumps(reply))
         if scenario == 'plan-scope':
             sys.path.insert(0, os.environ['TASK_ROOT'] + '/tests')
             from plan_scope_acp import probe

@@ -1,18 +1,13 @@
 -- Real CLI claims and ACP delivery; UI callbacks represent actual human choices.
 local api = vim.api
 local module = require('agent_config_delegate')
-local open = module.open
-module.open = function(...)
-  local target = open(...)
-  require('agent_config_actions').watch(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, target.ui.winnr)
-  return target
-end
 local origins = require('agent_config_progress')
 local first = module.open()
 local function wait(test) assert(vim.wait(7000, test, 20), 'Choice condition timed out') end
 wait(function() return first.acp_connection:is_connected() end)
 local second = assert(module.new())
 wait(function() return second.acp_connection:is_connected() end)
+vim.cmd.CockpitActions()
 local origin = origins.origin(first)
 local buffer, window
 for _, win in ipairs(api.nvim_tabpage_list_wins(second._cockpit.tab)) do
@@ -169,3 +164,5 @@ end
 vim.ui.select, vim.ui.input = ui_select, ui_input
 assert(#prompts() == 9)
 assert(#vim.fn.glob(vim.env.AGENT_APPROVAL_DIR .. '/*', false, true) == 0)
+
+dofile(vim.env.TASK_ROOT .. '/tests/ocp_prompt_choices.lua')(first, second, buffer, window)

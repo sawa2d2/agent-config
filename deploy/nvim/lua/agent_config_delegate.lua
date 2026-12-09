@@ -525,6 +525,7 @@ function M.open(fresh, section_key, resume_origin)
     callbacks = { on_created = { function(created)
       created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
         label = serial == 1 and 'Default' or nil }
+      require('agent_config_prompt_choices').install()
       require('agent_config_steering').watch_approval(created)
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1, resume_origin)
       local submit = created.submit
@@ -678,6 +679,10 @@ function M.open(fresh, section_key, resume_origin)
   vim.o.tabline = '%!v:lua.AgentCockpitTabline()'
   if vim.fn.exists(':CockpitNew') == 0 then
     vim.api.nvim_create_user_command('CockpitNew', M.new, {})
+    vim.api.nvim_create_user_command('CockpitActions', function()
+      local target = active()
+      if target then vim.api.nvim_set_current_win(require('agent_config_actions').watch(workspace, target.ui.winnr)) end
+    end, {})
     vim.api.nvim_create_user_command('CockpitQueue', M.queue, {})
     vim.api.nvim_create_user_command('CockpitScope', function(opts) M.scope(opts.args) end,
       { nargs = '?', complete = function() return { 'chat' } end })

@@ -28,8 +28,9 @@ function M.watch(workspace, editor)
     api.nvim_win_set_height(window, 12 + vim.fn.getwininfo(window)[1].winbar)
     vim.wo[window].number, vim.wo[window].relativenumber = false, false
     vim.wo[window].wrap = true
+    return window
   end
-  if shared and api.nvim_buf_is_valid(shared) then display(shared); return end
+  if shared and api.nvim_buf_is_valid(shared) then return display(shared) end
   local buffer = api.nvim_create_buf(false, true)
   shared = buffer
   vim.bo[buffer].bufhidden = 'hide'
@@ -37,7 +38,7 @@ function M.watch(workspace, editor)
   vim.bo[buffer].modifiable = false
   vim.b[buffer].agent_config_human_only = true
   vim.b[buffer].agent_config_actions = true
-  display(buffer)
+  local action_window = display(buffer)
   local rows, busy, stopped = {}, false, false
   local selection = api.nvim_create_namespace('agent_config_actions_selection')
   local function highlight()
@@ -90,6 +91,7 @@ function M.watch(workspace, editor)
   local function reply(selected)
     local item = selected or rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
+    if item.chat then return require('agent_config_prompt_choices').select(item) end
     if item.execution and item.execution ~= vim.NIL then
       if item.delivery and not deferred(item) then return end
       if item.category == 'manual' or item.category == 'decision' or item.category == 'verification' then
@@ -172,6 +174,7 @@ function M.watch(workspace, editor)
   vim.keymap.set('n', '<Space>', function()
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
+    if item.chat then return end
     local result = vim.system({ 'agent-task', 'action' }, { text = true,
       stdin = vim.json.encode({ op = 'jump', origin = item.origin, id = item.id, worker = item.worker }),
     }):wait()
@@ -189,6 +192,14 @@ function M.watch(workspace, editor)
   render = function(items)
     current_items = items
     local lines, mapped = {}, {}
+    for _, item in ipairs(require('agent_config_prompt_choices').items()) do
+      local first = #lines + 1
+      table.insert(lines, '[Prompt] ' .. (item.chat._cockpit.label or item.chat.title or ('Chat ' .. item.chat._cockpit.number)))
+      vim.list_extend(lines, vim.split(item.title, '\n', { plain = true }))
+      table.insert(lines, 'Enter: choose a response')
+      for row = first, #lines do mapped[row] = item end
+      table.insert(lines, '')
+    end
     for _, item in ipairs(items) do
       if (item.delivery ~= 'sent' or deferred(item)) and not (delivered[item.origin .. '/' .. item.id] and
           vim.deep_equal(delivered[item.origin .. '/' .. item.id], item.reply)) then
@@ -273,6 +284,7 @@ function M.watch(workspace, editor)
   M._refresh = refresh
   show({ 'Loading actions...' })
   timer:start(0, 3000, vim.schedule_wrap(refresh))
+  return action_window
 end
 
 return M
