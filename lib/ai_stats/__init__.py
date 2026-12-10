@@ -277,6 +277,9 @@ def print_profile(sessions, args, backend):
             row.update(id=key, project=session["project"],
                        session_start=session["start"].isoformat(),
                        parent_thread_id=session.get("parent_thread_id"))
+            row.update(continuation_count_scope="whole_session", **{
+                name: session[name] for name in ("continuation_messages",
+                    "continuation_repeated_target_evidence", "continuation_unparsed_evidence")})
         row["per_req"] = row["weighted"] / n if row["weighted"] is not None else None
         row["excess"] = row["weighted"] - n * args.baseline if row["weighted"] is not None else None
         rows.append(row)
@@ -292,4 +295,8 @@ def print_profile(sessions, args, backend):
                   "sessions=" + str(row["sessions"]),
                   " ".join(k + "=" + backend.display(row[k]) for k in
                            ("weighted", "per_req", "excess", "uncached", "cache_read", "output", "reasoning")),
-                  "models=" + ",".join(row["models"]), row.get("project", ""))
+                  "models=" + ",".join(row["models"]), row.get("project", ""),
+                  *([" ".join(k + "=" + str(row[k]) for k in
+                              ("continuation_count_scope", "continuation_messages",
+                               "continuation_repeated_target_evidence", "continuation_unparsed_evidence"))]
+                    if not args.hourly else []))

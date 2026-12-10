@@ -67,6 +67,8 @@ local function presentation(chat)
     end
   end
   chat:add_callback('on_submitted', function()
+    if chat._cockpit.explicit_prompt then chat._cockpit.session_attention = nil end
+    chat._cockpit.session_state = 'Working'
     activity = 'Thinking...'
     if not timer then
       timer = vim.uv.new_timer()
@@ -80,9 +82,26 @@ local function presentation(chat)
   vim.api.nvim_create_autocmd('User', {
     group = group,
     pattern = { 'CodeCompanionRequestStreaming', 'CodeCompanionRequestFinished',
-      'CodeCompanionChatDone', 'CodeCompanionChatStopped', 'CodeCompanionChatCleared' },
+      'CodeCompanionChatDone', 'CodeCompanionChatStopped', 'CodeCompanionChatCleared',
+      'CodeCompanionToolApprovalRequested', 'CodeCompanionToolApprovalFinished' },
     callback = function(event)
       if not event.data or event.data.bufnr ~= chat.bufnr then return end
+      if event.match == 'CodeCompanionChatCleared' then
+        chat._cockpit.session_state = nil
+        chat._cockpit.session_attention = nil
+      elseif event.match == 'CodeCompanionToolApprovalRequested' then
+        chat._cockpit.session_state = 'Waiting'
+        chat._cockpit.session_attention = true
+      elseif event.match == 'CodeCompanionToolApprovalFinished' or event.match == 'CodeCompanionRequestStreaming' then
+        chat._cockpit.session_state = 'Working'
+      elseif event.match == 'CodeCompanionChatDone' or event.match == 'CodeCompanionChatStopped' then
+        chat._cockpit.session_state = 'Done'
+        chat._cockpit.session_attention = true
+      end
+      if event.match == 'CodeCompanionToolApprovalRequested' or event.match == 'CodeCompanionToolApprovalFinished' then
+        vim.cmd('redrawtabline')
+        return
+      end
       activity = event.match == 'CodeCompanionRequestStreaming' and 'Processing...' or ''
       if activity == '' and timer then
         timer:stop(); timer:close(); timer = nil

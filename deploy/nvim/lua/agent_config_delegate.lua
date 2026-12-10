@@ -57,7 +57,11 @@ function M.tabline()
       local name = (target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number))
       name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
       local selected = tab == vim.api.nvim_get_current_tabpage()
-      table.insert(labels, '%' .. index .. 'T%#' .. (selected and 'TabLineSel' or 'AgentCockpitTab') .. '# ' ..
+      local state = target._cockpit.session_state
+      if state == 'Working' and target._cockpit.session_attention then state = 'Attention' end
+      local highlight = state and ('AgentCockpit' .. state .. (selected and 'Sel' or ''))
+        or (selected and 'TabLineSel' or 'AgentCockpitTab')
+      table.insert(labels, '%' .. index .. 'T%#' .. highlight .. '# ' ..
         name .. (target._cockpit.spinner and (' ' .. target._cockpit.spinner) or '') ..
         ' %T')
     end
@@ -340,6 +344,7 @@ function M.queue_send_now(target)
       failed(target, entry, 'ACP identity changed during steering; delivery uncertain'); return
     end
     if result and result.outcome == 'injected' then
+      state.session_attention = nil
       for i, queued in ipairs(state.queue) do
         if queued == entry then table.remove(state.queue, i); break end
       end
@@ -592,7 +597,10 @@ function M.open(fresh, section_key, resume_origin)
           notify('Plan scope: ' .. table.concat(targets, ', ') .. '; :CockpitScope chat ends this scope when idle')
         end
         self._cockpit.execution = { origin = owner, token = lease.token }
+        self._cockpit.explicit_prompt = (entry and entry.user_message) or
+          (not (opts and opts.auto_submit) and not (opts and opts.cockpit_control))
         local sent, result = pcall(submit, self, opts)
+        self._cockpit.explicit_prompt = nil
         if not sent or not self.current_request then
           handoff.call(vim.tbl_extend('force', self._cockpit.execution, { op = 'release' }))
           self._cockpit.execution = nil
@@ -671,6 +679,14 @@ function M.open(fresh, section_key, resume_origin)
     local inactive = vim.api.nvim_get_hl(0, { name = 'TabLine', link = false })
     inactive.bg = 0xbcbcbc
     vim.api.nvim_set_hl(0, 'AgentCockpitTab', inactive)
+    for state, fg in pairs({ Working = 0x006b24, Waiting = 0x9b5200, Done = 0x2356a0, Attention = 0x9b5200 }) do
+      for _, selected in ipairs({ false, true }) do
+        local base = vim.api.nvim_get_hl(0, { name = selected and 'TabLineSel' or 'AgentCockpitTab', link = false })
+        base.fg = selected and ({ Working = 0x8aff9e, Waiting = 0xffcf70, Done = 0x9bc9ff, Attention = 0xffcf70 })[state] or fg
+        base.bold = true
+        vim.api.nvim_set_hl(0, 'AgentCockpit' .. state .. (selected and 'Sel' or ''), base)
+      end
+    end
   end
   colors()
   local group = vim.api.nvim_create_augroup('AgentCockpitTabs', { clear = true })

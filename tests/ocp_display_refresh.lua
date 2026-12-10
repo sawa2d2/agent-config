@@ -18,10 +18,10 @@ if vim.env.OCP_DISPLAY_MEMORY == '1' then
   lines = {}
   for i = 1, 3500 do lines[i] = string.rep('x', 1000) end
 end
-local item = { title = 'Review', category = 'decision', request = 'Choose format\nCSV or JSON',
+local item = { id = 'review', origin = '/origin.json', title = 'Review', category = 'decision', request = 'Choose format\nCSV or JSON',
   destination = { adapter = 'codex', session = 'reply' },
   reply = { target = '/origin.json', content = 'Choose CSV\nKeep headers' } }
-local other = { title = 'Verify', category = 'verification', request = 'Check export\nExpect headers',
+local other = { id = 'verify', origin = '/origin.json', title = 'Verify', category = 'verification', request = 'Check export\nExpect headers',
   destination = { adapter = 'codex', session = 'other' } }
 local items = { item, other }
 local requests = 0
@@ -40,6 +40,7 @@ api.nvim_buf_set_lines(composer, 0, -1, false, { 'Unsent composer draft' })
 local undo = { vim.bo[notes].undolevels, vim.bo[composer].undolevels }
 local close
 progress.watch({ bufnr = composer, ui = { winnr = api.nvim_get_current_win() },
+  _cockpit = { editor = editor },
   adapter = { name = 'codex' }, acp_connection = { session_id = 'test' },
   add_callback = function(_, event, callback) assert(event == 'on_closed'); close = callback end })
 require('agent_config_actions').watch('/workspace', editor)
