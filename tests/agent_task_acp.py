@@ -22,7 +22,10 @@ session_id = 'previous'
 model, effort = 'gpt-6.1', 'high'
 available_models = ('gpt-6.1', 'gpt-6.2-sol', 'gpt-6.2-astra') if agent == 'codex' else ('fixture-model',)
 model_option = 'model' if agent == 'codex' else 'provider-model'
+effort_option = 'effort' if agent in ('claude', 'claude_code') else 'reasoning_effort'
 available_efforts = ('low', 'medium', 'high')
+if effort_option == 'effort':
+    available_efforts += ('default', 'xhigh', 'max')
 sessions_file = os.environ['TASK_BASE'] + '/section-sessions'
 def section_sessions():
     return json.load(open(sessions_file)) if os.path.exists(sessions_file) else []
@@ -142,19 +145,21 @@ for line in sys.stdin:
     elif method == 'session/set_config_option':
         assert params['sessionId'] == session_id
         # Like codex-acp 2.8.0, reject values absent from the model listing.
-        if scenario == 'model-failure' or (params['configId'] == model_option and params['value'] not in available_models):
+        if params['configId'] == model_option and (scenario == 'model-failure' or params['value'] not in available_models):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32602, message='Unsupported model'))), flush=True)
             continue
         if params['configId'] == model_option:
             model = params['value']
         else:
-            assert params['configId'] == 'reasoning_effort'
-            assert params['value'] in available_efforts
+            assert params['configId'] == effort_option
+            if params['value'] not in available_efforts:
+                print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32602, message='Unsupported effort'))), flush=True)
+                continue
             effort = params['value']
         result = dict(configOptions=[
             dict(id=model_option, category='model', type='select', name='Model', currentValue=model,
                  options=[dict(value=value, name=value) for value in available_models]),
-            dict(id='reasoning_effort', category='thought_level', type='select', name='Reasoning effort',
+            dict(id=effort_option, category='thought_level', type='select', name='Reasoning effort',
                  currentValue=effort, options=[dict(value=value, name=value) for value in available_efforts])])
     elif method == 'session/prompt':
         if agent == 'codex':

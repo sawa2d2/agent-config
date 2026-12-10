@@ -140,8 +140,11 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       local option = self:_find_config_option('model')
       table.insert(options, { option and option.id or 'model', model })
     end
+    local effort = vim.env.AGENT_CONFIG_ACP_PLANNER_EFFORT
     if chat.adapter.name == 'codex' then
       table.insert(options, { 'reasoning_effort', 'medium' })
+    elseif chat.adapter.name == 'claude_code' and effort and effort ~= '' then
+      table.insert(options, { 'effort', effort })
     end
     for _, option in ipairs(options) do
       local result = self:send_rpc_request(self.METHODS.SESSION_SET_CONFIG_OPTION, {
@@ -149,6 +152,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       })
       if not result then
         local detail = chat.adapter.name == 'codex' and ' with medium reasoning' or ''
+        if option[1] == 'effort' then detail = ' with effort ' .. effort end
         return false, 'Cannot configure ' .. chat.adapter.formatted_name .. ' Planner model ' ..
           (adapter == chat.adapter.name and model or '(adapter default)') .. detail
       end

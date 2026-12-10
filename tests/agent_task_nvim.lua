@@ -121,7 +121,11 @@ assert(chat.adapter.name == expected, chat.adapter.name)
 if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failure' or vim.env.ACP_SCENARIO == 'model-failure' then
   local diagnostic = 'no fallback'
   if vim.env.ACP_SCENARIO == 'model-failure' then
-    diagnostic = 'Cannot configure Codex Planner model ' .. model .. ' with medium reasoning'
+    if expected == 'claude_code' then
+      diagnostic = 'Cannot configure ' .. chat.adapter.formatted_name .. ' Planner model (adapter default) with effort unsupported'
+    else
+      diagnostic = 'Cannot configure Codex Planner model ' .. model .. ' with medium reasoning'
+    end
   end
   wait_for(function()
     for _, message in ipairs(messages) do

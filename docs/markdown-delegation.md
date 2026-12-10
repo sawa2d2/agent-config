@@ -449,8 +449,12 @@ and set the Worker selector independently.
 
 The Planner uses CodeCompanion and the selected ACP adapter (Codex uses
 `codex-acp`). On session creation, load, and reset it applies any explicit
-model through ACP. Codex also sets medium reasoning. An unsupported explicit
-setting produces a configuration error. Restored conversations keep their
+model through ACP. For a Claude Planner, export
+`AGENT_CONFIG_ACP_PLANNER_EFFORT=xhigh` to apply effort after model selection.
+An unset or empty value leaves Claude's effort unchanged. With Opus,
+`claude-agent-acp` 0.84.0 accepts `default`, `low`, `medium`, `high`, `xhigh`,
+and `max`. Codex also sets medium reasoning. An unsupported explicit setting
+produces a configuration error. Restored conversations keep their
 original adapter.
 
 For new branch and directory Workers, the Worker selector chooses

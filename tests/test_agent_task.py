@@ -37,6 +37,7 @@ class Tasks(unittest.TestCase):
                         XDG_STATE_HOME=str(self.base / 'state'), AGENT_CONFIG_ACP_WORKER_MODEL='codex',
                         TMUX='fake', TMUX_PANE='%1', TASK_ROOT=str(ROOT), TASK_BASE=str(self.base),
                         TASK_LOG=str(self.base / 'sent'), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace))
+        self.env.pop('AGENT_CONFIG_ACP_PLANNER_EFFORT', None)
         self.script('tmux', """
 a = sys.argv[1:]
 with open(os.environ['TASK_BASE'] + '/tmux.log', 'a') as stream:
@@ -312,9 +313,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
 
     def test_codex_orchestrator_model(self):
         self.env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'claude'
+        self.env['AGENT_CONFIG_ACP_PLANNER_EFFORT'] = 'xhigh'
         self.headless_nvim([('codex', case) for case in ('new', 'model-resume', 'reset', 'model-failure')] +
                            [(agent, case) for agent in ('bob', 'claude') for case in ('new', 'model-resume')] +
-                           [(None, 'new')])
+                           [('claude', 'reset'), ('claude', 'model-failure'), (None, 'new')])
 
     def test_edit_opens_cockpit_after_session_restore(self):
         if not PLUGIN.is_dir():
@@ -740,6 +742,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous', 'release-second'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
+                if choice == 'claude' and scenario == 'model-failure':
+                    selected_env['AGENT_CONFIG_ACP_PLANNER_EFFORT'] = 'unsupported'
                 if scenario == 'next-message':
                     selected_env['AGENT_APPROVAL_DIR'] = str(self.base / ('approval-' + choice))
                 if not scenario.startswith('restart-'):
@@ -795,6 +799,12 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     expected = []
                     if scenario == 'model-resume':
                         expected.append(dict(sessionId='previous', configId='provider-model', value='fixture-model'))
+                    effort = selected_env.get('AGENT_CONFIG_ACP_PLANNER_EFFORT')
+                    if choice in ('claude', 'claude_code') and effort:
+                        sessions = {'new': ['first'], 'model-resume': ['previous'], 'reset': ['previous', 'fresh'],
+                                    'model-failure': ['previous']}
+                        expected.extend(dict(sessionId=session, configId='effort', value=effort)
+                                        for session in sessions[scenario])
                     self.assertEqual(settings, expected)
                 if scenario == 'plan-scope':
                     self.assertEqual(methods.count('session/prompt'), 11)
