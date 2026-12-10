@@ -210,6 +210,30 @@ function M.check(module, first, keys, wait_for)
       'Every native tab must have a cockpit tabline entry')
   end
   check_tabline(targets)
+  local function event(target, name)
+    api.nvim_exec_autocmds('User', { pattern = name, data = { bufnr = target.bufnr } })
+  end
+  local function state(target, expected)
+    local number = api.nvim_tabpage_get_number(target._cockpit.tab)
+    local label = assert(module.tabline():match('%%' .. number .. 'T(.-)%%T'))
+    assert(label:find('%%#AgentCockpit' .. expected .. '#'), label)
+  end
+  event(first, 'CodeCompanionRequestStreaming')
+  state(first, 'Working')
+  event(first, 'CodeCompanionToolApprovalRequested')
+  state(first, 'Waiting')
+  assert(not module.tabline():match('%%' .. api.nvim_tabpage_get_number(targets[2]._cockpit.tab) .. 'T%%#AgentCockpitWaiting#'))
+  event(first, 'CodeCompanionToolApprovalFinished')
+  state(first, 'Attention')
+  assert(first._cockpit.session_state == 'Working', 'Resumed work retains its actual state')
+  assert(not targets[2]._cockpit.session_attention, 'Attention is isolated to the originating tab')
+  event(first, 'CodeCompanionChatStopped')
+  state(first, 'Done')
+  event(first, 'CodeCompanionRequestStreaming')
+  state(first, 'Attention')
+  event(first, 'CodeCompanionChatCleared')
+  assert(first._cockpit.session_state == nil, 'Clearing the conversation removes the previous state')
+  check_tabline(targets)
   -- Queue, recovery and continuation diagnostics belong in :CockpitQueue.
   local state = first._cockpit
   local queue, recovered, continuation, spinner = state.queue, state.recovered_workers, state.continuation, state.spinner

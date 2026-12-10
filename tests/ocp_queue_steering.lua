@@ -24,8 +24,10 @@ return function(module, chat, wait, messages)
     return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')).plan_targets
   end
   -- A normally queued prompt must retain ownership even with steering behind it.
+  api.nvim_exec_autocmds('User', { pattern = 'CodeCompanionChatStopped', data = { bufnr = chat.bufnr } })
   module.enqueue(chat, 'Initial request', chat.acp_connection.session_id)
   wait(function() return chat.current_request and #events('session/prompt') == 1 end)
+  assert(chat._cockpit.session_attention, 'A system prompt must retain attention')
   if case == 'steering-injected' then
     assert(lease_targets() == vim.NIL, 'System request must not inherit human plan scope')
   end
@@ -95,6 +97,7 @@ return function(module, chat, wait, messages)
   assert(#steers == 1)
   assert(steers[1].params.prompt[1].text == entry.content)
   if case == 'steering-injected' then
+    assert(not chat._cockpit.session_attention, 'A successfully injected user prompt clears attention')
     assert(vim.deep_equal(lease_targets(), selected), 'Injected Me lost the selected plan target')
   end
   if case == 'steering-idle' then
