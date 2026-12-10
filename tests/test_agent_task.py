@@ -350,7 +350,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
-                   TASK_REPO=str(self.repo), TASK_SESSION=str(session), ACP_SCENARIO='restart-resume')
+                   TASK_REPO=str(self.repo), TASK_SESSION=str(session), ACP_SCENARIO='restart-resume',
+                   ACP_LOAD_LATE_HISTORY='1')
         env.pop('TMUX', None)
         env.pop('TMUX_PANE', None)
         for restore in ('0', '1', 'plain', 'zero', 'fresh'):
@@ -742,6 +743,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 for marker in ('closed', 'sent', 'cancelled', 'terminal', 'continue-1', 'continue-2', 'release-previous', 'release-second'):
                     (self.base/marker).unlink(missing_ok=True)
                 selected_env = dict(env, ACP_SCENARIO=scenario)
+                if choice == 'bob' and scenario == 'resume':
+                    selected_env['ACP_LOAD_LATE_HISTORY'] = '1'
                 if choice == 'claude' and scenario == 'model-failure':
                     selected_env['AGENT_CONFIG_ACP_PLANNER_EFFORT'] = 'unsupported'
                 if scenario == 'next-message':

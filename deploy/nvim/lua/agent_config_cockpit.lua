@@ -162,6 +162,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   end
   -- Observe the actual ACP write boundary, not queue/claim bookkeeping.
   local establishment_request, prompt_request
+  local loading_session_id, loading_update_matches, last_load_update
   local write_message = connection.write_message
   function connection:write_message(data)
     local ok, message = pcall(vim.json.decode, data)
@@ -182,6 +183,9 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   local handle_rpc = connection.handle_rpc_message
   function connection:handle_rpc_message(line)
     local ok, message = pcall(vim.json.decode, line)
+    loading_update_matches = ok and loading_session_id and message.method == 'session/update' and
+      type(message.params) == 'table' and message.params.sessionId == loading_session_id
+    if loading_update_matches then last_load_update = vim.uv.hrtime() end
     if ok and establishment_request and establishment_request.id ~= nil and
         establishment_request.id == message.id and
         type(message.error) == 'table' then
@@ -212,7 +216,9 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       entry.transport_finished = true
       self._agent_config_transport_entry = nil
     end
-    return handle_rpc(self, line)
+    local result = handle_rpc(self, line)
+    loading_update_matches = nil
+    return result
   end
   require('agent_config_recovery').attach(chat, connection)
   require('agent_config_usage').attach(chat, refresh_usage)
@@ -314,14 +320,26 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     local updates = {}
     if latest then
       params.sessionId = latest.sessionId
+      loading_session_id = latest.sessionId
       self._loading_session = true
-      self._on_session_update = function(update) table.insert(updates, update) end
+      self._on_session_update = function(update)
+        if loading_update_matches then table.insert(updates, update) end
+      end
     end
     establishment_request = { method = latest and self.METHODS.SESSION_LOAD or self.METHODS.SESSION_NEW }
     local result = self:send_rpc_request(establishment_request.method, params)
     local detail = establishment_request.error
     establishment_request = nil
+    if result and latest then
+      -- Some agents send the load response before replaying history.
+      local started = vim.uv.hrtime()
+      last_load_update = started
+      vim.wait(self.adapter_modified.defaults.timeout or 20000, function()
+        return vim.uv.hrtime() - last_load_update >= 300 * 1e6
+      end, 10)
+    end
     self._loading_session, self._on_session_update = nil, nil
+    loading_session_id, last_load_update = nil, nil
     if not result or (not latest and not result.sessionId) then
       self.session_id = nil
       return fail('ACP workspace resume/start failed; no fallback or automatic resend' ..

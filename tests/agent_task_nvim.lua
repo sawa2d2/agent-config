@@ -1081,7 +1081,8 @@ if scenario:find('auto-send', 1, true) == 1 then
   wait_for(function() return not chat.current_request end)
   assert(not preview(), 'Default submission must skip the confirmation buffer')
   local logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
-  assert(logged:sub(-#'日本語') == '日本語', 'Send exactly the selected text')
+  assert(logged:find('Selected text:\n日本語\n\nOCP worker notification origin:', 1, true),
+    'Send exactly the selected text')
   assert(vim.deep_equal(vim.api.nvim_buf_get_lines(original, 0, -1, false), original_lines))
   assert(vim.fn.getreg('"') == 'register stays' and vim.fn.getreg('a') == 'named register stays')
   vim.cmd('qa!')

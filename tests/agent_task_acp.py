@@ -128,6 +128,12 @@ for line in sys.stdin:
             session_id = params['sessionId']
         assert params['sessionId'] == session_id
         assert params['cwd'] == os.environ['AGENT_CONFIG_DELEGATE_WORKSPACE']
+        late_history = os.environ.get('ACP_LOAD_LATE_HISTORY') == '1'
+        if late_history:
+            print(json.dumps(dict(jsonrpc='2.0', id=request['id'], result={})), flush=True)
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                sessionId=session_id, update=dict(sessionUpdate='available_commands_update', availableCommands=[])))), flush=True)
+            time.sleep(0.05)
         for kind, text in (('user_message_chunk', 'Previous workspace question'),
                            ('agent_message_chunk', 'Previous workspace answer')):
             if scenario.startswith('restart-'): text += ' ' + session_id
@@ -138,6 +144,8 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='usage_update', used=123, size=1000,
                     cost=dict(amount=0.25, currency='USD'))))), flush=True)
+        if late_history:
+            continue
         result = {}
         if scenario == 'model-resume' and agent != 'codex':
             result['configOptions'] = [dict(id=model_option, category='model', type='select', name='Model',
