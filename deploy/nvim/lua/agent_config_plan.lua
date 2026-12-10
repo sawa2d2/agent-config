@@ -433,10 +433,13 @@ function M.manual_visual()
     if vim.bo[b].modified or vim.bo[done].modified then error('Manual completion pending: plan/done have unsaved edits; explicitly save and retry') end
     check_disk(b)
     check_disk(done)
-    if vim.fn.confirm('Manually complete this task and its children?\n' .. lines[task.start + 1], '&Yes\n&No', 1) ~= 1 then return end
+    local choice = vim.fn.confirm('Choose the outcome for this task and its children:\n' .. lines[task.start + 1],
+      '&Success\n&Ended unresolved\n&Cancel', 3)
+    if choice ~= 1 and choice ~= 2 then return end
+    local outcome = choice == 1 and 'success' or 'ended_unresolved'
     M.mark(request, task)
     vim.system({ 'agent-task', 'manual-complete' }, {
-      text = true, stdin = vim.json.encode({ task = task, confirmed = true }),
+      text = true, stdin = vim.json.encode({ task = task, confirmed = true, outcome = outcome }),
     }, function(result)
       vim.schedule(function()
         vim.notify(result.code == 0 and 'Manual completion finished' or
@@ -462,7 +465,7 @@ function M.complete(encoded)
     end
     local original_plan, original_done = content(plan), content(done)
     local process = vim.system({ 'agent-task', 'archive' }, {
-      text = true, stdin = vim.json.encode({ id = task.id, plan = original_plan, done = original_done }),
+      text = true, stdin = vim.json.encode({ id = task.id, plan = original_plan, done = original_done, outcome = task.manual_close and task.outcome or nil }),
     }):wait()
     local changed = vim.json.decode(process.stdout)
     if process.code ~= 0 then error(changed.error or process.stderr) end

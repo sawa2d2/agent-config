@@ -13,15 +13,15 @@ vim.opt.runtimepath:prepend(vim.env.PLAN_TEST_ROOT .. '/deploy/nvim')
 local root = vim.env.PLAN_TEST_DIRECTORY
 local plan, done = root .. '/plan.md', root .. '/done.md'
 local original = { '# Tasks', '- first', '  details', '  - child', '- neighbor' }
-local notices, confirmations, accept = {}, 0, true
+local notices, confirmations, answer = {}, 0, 1
 local real_confirm = vim.fn.confirm
 vim.notify = function(message) notices[#notices + 1] = message end
 local function stub_confirm(message, choices, default)
   confirmations = confirmations + 1
   assert(message:find('first', 1, true), message)
-  assert(choices == '&Yes\n&No', 'Confirmation must offer Yes/No')
-  assert(default == 1, 'Default must complete')
-  return accept and 1 or 2
+  assert(choices == '&Success\n&Ended unresolved\n&Cancel', 'Confirmation must offer outcomes and cancel')
+  assert(default == 3, 'Default must cancel')
+  return answer
 end
 local function keys(value)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(value, true, false, true), 'xt', false)
@@ -50,21 +50,29 @@ end
 if vim.g.manual_completion_test_ui then
   vim.fn.confirm = function(message, choices, default)
     local answer = real_confirm(message, choices, default)
-    assert(choices == '&Yes\n&No', 'Confirmation must offer Yes/No')
-    assert(default == 1, 'Default must complete')
+    assert(choices == '&Success\n&Ended unresolved\n&Cancel', 'Confirmation must offer outcomes and cancel')
+    assert(default == 3, 'Default must cancel')
     return answer
   end
-  for _, reply in ipairs({ 'n', '<Esc>', '<CR>' }) do
+  for _, reply in ipairs({ 's', 'e', 'c', '<Esc>', '<CR>' }) do
     local buffer = reset()
     invoke('V', 2, reply)
-    if reply == '<CR>' then
+    if reply == 's' or reply == 'e' then
       assert(vim.wait(10000, function()
         return vim.deep_equal(vim.fn.readfile(plan), { '# Tasks', '- neighbor' })
-      end), 'Enter must complete: ' .. table.concat(notices, '\n'))
+      end), 'Selected outcome must complete: ' .. table.concat(notices, '\n'))
       local archived_task = table.concat(vim.fn.readfile(done), '\n')
+      assert(archived_task:find('Outcome: ' .. (reply == 's' and 'success' or 'ended unresolved'), 1, true), archived_task)
       assert(archived_task:find('first', 1, true))
       assert(archived_task:find('  - child', 1, true))
       assert(not archived_task:find('neighbor', 1, true))
+      local id = assert(archived_task:match('agent%-task:([0-9a-f]+)'))
+      local path = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. id .. '.json'
+      assert(vim.wait(10000, function()
+        return vim.fn.filereadable(path) == 1 and vim.json.decode(table.concat(vim.fn.readfile(path), '\n')).completed == true
+      end))
+      local record = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      assert(record.outcome == (reply == 's' and 'success' or 'ended_unresolved'))
     else
       unchanged(buffer, original, { '# Done' })
     end
@@ -74,11 +82,11 @@ end
 vim.fn.confirm = stub_confirm
 local b = reset()
 assert(vim.fn.maparg(' af', 'x') ~= '', 'Visual <Space>af mapping is absent')
-accept = false
+answer = 3
 invoke('V')
 assert(confirmations == 1, table.concat(notices, '\n'))
 unchanged(b, original, { '# Done' })
-accept = true
+answer = 2
 invoke('V3j')
 assert(confirmations == 1, 'Multiple tasks must reject before confirmation')
 unchanged(b, original, { '# Done' })
@@ -121,8 +129,15 @@ invoke('V')
 assert(vim.wait(10000, function() return table.concat(notices, '\n'):find('fixture plan write failure', 1, true) ~= nil end), table.concat(notices, '\n'))
 local archived = table.concat(vim.fn.readfile(done), '\n')
 local identity = assert(archived:match('agent%-task:([0-9a-f]+)'))
+assert(archived:find('Outcome: ended unresolved', 1, true))
 assert(archived:find('  - child', 1, true))
 assert(not archived:find('neighbor', 1, true))
+local pending = vim.json.decode(table.concat(vim.fn.readfile(records .. '/' .. identity .. '.json'), '\n'))
+assert(pending.outcome == 'ended_unresolved' and not pending.completed)
+local conflict = vim.system({ 'agent-task', 'manual-complete' }, { text = true,
+  stdin = vim.json.encode({ id = identity, confirmed = true, outcome = 'success' }) }):wait()
+assert(conflict.code ~= 0 and conflict.stdout:find('outcome changed', 1, true))
+assert(table.concat(vim.fn.readfile(done), '\n') == archived)
 vim.api.nvim_del_autocmd(failure)
 vim.cmd('edit!')
 invoke('v$', 3)
@@ -133,7 +148,7 @@ end), table.concat(notices, '\n'))
 assert(vim.deep_equal(vim.fn.readfile(plan), { '# Tasks', '- neighbor' }))
 assert(table.concat(vim.fn.readfile(done), '\n') == archived, 'Retry must not duplicate done')
 local data = vim.json.decode(table.concat(vim.fn.readfile(records .. '/' .. identity .. '.json'), '\n'))
-assert(data.manual_completion and not data.merged and not data.binding)
+assert(data.manual_completion and data.outcome == 'ended_unresolved' and not data.merged and not data.binding)
 local retry = vim.system({ 'agent-task', 'manual-complete' }, { text = true,
   stdin = vim.json.encode({ id = identity, confirmed = true }) }):wait()
 assert(retry.code == 0, retry.stdout .. retry.stderr)
@@ -141,5 +156,59 @@ assert(table.concat(vim.fn.readfile(done), '\n') == archived)
 local rejected = vim.system({ 'agent-task', 'manual-complete' }, { text = true,
   stdin = vim.json.encode({ id = identity }) }):wait()
 assert(rejected.code ~= 0, 'CLI must require confirmation too')
+-- Old manual records had no outcome, including after a partial done-first write.
+for _, already_archived in ipairs({ false, true }) do
+  b = reset()
+  local legacy_id = already_archived and string.rep('b', 32) or string.rep('c', 32)
+  local legacy_plan = vim.deepcopy(original)
+  legacy_plan[2] = legacy_plan[2] .. ' <!-- agent-task:' .. legacy_id .. ' -->'
+  vim.fn.writefile(legacy_plan, plan)
+  vim.cmd('edit!')
+  local legacy_done = { '# Done' }
+  if already_archived then
+    vim.list_extend(legacy_done, { '- [x] 2020-01-01T00:00:00+00:00: first <!-- agent-task:' .. legacy_id .. ' -->',
+      '  details', '  - child' })
+    vim.fn.writefile(legacy_done, done)
+    vim.api.nvim_buf_call(b, function() vim.cmd('edit!') end)
+  end
+  local path = records .. '/' .. legacy_id .. '.json'
+  local legacy_record = { id = legacy_id, source = plan, done = done, server = vim.v.servername }
+  if already_archived then
+    legacy_record.binding = 'fixture'
+    vim.fn.writefile({ vim.json.encode(legacy_record) }, path)
+    local bound = vim.system({ 'agent-task', 'manual-complete' }, { text = true,
+      stdin = vim.json.encode({ id = legacy_id, confirmed = true }) }):wait()
+    assert(bound.code ~= 0 and bound.stdout:find('Git%-bound'))
+    legacy_record.binding = nil
+  end
+  vim.fn.writefile({ vim.json.encode(legacy_record) }, path)
+  if already_archived then
+    vim.api.nvim_buf_set_lines(0, -1, -1, false, { 'unsaved' })
+    local dirty_result
+    vim.system({ 'agent-task', 'manual-complete' }, { text = true,
+      stdin = vim.json.encode({ id = legacy_id, confirmed = true }) }, function(value) dirty_result = value end)
+    assert(vim.wait(10000, function() return dirty_result ~= nil end))
+    assert(dirty_result.code ~= 0 and dirty_result.stdout:find('unsaved edits', 1, true))
+    assert(vim.deep_equal(vim.fn.readfile(plan), legacy_plan))
+    assert(vim.deep_equal(vim.fn.readfile(done), legacy_done))
+    vim.cmd('edit!')
+  end
+  local result
+  vim.system({ 'agent-task', 'manual-complete' }, { text = true,
+    stdin = vim.json.encode({ id = legacy_id, confirmed = true }) }, function(value) result = value end)
+  assert(vim.wait(10000, function() return result ~= nil end), 'legacy retry timed out')
+  assert(result.code == 0, result.stdout .. result.stderr)
+  assert(vim.deep_equal(vim.fn.readfile(plan), { '# Tasks', '- neighbor' }))
+  local history = table.concat(vim.fn.readfile(done), '\n')
+  assert(select(2, history:gsub('agent%-task:' .. legacy_id, '')) == 1)
+  assert(not history:find('Outcome:', 1, true), history)
+  if already_archived then assert(vim.deep_equal(vim.fn.readfile(done), legacy_done)) end
+  local legacy = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+  assert(legacy.manual_completion and legacy.completed and legacy.outcome == nil)
+  local completed_retry = vim.system({ 'agent-task', 'manual-complete' }, { text = true,
+    stdin = vim.json.encode({ id = legacy_id, confirmed = true }) }):wait()
+  assert(completed_retry.code == 0, completed_retry.stdout .. completed_retry.stderr)
+  assert(table.concat(vim.fn.readfile(done), '\n') == history)
+end
 print('manual Visual completion: passed')
 vim.cmd('qa!')

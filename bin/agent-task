@@ -167,7 +167,7 @@ def main():
             return 0
         if action == "archive" and len(sys.argv) == 2:
             data = json.load(sys.stdin)
-            plan, done = plan_completion.move(data["plan"], data["done"], data["id"])
+            plan, done = plan_completion.move(data["plan"], data["done"], data["id"], data.get("outcome"))
             print(json.dumps(dict(plan=plan, done=done), ensure_ascii=False))
             return 0
         if action in ("migrate-history", "reconcile-worker", "complete-worker", "bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):

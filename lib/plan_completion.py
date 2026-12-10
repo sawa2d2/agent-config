@@ -128,6 +128,7 @@ def manual_complete(request):
         raise ValueError('Manual completion requires explicit confirmation')
     with locked():
         task = request.get('task')
+        legacy_retry = task is None
         if task is None:
             task = json.loads(record(request['id'], create=False).read_text())
         path = record(task['id'])
@@ -135,6 +136,12 @@ def manual_complete(request):
         manual_unbound(data)
         if any(data.get(key) != task.get(key) for key in ('id', 'source', 'done')):
             raise ValueError('Manual completion identity changed')
+        outcome = request.get('outcome', data.get('outcome'))
+        if outcome not in ('success', 'ended_unresolved') and not (
+                legacy_retry and outcome is None and 'outcome' not in data):
+            raise ValueError('Manual completion requires a valid outcome')
+        if data.get('outcome') and data['outcome'] != outcome:
+            raise ValueError('Manual completion outcome changed; retry with the original outcome')
         if data.get('completed'):
             if not data.get('manual_completion'):
                 raise ValueError('Task already completed by another path')
@@ -142,6 +149,8 @@ def manual_complete(request):
         if not task.get('server') or not Path(task['server']).exists():
             raise ValueError('Manual completion: owning editor unavailable; reselect and retry')
         data['server'] = task['server']
+        if outcome is not None:
+            data['outcome'] = outcome
         write(path, data)
         expression = "luaeval(\"require('agent_config_plan').manual_archive(_A)\", " + json.dumps(json.dumps(data)) + ')'
         result = subprocess.run(['nvim', '--server', data['server'], '--remote-expr', expression],
@@ -361,7 +370,7 @@ def bind(task_id, cwd=None):
     print('Bound plan tasks ' + ', '.join(requested) + ' to ' + branch)
 
 
-def move(plan, done, task_id):
+def move(plan, done, task_id, outcome=None):
     """Transform only the marked subtree; exact identity is required on both sides."""
     marker = ' <!-- agent-task:' + task_id + ' -->'
     lines = plan.splitlines(keepends=True)
@@ -379,7 +388,12 @@ def move(plan, done, task_id):
         raise ValueError('selected task is no longer a plain or unchecked top-level item')
     end = subtree(lines, start)
     text = lines[start].rstrip('\r\n')[item.end():]
-    entry = '- [x] ' + timestamp() + ': ' + text + '\n' + ''.join(lines[start + 1:end])
+    entry = '- [x] ' + timestamp() + ': ' + text + '\n'
+    if outcome:
+        if outcome not in ('success', 'ended_unresolved'):
+            raise ValueError('invalid manual completion outcome')
+        entry += '  - Outcome: ' + outcome.replace('_', ' ') + '\n'
+    entry += ''.join(lines[start + 1:end])
     if not entry.endswith('\n'):
         entry += '\n'
     if archived:
