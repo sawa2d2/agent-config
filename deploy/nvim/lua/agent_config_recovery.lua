@@ -52,8 +52,42 @@ end
 function M.prompt(state)
   local recovery = state.recovery
   if not recovery or recovery.mode == 'continue' then return '' end
+  local status = state.status
+  if recovery.mode == 'analysis' and type(status) == 'table' and type(state.items) == 'table' and #state.items > 0 then
+    local origins, targets = {}, {}
+    for _, item in ipairs(state.items) do
+      if type(item.origin) ~= 'string' or item.origin == '' then origins = nil; break end
+      origins[item.origin] = true
+      for _, key in ipairs({ 'worker', 'plan', 'question' }) do
+        if type(item[key]) == 'string' and item[key] ~= '' then table.insert(targets, item[key]) end
+      end
+    end
+    if origins then
+      local kept = {}
+      for index, item in ipairs(status) do
+        local identity = item.worker or item.plan or item.question
+        local omit = item.state == 'done' and type(item.origin) == 'string' and item.origin ~= '' and
+          not origins[item.origin] and type(identity) == 'string' and identity ~= ''
+        if omit then
+          local others = {}
+          for other_index, other in ipairs(status) do
+            if other_index ~= index then table.insert(others, other) end
+          end
+          local evidence = vim.json.encode({ items = state.items, missing = state.missing,
+            latest_user = recovery.latest_user, turns = recovery.turns, actions = recovery.actions, status = others })
+          omit = not evidence:find(item.origin, 1, true) and not evidence:find(identity, 1, true)
+          local encoded = vim.json.encode(item)
+          for _, target in ipairs(targets) do
+            if encoded:find(target, 1, true) then omit = false; break end
+          end
+        end
+        if not omit then table.insert(kept, item) end
+      end
+      status = kept
+    end
+  end
   local evidence = vim.json.encode({ latest_submitted_user = recovery.latest_user,
-    submitted_recent_turns = recovery.turns, current_actions = recovery.actions, current_status = state.status })
+    submitted_recent_turns = recovery.turns, current_actions = recovery.actions, current_status = status })
   if recovery.mode == 'analysis' then
     return '\nStalled orchestration analysis. A normal continuation/poll cycle did not establish substantive progress. ' ..
       'Analyze the actual submitted conversation below before acting; do not merely repeat the continuation instruction. ' ..

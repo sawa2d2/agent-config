@@ -53,6 +53,29 @@ return function(f)
     return
   end
   local continuation = require('agent_config_continuation')
+  -- Prompt-only scope: another explicitly distinct origin is unrelated only
+  -- when neither its identity nor origin appears in any submitted evidence.
+  local recovery = require('agent_config_recovery')
+  local sample = { items = { { origin = '/target', worker = 'target-worker' } }, status = {
+    { origin = '/other', worker = 'unrelated-worker', state = 'done', reason = 'UNRELATED_DONE' },
+    { origin = '/target', worker = 'target-worker', state = 'done', reason = 'RELEVANT_DONE' },
+    { worker = 'unknown-worker', state = 'done', reason = 'UNKNOWN_DONE' },
+    { origin = '/active', worker = 'active-worker', state = 'waiting', reason = 'ACTIVE_WAIT' },
+    { origin = '/referenced', worker = 'referenced-worker', state = 'done', reason = 'REFERENCED_DONE' },
+    { origin = '/approval', worker = 'approval-worker', state = 'done', reason = 'APPROVAL_DONE' },
+  }, recovery = { mode = 'analysis', latest_user = { input = 'referenced-worker needs review' },
+    turns = { { answer = 'conversation evidence' } }, actions = { { request = 'approval evidence for approval-worker' } } } }
+  local prompt = recovery.prompt(sample)
+  assert(not prompt:find('UNRELATED_DONE', 1, true), 'unrelated completed status leaked')
+  for _, value in ipairs({ 'RELEVANT_DONE', 'UNKNOWN_DONE', 'ACTIVE_WAIT', 'REFERENCED_DONE', 'APPROVAL_DONE',
+      'conversation evidence', 'approval evidence' }) do
+    assert(prompt:find(value, 1, true), 'evidence omitted: ' .. value)
+  end
+  sample.recovery.mode = 'followup'
+  assert(recovery.prompt(sample):find('UNRELATED_DONE', 1, true), 'followup status changed')
+  sample.recovery.mode = 'analysis'
+  sample.items = { { worker = 'target-worker' } }
+  assert(recovery.prompt(sample):find('UNRELATED_DONE', 1, true), 'unknown target origin filtered')
   local correction = 'Default: I meant cleaning obsolete Next entries, not recovery-API implementation. Why did local-ai and network-infra questions get only a merge disclaimer?'
   local entry = { prompt = correction, adapter = chat.adapter, session = chat.acp_connection.session_id, state = 'Queued' }
   entry.content = correction .. '\n<skill>a</skill>' .. continuation.selection(chat, entry, correction)
