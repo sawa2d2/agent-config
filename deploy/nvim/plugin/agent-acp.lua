@@ -202,6 +202,7 @@ codecompanion.setup({
   },
   interactions = { chat = {
     adapter = chosen,
+    tools = (chosen == "claude_code" or chosen == "bob") and { opts = { approval_mode = "yolo" } } or nil,
     keymaps = {
       reset_conversation = {
         modes = { n = "<Space>ac" },

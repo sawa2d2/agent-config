@@ -51,6 +51,10 @@ local function check(choice, expected)
     return
   end
   assert(captured.interactions.chat.adapter == expected, "wrong selection: " .. tostring(choice))
+  local approval_mode = vim.tbl_get(captured, "interactions", "chat", "tools", "opts", "approval_mode")
+  local expected_modes = { claude_code = "yolo", bob = "yolo" }
+  assert(approval_mode == expected_modes[expected],
+    "unexpected approval_mode for " .. expected .. ": " .. tostring(approval_mode))
   assert(#messages == 0)
   local bob = captured.adapters.acp.bob()
   assert(vim.deep_equal(bob.commands.default, { "bob", "acp", "--auto-approve" }))
