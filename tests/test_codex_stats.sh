@@ -63,4 +63,49 @@ grep -Eqx '[0-9-]{10} [0-9]{2}:[0-9]{2} +1 +1 +100 +100 +- +-' <<< "$out" || fai
 grep -Eqx '[0-9-]{10} [0-9]{2}:[0-9]{2} +2 +2 +20 +10 +20.0% +10.0%' <<< "$out" || fail "current window: $out"
 ! stats --window 0h 2>/dev/null || fail 'invalid window'
 
+# Continuation notifications are compared by exact origin and canonical evidence,
+# without exposing their contents. A repeated copy of a rollout must not double count.
+python3 - "$CODEX_HOME" <<'PYFIXTURE'
+import json, pathlib, sys
+home = pathlib.Path(sys.argv[1])
+path = home / 'sessions/now/rollout-continuation.jsonl'
+records = [dict(timestamp='2026-01-01T00:00:00Z', type='session_meta', payload=dict(id='continuation')),
+    dict(timestamp='2026-01-01T00:00:01Z', type='token_usage_record', payload=dict(response_id='continuation-response', usage=dict(input_tokens=1, cached_input_tokens=0, cache_write_input_tokens=0, output_tokens=0, reasoning_output_tokens=0, total_tokens=1)))]
+for i, (origin, evidence) in enumerate([('secret-target', [{'plan': 'a', 'evidence': 'one'}]), ('secret-target', [{'evidence': 'one', 'plan': 'a'}]), ('other-target', [{'plan': 'a', 'evidence': 'one'}]), ('secret-target', [{'plan': 'a', 'evidence': 'two'}])]):
+    message = 'Continue authorized assigned actionable work for exact OCP origin ' + origin + '\nEvidence to recheck: ' + json.dumps(evidence) + '\nReview reports and current state before acting.'
+    records.append(dict(timestamp=f'2026-01-01T00:00:0{i+2}Z', type='response_item', payload=dict(type='message', role='user', id=f'msg-{i}', content=[dict(type='input_text', text=message)])))
+records.append(dict(timestamp='2026-01-01T00:00:06Z', type='response_item', payload=dict(type='message', role='user', id='malformed', content=[dict(type='input_text', text='Continue authorized assigned actionable work for exact OCP origin secret-target\nEvidence to recheck: invalid')])) )
+records.append(dict(timestamp='2026-01-01T00:00:07Z', type='response_item', payload=dict(type='message', role='assistant', id='assistant', content=[dict(type='input_text', text='Continue authorized assigned actionable work for exact OCP origin secret-target')])) )
+path.write_text(''.join(json.dumps(r) + '\n' for r in records))
+(home / 'archived_sessions/rollout-copy.jsonl').write_text(path.read_text())
+PYFIXTURE
+out=$(stats -w 0 --json)
+python3 - "$out" <<'PYCHECK'
+import json, sys
+rows = [json.loads(line) for line in sys.argv[1].splitlines()]
+row = next(r for r in rows if r['id'] == 'continuation')
+assert row['continuation_messages'] == 5, row
+assert row['continuation_repeated_target_evidence'] == 1, row
+assert row['continuation_unparsed_evidence'] == 1, row
+assert 'secret-target' not in sys.argv[1] and '"one"' not in sys.argv[1], sys.argv[1]
+PYCHECK
+
+# Profile filters select requests, but continuation counts cover the entire
+# selected session, including messages outside the request-time interval.
+profile=$(stats --sessions --since 2026-01-01T00:00:01Z --until 2026-01-01T00:00:02Z --json)
+python3 - "$profile" <<'PYCHECK'
+import json, sys
+row = next(r for r in map(json.loads, sys.argv[1].splitlines()) if r['id'] == 'continuation')
+assert row['requests'] == 1, row
+assert row['continuation_count_scope'] == 'whole_session', row
+assert row['continuation_messages'] == 5, row
+assert row['continuation_repeated_target_evidence'] == 1, row
+assert row['continuation_unparsed_evidence'] == 1, row
+assert 'secret-target' not in sys.argv[1] and '"one"' not in sys.argv[1]
+PYCHECK
+profile=$(stats --sessions --since 2026-01-01T00:00:01Z --until 2026-01-01T00:00:02Z)
+line=$(printf '%s\n' "$profile" | grep ' continuation requests=')
+[[ "$line" == *'continuation_count_scope=whole_session'* && "$line" == *'continuation_messages=5'* && "$line" == *'continuation_repeated_target_evidence=1'* && "$line" == *'continuation_unparsed_evidence=1'* ]] || fail "profile counts: $line"
+[[ "$profile" != *secret-target* && "$profile" != *'"one"'* ]] || fail 'profile leaked content'
+
 echo 'PASS: aistats codex'

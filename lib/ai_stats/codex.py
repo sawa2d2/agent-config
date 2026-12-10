@@ -7,6 +7,7 @@ the cached and cache-write tokens. Each rollout (subagent threads have their
 own) counts in each request window of its responses by default; --window week
 groups whole sessions by their start week (local time, from Monday).
 """
+import hashlib
 import json
 import math
 import os
@@ -45,10 +46,39 @@ def display(value):
     return "unknown" if value is None else f"{value:,.0f}"
 
 
+CONTINUATION_PREFIX = "Continue authorized assigned actionable work for exact OCP origin "
+EVIDENCE_PREFIX = "Evidence to recheck: "
+
+
+def continuation_signature(payload):
+    """Recognize the recorded cockpit prompt; retain only a comparison digest."""
+    if payload.get("type") != "message" or payload.get("role") != "user":
+        return None
+    content = payload.get("content")
+    if not isinstance(content, list):
+        return None
+    text = "".join(part.get("text", "") for part in content
+                   if isinstance(part, dict) and part.get("type") == "input_text" and isinstance(part.get("text"), str))
+    if not text.startswith(CONTINUATION_PREFIX):
+        return None
+    lines = text.split("\n", 2)
+    try:
+        if len(lines) < 2 or not lines[1].startswith(EVIDENCE_PREFIX):
+            raise ValueError("missing evidence")
+        evidence = json.loads(lines[1][len(EVIDENCE_PREFIX):])
+        if not isinstance(evidence, list) or not lines[0][len(CONTINUATION_PREFIX):]:
+            raise ValueError("invalid continuation")
+        comparison = json.dumps([lines[0][len(CONTINUATION_PREFIX):], evidence],
+                                sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(comparison.encode()).hexdigest()
+    except (ValueError, TypeError):
+        return ""
+
+
 def read_session(path):
     """Keep only usage/metadata, never conversation content."""
     row = {"path": str(path), "id": str(path), "start": None, "project": "",
-           "parent_thread_id": None, "request_times": [], "events": []}
+           "parent_thread_id": None, "request_times": [], "events": [], "_continuations": []}
     model = context_window = None
     with path.open(encoding="utf-8") as stream:
         for line in stream:
@@ -68,6 +98,10 @@ def read_session(path):
             if not isinstance(payload, dict):
                 continue
             kind = record.get("type")
+            if kind == "response_item":
+                signature = continuation_signature(payload)
+                if signature is not None:
+                    row["_continuations"].append((payload.get("id"), time, signature))
             if kind == "session_meta":
                 row.update(id=payload.get("id") or str(path),
                            project=payload.get("cwd") or "",
@@ -105,7 +139,19 @@ def read_sessions(home=None):
     sessions = {}
     for row in rows:
         if row["start"] is not None:
-            sessions.setdefault(row["id"], {**row, "request_times": [], "events": []})
+            sessions.setdefault(row["id"], {**row, "request_times": [], "events": [], "_continuations": []})
+    # Merge active/archive copies by message ID; old records without IDs use
+    # timestamp and digest, which can collapse indistinguishable messages.
+    continuation_seen = set()
+    for row in rows:
+        target = sessions.get(row["id"])
+        if target is None:
+            continue
+        for message_id, time, signature in row["_continuations"]:
+            key = (row["id"], message_id if message_id else (time, signature))
+            if key not in continuation_seen:
+                continuation_seen.add(key)
+                target["_continuations"].append((message_id, time, signature))
     seen = set()
     # Prefer records in the owning rollout, where model metadata is authoritative.
     responses = [(row, r) for row in rows for r in row["request_times"]]
@@ -177,6 +223,10 @@ def read_sessions(home=None):
         row["request_count_basis"] = ("observed cumulative advances" if row["usage_source"] == "token_count"
                                       else "deduplicated responses")
         row["unknown_context_window_requests"] = sum(r["context_window"] is None for r in requests)
+        signatures = [signature for _, _, signature in row["_continuations"] if signature]
+        row["continuation_messages"] = len(row["_continuations"])
+        row["continuation_repeated_target_evidence"] = len(signatures) - len(set(signatures))
+        row["continuation_unparsed_evidence"] = row["continuation_messages"] - len(signatures)
         row["cost"] = None
         row.pop("events", None)
         row.pop("inherited", None)

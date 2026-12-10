@@ -17,7 +17,8 @@ examples work with all three agents.
 
 - `--since TIME` includes sessions starting at that time; `--until TIME`
   excludes sessions starting at that time. ISO dates and date-times without an
-  offset use local time. These select whole sessions, not individual requests.
+  offset use local time. These select whole sessions, not individual requests,
+  except in the Codex `--sessions` and `--hourly` profiles described below.
 - `--project TEXT` matches a substring of Claude's transcript directory,
   Codex's recorded `cwd`, or Bob's task `directory`. `--repo` only selects the
   Git repository used by `--split-commit`; it is not a project filter.
@@ -132,6 +133,25 @@ version; the event-only fixture uses the observed schema, not a claimed version.
 A session with any response records uses those records exclusively. Gaps in
 response recording, missing events, or truncated inherited history cannot be
 reconstructed reliably and may undercount usage.
+
+For Codex `--sessions`, `--since`/`--until` filter requests by timestamp, and
+`--min-requests` applies to those filtered requests. Its text and JSON profiles
+show continuation counts for the **whole selected session**, identified by
+`continuation_count_scope=whole_session`; notifications need not fall within the
+request interval. `--hourly` does not report these whole-session counts.
+
+Codex session JSON also counts recorded cockpit automatic continuation messages in
+`continuation_messages`. `continuation_repeated_target_evidence` counts each
+occurrence after the first with the same exact origin and JSON evidence (object
+key order ignored); a changed target or any changed evidence is a different
+combination, even if it later returns to an earlier one. Malformed or missing
+JSON evidence is counted separately in `continuation_unparsed_evidence` and is
+not treated as a repeat. Only the observed user `response_item` / `input_text`
+prompt format is recognized. Copies are deduplicated by message ID, or timestamp
+and comparison digest when no ID exists; identical ID-less messages at the same
+time may be collapsed. Truncated records, other prompt formats and sessions
+without usage records can be missed. Content and comparison digests are not
+included in output. These historical counts do not establish current recurrence.
 
 Codex JSON exposes raw token totals, models, unknown model/window request counts,
 recorded context windows, and maximum input tokens. Input tokens are only a proxy
