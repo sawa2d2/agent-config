@@ -26,6 +26,7 @@ function M.origin(target)
     vim.uv.fs_close(fd)
     assert(bytes, write_error)
   end
+  require('agent_config_planner_state').register(identity, target._cockpit and target._cockpit.section_title)
   return path
 end
 

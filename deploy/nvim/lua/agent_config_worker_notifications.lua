@@ -28,6 +28,7 @@ function M.origin(target)
     vim.uv.fs_close(fd)
     assert(bytes, write_error)
   end
+  require('agent_config_planner_state').register(identity, target._cockpit and target._cockpit.section_title)
   -- Presentation stays outside immutable routing identity and reply revisions.
   local display = path .. '.display'
   local cockpit = target._cockpit or {}

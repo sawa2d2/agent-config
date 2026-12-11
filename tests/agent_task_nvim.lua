@@ -95,7 +95,7 @@ if vim.env.ACP_SCENARIO:find('duplicate-', 1, true) == 1 then
 end
 local chat = assert(vim.env.ACP_SCENARIO == 'restart-resume' and module.start() or module.open())
 if vim.env.ACP_SCENARIO == 'restart-resume' then
-  assert(#vim.api.nvim_list_tabpages() == 4, 'Normal startup must restore section tabs without selecting or resending')
+  assert(vim.wait(5000, function() return #vim.api.nvim_list_tabpages() == (vim.env.TASK_PLANNER_STATES and 4 or vim.env.TASK_MULTIPLE_PLANNERS and 5 or 4) end, 10), 'Normal startup must restore section tabs without selecting or resending')
 end
 local function left_layout(target)
   assert(vim.api.nvim_win_get_position(target.ui.winnr)[2] <
@@ -224,6 +224,45 @@ if scenario == 'worker-logs' then
 end
 if scenario:find('restart-', 1, true) == 1 then
   local plan = vim.api.nvim_win_get_buf(plan_window)
+  if scenario == 'restart-resume' and vim.env.TASK_PLANNER_STATES then
+    local ids = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n'))
+    local restored = {}
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+      vim.api.nvim_set_current_tabpage(tab)
+      local target = module.open()
+      wait_for(function() return target.acp_connection:is_connected() end)
+      local id = target.acp_connection.session_id
+      assert(not restored[id], 'Duplicate Planner session')
+      restored[id] = table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n')
+    end
+    assert(not restored.previous and not restored[ids[4]], 'Done Planners must not reopen automatically')
+    for _, id in ipairs({ ids[1], ids[2], ids[3] }) do
+      assert(restored[id] and restored[id]:find('Previous workspace answer ' .. id, 1, true), 'Active history missing')
+    end
+    local replacement = module.route(plan, 6, 6)
+    wait_for(function() return replacement.acp_connection:is_connected() end)
+    assert(replacement.acp_connection.session_id ~= ids[4], 'A done section needs a new routed session')
+    local identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = chat.adapter.name, session = ids[4] }
+    local state = require('agent_config_planner_state')
+    assert(state.get(identity) == 'done')
+    local select = vim.ui.select
+    vim.ui.select = function(items, _, callback)
+      for _, item in ipairs(items) do
+        if type(item) == 'table' and item.identity.session == ids[4] then callback(item); return end
+        if item == 'active' then callback(item); return end
+      end
+      error('Planner state selection missing')
+    end
+    module.planners()
+    vim.ui.select = select
+    assert(state.get(identity) == 'active', 'Review must restore active state')
+    local reopened = module.focus_origin(identity)
+    wait_for(function() return reopened.acp_connection:is_connected() end)
+    assert(reopened.acp_connection.session_id == ids[4])
+    assert(table.concat(vim.api.nvim_buf_get_lines(reopened.bufnr, 0, -1, false), '\n'):find('Previous workspace answer ' .. ids[4], 1, true))
+    vim.cmd('qa!')
+    return
+  end
   if scenario == 'restart-resume' then
     local prior = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n'))
     local restored = {}
@@ -232,11 +271,18 @@ if scenario:find('restart-', 1, true) == 1 then
       local target = module.open()
       wait_for(function() return target.acp_connection:is_connected() end)
       left_layout(target)
+      assert(not restored[target.acp_connection.session_id], 'A session must not be opened twice')
       restored[target.acp_connection.session_id] = table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n')
     end
     for _, id in ipairs(prior) do
       assert(restored[id] and restored[id]:find('Previous workspace question ' .. id, 1, true) and
         restored[id]:find('Previous workspace answer ' .. id, 1, true), 'Restore exact history before routing')
+    end
+    if vim.env.TASK_MULTIPLE_PLANNERS then
+      local history = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/history-' .. prior[4] .. '.json'), '\n'))
+      assert(history.prompt:find('Selected text:\nFirst', 1, true), 'Actual ad selection must reach the successor')
+      assert(restored[prior[4]]:find('First', 1, true) and restored[prior[4]]:find(history.answer, 1, true),
+        'Restore the selected input and its successor answer')
     end
     vim.api.nvim_set_current_win(plan_window)
   end
@@ -272,7 +318,7 @@ if scenario:find('restart-', 1, true) == 1 then
     assert(module.route(plan, row, row) == target, 'Reuse direct and nested heading conversations')
     if prior then
       -- The second lifetime has renamed the parent and reordered/renamed its children.
-      assert(id == prior[row == 2 and 1 or row == 4 and 3 or 2], 'Section identity changed after restart')
+      assert(id == prior[row == 2 and 1 or row == 4 and 3 or (vim.env.TASK_MULTIPLE_PLANNERS and 4 or 2)], 'Section identity changed after restart')
       assert(table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n'):find(
         'Previous workspace answer ' .. id, 1, true), 'Restore corresponding history')
     end
@@ -282,8 +328,44 @@ if scenario:find('restart-', 1, true) == 1 then
     'Parent default and child sections must retain distinct sessions')
   local first = module.route(plan, 2, 2)
   assert(vim.api.nvim_buf_get_lines(first.bufnr, first.header_line, -1, false)[1] == 'Draft ' .. ids[1])
+  if not prior and vim.env.TASK_MULTIPLE_PLANNERS then
+    local original = module.route(plan, 4, 4)
+    local original_draft = vim.api.nvim_buf_get_lines(original.bufnr, original.header_line, -1, false)
+    vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '0'
+    vim.api.nvim_set_current_win(original._cockpit.editor)
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    local getcharstr = vim.fn.getcharstr
+    vim.fn.getcharstr = function() return '\r' end
+    keys('V<Space>ad')
+    vim.fn.getcharstr = getcharstr
+    local successor
+    wait_for(function()
+      successor = module.route(plan, 4, 4)
+      return successor ~= original and successor.acp_connection:is_connected()
+    end)
+    wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and
+      not successor.current_request and #successor._cockpit.queue == 0 end)
+    assert(vim.deep_equal(vim.api.nvim_buf_get_lines(original.bufnr, original.header_line, -1, false), original_draft),
+      'Clear-and-delegate must preserve the original Planner draft')
+    assert(original.acp_connection.session_id == ids[2])
+    table.insert(ids, successor.acp_connection.session_id)
+    local ledger = vim.json.decode(table.concat(vim.fn.readfile(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/planner-ledger.json'), '\n'))
+    local comments = {}
+    for _, item in ipairs(ledger.planners) do comments[item.session] = item._comment end
+    assert(comments[ids[4]] == 'Parent / Alpha', 'New Planner must record its section title')
+  end
   if not prior then
     vim.fn.writefile({ vim.json.encode(ids) }, vim.env.TASK_BASE .. '/expected-sections')
+    if vim.env.TASK_PLANNER_STATES then
+      local state = require('agent_config_planner_state')
+      for _, id in ipairs({ chat.acp_connection.session_id, ids[4] }) do
+        local identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = chat.adapter.name, session = id }
+        local target = module.focus_origin(identity)
+        vim.api.nvim_set_current_win(target.ui.winnr)
+        keys('<Space>af')
+        assert(state.get(identity) == 'done', 'OCP finish must mark the exact Planner done')
+      end
+    end
     local lines = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
     vim.api.nvim_buf_set_lines(plan, 0, -1, false, {
       lines[1]:gsub('Parent', 'Renamed Parent'), lines[2],
@@ -295,6 +377,7 @@ if scenario:find('restart-', 1, true) == 1 then
     assert(module.tabline():find('Renamed', 1, true))
   end
   if scenario == 'restart-create' then
+    vim.api.nvim_set_current_win(plan_window)
     vim.cmd('close')
     vim.wait(1000, function() return false end)
     error('Closing plan must exit before restoring saved section sessions')

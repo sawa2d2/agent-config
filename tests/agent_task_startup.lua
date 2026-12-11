@@ -6,23 +6,29 @@ local messages, clock = {}, nil
 local function reopen_unresolved()
   if vim.env.TASK_RESTORE == 'fresh' then return end
   local module = require('agent_config_delegate')
-  for _, session in ipairs({ 'anonymous-unfinished', 'deleted-section-unfinished' }) do
-    local select = vim.ui.select
-    vim.ui.select = function(items, _, callback)
-      for _, item in ipairs(items) do
-        if item.identity.session == session then callback(item); return end
-      end
-      error('Missing exact saved origin: ' .. session)
-    end
-    vim.cmd('CockpitRestore')
-    vim.ui.select = select
+  local found = {}
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    vim.api.nvim_set_current_tabpage(tab)
     local target = module.open()
     assert(vim.wait(5000, function() return target.acp_connection:is_connected() end, 10))
-    assert(target.acp_connection.session_id == session, 'Reopen exact existing session')
-    local history = table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n')
-    assert(history:find('Previous workspace answer ' .. session, 1, true), 'Restore provider history')
-    assert(not target.current_request and #target._cockpit.queue == 0, 'Do not replay interrupted input')
+    local session = target.acp_connection.session_id
+    assert(not found[session], 'Duplicate session: ' .. session)
+    found[session] = true
+    if session == 'anonymous-unfinished' or session == 'deleted-section-unfinished' then
+      local history = table.concat(vim.api.nvim_buf_get_lines(target.bufnr, 0, -1, false), '\n')
+      assert(history:find('Previous workspace answer ' .. session, 1, true), 'Restore provider history')
+      assert(not target.current_request and #target._cockpit.queue == 0, 'Do not replay interrupted input')
+    end
   end
+  assert(found['anonymous-unfinished'] and found['deleted-section-unfinished'], 'Restore both exact origins')
+  local select = vim.ui.select
+  vim.ui.select = function(items)
+    for _, item in ipairs(items) do
+      assert(item.identity.session ~= 'unlisted-origin', 'Review must only list ledger entries')
+    end
+  end
+  module.planners()
+  vim.ui.select = select
 end
 if unavailable then
   vim.notify = function(message) table.insert(messages, message) end
@@ -120,26 +126,21 @@ vim.api.nvim_create_autocmd('VimEnter', {
           return
         end
         if vim.env.TASK_RESTORE ~= 'fresh' then
-          assert(vim.fn.exists(':CockpitRestore') == 2, 'Second startup must expose unresolved anonymous/deleted Planners')
-          local select, offered = vim.ui.select, nil
-          vim.ui.select = function(items, _, callback) offered = items; callback(nil) end
-          vim.cmd('CockpitRestore')
-          vim.ui.select = select
-          local found = {}
-          for _, item in ipairs(offered or {}) do found[item.identity.session] = true end
-          assert(found['anonymous-unfinished'] and found['deleted-section-unfinished'],
-            'Recovery selection must retain exact unresolved origins even without assigned Plan tasks')
+          assert(vim.fn.exists(':CockpitRestore') == 2)
+          assert(vim.wait(5000, function() return #vim.api.nvim_list_tabpages() == 6 end, 10),
+            'Restore all recorded conversations')
+          vim.api.nvim_set_current_tabpage(vim.api.nvim_list_tabpages()[1])
         end
         if vim.env.TASK_RESTORE == 'zero' or vim.env.TASK_RESTORE == 'fresh' then
           local api = vim.api
-          local chat = require('codecompanion').last_chat()
+          local chat = require('agent_config_delegate').open()
           assert(chat and api.nvim_win_is_valid(chat.ui.winnr), 'No assigned TODOs must still open Default OCP')
           assert(vim.wait(5000, function() return chat.acp_connection:is_connected() end, 10))
           assert(chat._cockpit.label == 'Default', 'Startup must open Default')
           local editor = chat._cockpit.editor
           local buffer = api.nvim_win_get_buf(editor)
           assert(api.nvim_get_current_win() == editor, 'Startup must focus the plan editor')
-          assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2,
+          assert(#api.nvim_list_tabpages() == (vim.env.TASK_RESTORE == 'fresh' and 1 or 6),
             'No assigned TODOs must open only Default and notes, without saved subsection tabs')
           assert(api.nvim_win_get_position(chat.ui.winnr)[2] < api.nvim_win_get_position(editor)[2])
           if vim.env.TASK_RESTORE == 'zero' then
@@ -167,8 +168,8 @@ vim.api.nvim_create_autocmd('VimEnter', {
             end
             vim.fn.getcharstr = function()
               reads = reads + 1
-              assert(prompted and require('codecompanion').last_chat() == chat, 'Confirm before submitting')
-              assert(#api.nvim_list_tabpages() == 1 and #api.nvim_list_wins() == 2)
+              assert(prompted and require('agent_config_delegate').open() == chat, 'Confirm before submitting')
+              assert(#api.nvim_list_tabpages() == (vim.env.TASK_RESTORE == 'fresh' and 1 or 6))
               return api.nvim_replace_termcodes(key, true, false, true)
             end
             api.nvim_win_set_cursor(editor, { 2, 0 })
@@ -177,12 +178,12 @@ vim.api.nvim_create_autocmd('VimEnter', {
             assert(prompted and reads == 1, 'Actual Plan aD must ask exactly once')
           end
           select('n')
-          assert(require('codecompanion').last_chat() == chat, 'Cancellation must preserve Default')
+          assert(require('agent_config_delegate').open() == chat, 'Cancellation must preserve Default')
           assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0, 'Cancellation must not submit')
           assert(vim.deep_equal(original, api.nvim_buf_get_lines(buffer, 0, -1, false)))
           select('<CR>')
-          assert(require('codecompanion').last_chat() == chat, 'Selection must reuse Default')
-          assert(#api.nvim_list_wins() == 2)
+          assert(require('agent_config_delegate').open() == chat, 'Selection must reuse Default')
+          assert(#api.nvim_tabpage_list_wins(0) == 2)
           assert(vim.wait(5000, function()
             return vim.fn.filereadable(vim.env.TASK_LOG) == 1 and not chat.current_request
           end, 10), 'Selection must submit exactly once')
@@ -192,7 +193,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
           vim.fn.writefile({ 'checked' }, vim.env.TASK_BASE .. '/startup-checked')
           return
         end
-        local chat = require('codecompanion').last_chat()
+        local chat = require('agent_config_delegate').open()
         assert(chat and vim.api.nvim_win_is_valid(chat.ui.winnr), 'OCP must survive session restoration')
         assert(vim.wait(5000, function() return chat.acp_connection:is_connected() end, 10),
           'OCP must connect after startup')
@@ -201,7 +202,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
           vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md', 'OCP must own the plan editor')
         assert(vim.api.nvim_win_get_position(chat.ui.winnr)[2] <
           vim.api.nvim_win_get_position(editor)[2], 'OCP must be left of the plan')
-        assert(#vim.api.nvim_list_tabpages() == 4, 'Restore the parent default and two saved section tabs')
+        assert(#vim.api.nvim_list_tabpages() == 6, 'Restore all recorded conversations')
         local prior = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections'), '\n'))
         local restored = {}
         for _, tab in ipairs(vim.api.nvim_list_tabpages()) do

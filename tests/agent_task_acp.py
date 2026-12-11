@@ -19,6 +19,7 @@ if '--cli' in sys.argv:
     sys.exit(1 if scenario == 'login-failure' else 0)
 pending_prompt, cancellations, authentications = None, 0, 0
 session_id = 'previous'
+new_count = 0
 model, effort = 'gpt-6.1', 'high'
 available_models = ('gpt-6.1', 'gpt-6.2-sol', 'gpt-6.2-astra') if agent == 'codex' else ('fixture-model',)
 model_option = 'model' if agent == 'codex' else 'provider-model'
@@ -98,14 +99,15 @@ for line in sys.stdin:
     elif method == 'session/new':
         model, effort = 'gpt-6.1', 'high'
         scenario = os.environ.get('ACP_SCENARIO')
-        assert scenario.startswith('section-navigation-') or scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
+        assert (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('section-navigation-') or scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
         if scenario in ('reset-failure', 'clear-delegate-failure') or os.environ.get('HANDOFF_CASE') == 'newfailure':
             if scenario == 'clear-delegate-failure':
                 print(json.dumps(dict(jsonrpc='2.0', id=-999, error=dict(code=-32602, message='UNRELATED_RPC_ERROR'))), flush=True)
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='reset failed', data=dict(detail='PRIVATE_RPC_DATA')))), flush=True)
             continue
+        new_count += 1
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid())
+        if (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid()) + '-' + str(new_count)
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)
@@ -140,6 +142,12 @@ for line in sys.stdin:
             if scenario == 'message-boundaries': text += '\n## Me\n```markdown\n## Assistant\n```\nStill same message'
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate=kind, content=dict(type='text', text=text))))), flush=True)
+        history_file = Path(os.environ['TASK_BASE']) / ('history-' + session_id + '.json')
+        if scenario.startswith('restart-') and history_file.exists():
+            history = json.loads(history_file.read_text())
+            for kind, text in (('user_message_chunk', history['prompt']), ('agent_message_chunk', history['answer'])):
+                print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                    sessionId=session_id, update=dict(sessionUpdate=kind, content=dict(type='text', text=text))))), flush=True)
         if scenario == 'tab-usage':
             print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
                 sessionId=session_id, update=dict(sessionUpdate='usage_update', used=123, size=1000,
@@ -180,6 +188,12 @@ for line in sys.stdin:
                 os._exit(1)
         assert params['sessionId'] == session_id
         text = '\n'.join(part['text'] for part in params['prompt'])
+        if scenario == 'restart-create' and os.environ.get('TASK_MULTIPLE_PLANNERS'):
+            answer = 'Delegation answer for ' + session_id
+            (Path(os.environ['TASK_BASE']) / ('history-' + session_id + '.json')).write_text(
+                json.dumps(dict(prompt=text, answer=answer)))
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(
+                sessionId=session_id, update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=answer))))), flush=True)
         output = os.environ['TASK_LOG'] + '.' + str(os.getpid())
         with open(output, 'w') as stream:
             json.dump(text, stream)

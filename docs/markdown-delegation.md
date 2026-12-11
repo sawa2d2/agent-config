@@ -18,16 +18,14 @@ ACP update changes this to `Processing...`, and completion, error or cancellatio
 clears activity. Submission and every incoming output update show the latest
 output at the bottom, even after scrolling up to inspect earlier messages.
 Closing either the plan window or the ACP chat also closes its companion and
-exits Neovim when no other windows remain. The initial default conversation connects and automatically resumes
-its saved default ACP session for that exact canonical workspace and configured adapter.
-On first use only, it selects the most recently updated workspace session,
-excluding sessions associated with subsections, then saves that association.
+exits Neovim when no other windows remain. The initial default conversation resumes
+its saved default ACP session when that exact workspace and adapter association is
+active in the Planner ledger. Otherwise it creates a new empty Default session.
 A newer unrelated session cannot redirect worker notifications after restart.
 Opening itself sends **no prompt**; pending worker notifications can submit through the existing FIFO.
-If there is no previous workspace session, it creates an empty session.
-Listing/loading failures stop explicitly; they never fall back to a fresh session.
-Initial discovery requires ACP `session/list` and `session/load`; a saved association requires `session/load`. Equal update
-timestamps are resolved by session ID. Other workspaces are excluded.
+Loading a saved session requires ACP `session/load`; a loading failure stops
+explicitly rather than falling back to a fresh session. Startup does not discover
+sessions through ACP `session/list`.
 
 Select a sentence with `V` (or characters with `v`) and press `<Space>aD` in the plan buffer to
 show `Delegate to current Planner? [Y/n]` on one command-line row. Enter or a
@@ -1141,6 +1139,36 @@ A deliberate conversation reset likewise leaves old workers bound to
 the old session. The initial association cannot retroactively identify an older
 Planner if unrelated sessions were already newer before this version first
 saved its default route. These cases are not repaired by guessing worker owners.
+
+`:CockpitPlanners` lists recorded conversations in the workspace with their
+explicit `active` or `done` state. Select one to change its state or open its
+exact session for review. In the OCP chat buffer, Normal mode `<Space>af` marks
+that exact Planner done. New conversations are recorded as active. A done conversation
+is not automatically reopened on startup, but can be opened explicitly; changing
+its state does not close an existing tab, delete history, stop workers, finish
+tasks, or alter approval and handoff records. State applies on the next startup.
+
+States are held in `planner-ledger.json` in the cockpit workspace. Each entry has an exact
+adapter and session ID and an editable `active` or `done` state. Ledger entries
+may also include an editable `_comment` with the section title at creation;
+it is descriptive only and does not determine routing or session identity. Existing origin
+records remain the authority for conversation identity. At startup only active
+ledger entries for the workspace are restored, using their exact recorded origins;
+missing or invalid origins are reported. Section associations route only active
+ledger entries. The ledger is initialized
+from the previous state-directory ledger when present, otherwise from recorded
+origins; retained `.planner-state` files are not read. The previous ledger is left
+intact and is not consulted after the workspace ledger exists. An absent or
+duplicate recorded entry, invalid JSON, or a missing initialized ledger fails
+closed. Concurrent cockpit updates use the adjacent `.lock` directory.
+
+For manual editing, acquire that same lock before opening the file and release it
+after saving, so cockpit updates cannot overwrite an editor buffer. For example,
+in a shell with `ledger` set to the exact JSON path, run
+`mkdir "$ledger.lock" && { trap 'rmdir "$ledger.lock"' EXIT; "${EDITOR:-vi}" "$ledger"; }`.
+Use a separate shell for this command. If an editor or shell crashes with the lock
+held, verify no editor is still using it before removing the empty lock directory.
+Only edit the state; preserve workspace, adapter and session identities.
 
 Review reconciliation is independent of that delivery path. At coordinator resume
 and work boundaries, inspect `pending_reviews` in

@@ -69,12 +69,12 @@ function M.tabline()
   return table.concat(labels, '%#TabLineFill# ') .. '%#TabLineFill#%=%@v:lua.AgentCockpitNew@ + %X'
 end
 
-function M.new(section_key)
+function M.new(section_key, section_title)
   if not plan_buffer or not vim.api.nvim_buf_is_valid(plan_buffer) then return M.open() end
   vim.cmd('tabnew')
   vim.api.nvim_win_set_buf(0, plan_buffer)
   local tab = vim.api.nvim_get_current_tabpage()
-  local ok, target = pcall(M.open, true, type(section_key) == 'string' and section_key or nil)
+  local ok, target = pcall(M.open, true, type(section_key) == 'string' and section_key or nil, nil, section_title)
   if not ok or not target then
     if vim.api.nvim_tabpage_is_valid(tab) then
       select_tab(tab)
@@ -396,7 +396,7 @@ end
 
 function M.stage(source)
   local tab, window = vim.api.nvim_get_current_tabpage(), vim.api.nvim_get_current_win()
-  local successor = M.new()
+  local successor = M.new(nil, source._cockpit.section_title)
   if successor then
     successor._cockpit.handoff_staging = true
     -- Constructor-generated context labels are not a human draft. This new
@@ -488,7 +488,10 @@ local function setup_plan()
         if not ok then notify(tostring(sections)); return end
         for _, section in ipairs(sections) do
           local target = routes[section.key]
-          if target then target._cockpit.label = section.label end
+          if target then
+            target._cockpit.label = section.label
+            target._cockpit.section_title = section.parent and (section.parent .. ' / ' .. section.title) or section.title
+          end
         end
         vim.cmd('redrawtabline')
       end,
@@ -497,7 +500,7 @@ local function setup_plan()
 end
 
 -- Opening authenticates/resumes ACP, but never submits a user message.
-function M.open(fresh, section_key, resume_origin)
+function M.open(fresh, section_key, resume_origin, section_title)
   if vim.env.AGENT_CONFIG_NO_LLM == '1' then notify('Model startup disabled by --no-llm'); return end
   local chat = active()
   local chosen, _, selection_error = require('agent_config_roles').planner(resume_origin and resume_origin.adapter)
@@ -530,7 +533,8 @@ function M.open(fresh, section_key, resume_origin)
     },
     callbacks = { on_created = { function(created)
       created._cockpit = { sending = false, submission = 0, queue = {}, number = serial,
-        label = serial == 1 and 'Default' or nil }
+        label = serial == 1 and 'Default' or nil, resume_origin = resume_origin,
+        section_title = section_title or (serial == 1 and 'Default' or nil) }
       require('agent_config_prompt_choices').install()
       require('agent_config_steering').watch_approval(created)
       require('agent_config_cockpit').attach(created, workspace, fresh or serial > 1, section_key, serial == 1, resume_origin)
@@ -722,6 +726,14 @@ function M.open(fresh, section_key, resume_origin)
   -- Avoid remapping gt into CodeCompanion's gtx/gty buffer-local mappings.
   vim.keymap.set('n', 'H', 'gT', { buffer = target.bufnr, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = target.bufnr, desc = 'Next tab' })
+  vim.keymap.set('n', '<Space>af', function()
+    local connection = target.acp_connection
+    local session = connection and (connection.session_id or connection._agent_config_last_session)
+    if not session then notify('Planner state: ACP session is not ready'); return end
+    local identity = { workspace = connection._agent_config_workspace, adapter = target.adapter.name, session = session }
+    local ok, err = pcall(require('agent_config_planner_state').set, identity, 'done')
+    if not ok then notify('Planner state: ' .. tostring(err)) else notify('Planner state: done') end
+  end, { buffer = target.bufnr, desc = 'Mark this Planner done' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
     target._cockpit.sending = false
@@ -797,7 +809,11 @@ local function origin_chat(identity)
     local connection = target.acp_connection
     if vim.api.nvim_tabpage_is_valid(tab) and connection and
         connection._agent_config_workspace == identity.workspace and
-        target.adapter.name == identity.adapter and connection.session_id == identity.session then
+        target.adapter.name == identity.adapter and (connection.session_id == identity.session or
+          (not connection.session_id and target._cockpit.resume_origin and
+            target._cockpit.resume_origin.workspace == identity.workspace and
+            target._cockpit.resume_origin.adapter == identity.adapter and
+            target._cockpit.resume_origin.session == identity.session)) then
       return target, tab
     end
   end
@@ -872,6 +888,61 @@ function M.restore()
   end)
 end
 
+-- Review durable identities without opening or changing their sessions.
+function M.planners()
+  local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins'
+  local items = {}
+  for _, path in ipairs(vim.fn.glob(directory .. '/*.json', false, true)) do
+    local identity = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+    if identity.workspace == workspace then
+      local state = require('agent_config_planner_state').lookup(identity)
+      if state then
+        local display = path .. '.display'
+        local name = vim.uv.fs_stat(display) and vim.json.decode(table.concat(vim.fn.readfile(display), '\n')).name
+        items[#items + 1] = { identity = identity, name = name, state = state }
+      end
+    end
+  end
+  vim.ui.select(items, { prompt = 'Review Planner:', format_item = function(item)
+    return item.state .. ' — ' .. (item.name or 'Planner') .. ' — ' .. item.identity.adapter .. ' / ' .. item.identity.session
+  end }, function(item)
+    if not item then return end
+    vim.ui.select({ 'active', 'done', 'open' }, { prompt = 'Planner action:' }, function(state)
+      if not state then return end
+      if state == 'open' then M.focus_origin(item.identity); return end
+      local ok, err = pcall(require('agent_config_planner_state').set, item.identity, state)
+      if not ok then notify('Planner state: ' .. tostring(err)) else notify('Planner state: ' .. state) end
+    end)
+  end)
+end
+
+-- Wait for the routed tabs to establish their exact identities before opening
+-- additional recorded origins. Their loads are asynchronous.
+local function restore_recorded_origins()
+  for tab, target in pairs(conversations) do
+    if vim.api.nvim_tabpage_is_valid(tab) and target.acp_connection and
+        not target.acp_connection.session_id and not target.acp_connection._agent_config_session_error then
+      vim.defer_fn(restore_recorded_origins, 50)
+      return
+    end
+  end
+  local selected = vim.api.nvim_get_current_tabpage()
+  local window = vim.api.nvim_get_current_win()
+  local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins'
+  for _, identity in ipairs(require('agent_config_planner_state').active(workspace)) do
+    local key = vim.fn.sha256(vim.json.encode({ identity.workspace, identity.adapter, identity.session }))
+    local path = directory .. '/' .. key .. '.json'
+    local ok, record = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
+    if not ok or not vim.deep_equal(record, identity) then
+      notify('Cannot restore Planner with missing or invalid origin: ' .. path)
+    elseif not origin_chat(identity) then
+      M.focus_origin(identity)
+    end
+  end
+  if vim.api.nvim_tabpage_is_valid(selected) then select_tab(selected) end
+  if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
+end
+
 -- Always open Default; saved subsection tabs retain their existing routing.
 function M.start()
   local restore_sections = vim.env.AGENT_CONFIG_NO_LLM ~= '1'
@@ -898,19 +969,25 @@ function M.start()
   end
   local chat = M.open()
   if not chat then return end
+  if vim.fn.exists(':CockpitPlanners') == 0 then
+    vim.api.nvim_create_user_command('CockpitPlanners', M.planners, {})
+  end
   if vim.fn.exists(':CockpitRestore') == 0 then
     vim.api.nvim_create_user_command('CockpitRestore', M.restore, {})
   end
-  notify('Saved Planners with unresolved work: :CockpitRestore to inspect/reopen exact sessions (no prompt replay)')
-  if not restore_sections then return chat end
+  if not restore_sections then
+    restore_recorded_origins()
+    return chat
+  end
   local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
   if not ok then
     notify(tostring(sections))
+    restore_recorded_origins()
     return chat
   end
   for _, section in ipairs(sections) do
     if not routes[section.key] and require('agent_config_cockpit').has_section(chat.adapter.name, section.key) then
-      local target = M.new(section.key)
+      local target = M.new(section.key, section.parent and (section.parent .. ' / ' .. section.title) or section.title)
       if target then
         routes[section.key] = target
         target._cockpit.label = section.label
@@ -919,6 +996,7 @@ function M.start()
   end
   select_tab(chat._cockpit.tab)
   vim.api.nvim_set_current_win(chat._cockpit.editor)
+  restore_recorded_origins()
   return chat
 end
 
@@ -929,11 +1007,13 @@ function M.route(buffer, first, last)
   if not target and not section.id then target = default_chat end
   if target and (not vim.api.nvim_buf_is_valid(target.bufnr) or
       not vim.api.nvim_tabpage_is_valid(target._cockpit.tab)) then target = nil end
-  if not target then target = M.new(section.id and section.key or nil) end
+  local section_title = section.parent and (section.parent .. ' / ' .. section.title) or section.title
+  if not target then target = M.new(section.id and section.key or nil, section_title) end
   if not target then return end -- M.open already reported the specific failure.
   routes[section.key] = target
   if not section.id then default_chat = target end
   target._cockpit.label = section.label or section.title
+  target._cockpit.section_title = section_title
   select_tab(target._cockpit.tab)
   vim.api.nvim_win_set_buf(target._cockpit.editor, buffer)
   vim.api.nvim_set_current_win(target._cockpit.editor)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Public cockpit CLI tests. Isolated HOME, fake tmux/agents, real Git and Neovim."""
 import fcntl
+import hashlib
 import json
 import os
 import runpy
@@ -330,7 +331,6 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         plan = self.workspace / 'plan.md'
         plan.write_text(plan.read_text() + '### Never opened\nText\n### Marker only <!-- ocp:unassociated -->\n')
         # Exact anonymous/deleted-section origins survive independently of Plan headings.
-        import hashlib
         origins = self.base / 'state/nvim/agent-config/cockpit/origins'
         for session_id in ('anonymous-unfinished', 'deleted-section-unfinished'):
             identity = dict(workspace=str(self.workspace), adapter='bob', session=session_id)
@@ -340,6 +340,14 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             folder = Path(str(origin) + '.actions')
             folder.mkdir(exist_ok=True)
             (folder / '.recovery').write_text(json.dumps(dict(manual=True, latest_user=dict(id='unfinished'))))
+        unlisted = dict(workspace=str(self.workspace), adapter='bob', session='unlisted-origin')
+        unlisted_key = hashlib.sha256(json.dumps(list(unlisted.values()), separators=(',', ':')).encode()).hexdigest()
+        (origins / (unlisted_key + '.json')).write_text(json.dumps(unlisted))
+        ledger = self.workspace / 'planner-ledger.json'
+        entries = json.loads(ledger.read_text())
+        entries['planners'].extend(dict(adapter='bob', session=session_id, state='active')
+                                   for session_id in ('anonymous-unfinished', 'deleted-section-unfinished'))
+        ledger.write_text(json.dumps(entries))
         session_ids = self.base / 'section-sessions'
         session_ids.write_text(json.dumps(json.loads(session_ids.read_text()) +
                                          ['anonymous-unfinished', 'deleted-section-unfinished']))
@@ -373,7 +381,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                           (self.base / 'acp.log').read_text().splitlines()[prior_events:]]
                 self.assertEqual(events.count('session/new'), 1 if restore == 'fresh' else 0,
                                  'Only a fresh Default may create a session')
-                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 3 if restore == 'zero' else 6)
+                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 6)
                 self.assertEqual(events.count('session/prompt'), int(restore in ('zero', 'fresh')))
                 self.assertEqual(session.read_text(), 'silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
 
@@ -654,6 +662,19 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_section_restart(self):
         self.headless_nvim([('bob', case) for case in ('restart-create', 'restart-resume', 'restart-failure')])
 
+    def test_empty_ledger_starts_only_default(self):
+        self.env['TASK_LEDGER_START'] = '1'
+        self.headless_nvim([('bob', 'new')])
+
+    def test_restore_multiple_planners(self):
+        self.env['TASK_MULTIPLE_PLANNERS'] = '1'
+        self.headless_nvim([('bob', 'restart-create'), ('bob', 'restart-resume')])
+
+    def test_done_planners_restart(self):
+        self.env['TASK_MULTIPLE_PLANNERS'] = '1'
+        self.env['TASK_PLANNER_STATES'] = '1'
+        self.headless_nvim([('bob', 'restart-create'), ('bob', 'restart-resume')])
+
     def test_request_queue(self):
         self.headless_nvim([('bob', case) for case in ('request-queue', 'request-rapid', 'queue-cli-error', 'queue-submit-error', 'queue-acp-error', 'queue-session-change')])
 
@@ -734,6 +755,21 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         cases += [('invalid', 'no-agent')]
         if selected_cases is not None:
             cases = selected_cases
+        if any(scenario == 'restart-create' for _, scenario in cases):
+            # Existing restart coverage starts from a recorded Default, not ACP discovery.
+            workspace = str(self.workspace)
+            cockpit = self.base / 'state/nvim/agent-config/cockpit'
+            identity = dict(workspace=workspace, adapter='bob', session='previous')
+            origin_key = hashlib.sha256(json.dumps(list(identity.values()), separators=(',', ':')).encode()).hexdigest()
+            origins = cockpit / 'origins'
+            origins.mkdir(parents=True, exist_ok=True)
+            (origins / (origin_key + '.json')).write_text(json.dumps(identity))
+            defaults = cockpit / 'defaults' / hashlib.sha256(b'bob').hexdigest()
+            defaults.mkdir(parents=True, exist_ok=True)
+            (defaults / (hashlib.sha256(workspace.encode()).hexdigest() + '.json')).write_text(
+                json.dumps(dict(key=workspace, cwd=workspace, sessionId='previous')))
+            (self.workspace / 'planner-ledger.json').write_text(json.dumps(dict(workspace=workspace,
+                planners=[dict(adapter='bob', session='previous', state='active')])))
         for choice, scenario in cases:
             with self.subTest(choice=choice, scenario=scenario):
                 log = self.base/'acp.log'
@@ -790,6 +826,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(Path(started.read_text()).name, 'claude-agent-acp' if scenario == 'actions' and not self.env.get('TASK_ACTION_CASE') else command)
                 events = [json.loads(line) for line in log.read_text().splitlines()]
                 methods = [event['method'] for event in events]
+                if self.env.get('TASK_LEDGER_START'):
+                    self.assertNotIn('session/list', methods, 'An empty ledger must not discover ACP sessions')
+                    self.assertEqual(methods.count('session/new'), 1)
+                    self.assertNotIn('session/load', methods)
                 settings = [event['params'] for event in events if event['method'] == 'session/set_config_option']
                 if choice == 'codex' and scenario in ('new', 'model-resume', 'reset', 'model-failure'):
                     sessions = [event['params'].get('sessionId', 'first' if scenario == 'new' else 'fresh')
@@ -827,9 +867,21 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     self.assertNotIn('session/prompt', methods)
                     continue
                 if scenario.startswith('restart-'):
-                    self.assertEqual(methods.count('session/new'), 3 if scenario == 'restart-create' else 0)
-                    self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 4, 'restart-failure': 2}[scenario])
-                    self.assertNotIn('session/prompt', methods)
+                    if scenario == 'restart-resume' and self.env.get('TASK_PLANNER_STATES'):
+                        self.assertEqual(methods.count('session/new'), 2)
+                        self.assertEqual(methods.count('session/load'), 4)
+                        self.assertNotIn('session/prompt', methods)
+                        continue
+                    self.assertEqual(methods.count('session/new'), (4 if self.env.get('TASK_MULTIPLE_PLANNERS') else 3) if scenario == 'restart-create' else 0)
+                    self.assertEqual(methods.count('session/load'), {'restart-create': 1, 'restart-resume': 5 if self.env.get('TASK_MULTIPLE_PLANNERS') else 4, 'restart-failure': 2}[scenario])
+                    if scenario == 'restart-create' and self.env.get('TASK_MULTIPLE_PLANNERS'):
+                        self.assertEqual(methods.count('session/prompt'), 1)
+                    else:
+                        self.assertNotIn('session/prompt', methods)
+                    if scenario == 'restart-resume' and self.env.get('TASK_MULTIPLE_PLANNERS'):
+                        expected = ['previous'] + json.loads((self.base / 'expected-sections').read_text())
+                        loaded = [event['params']['sessionId'] for event in events if event['method'] == 'session/load']
+                        self.assertCountEqual(loaded, expected)
                     continue
                 self.assertEqual(methods.count('session/new'), (7 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'tab-bob-usage'))))
                 self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))
