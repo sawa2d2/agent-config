@@ -230,6 +230,51 @@ class WorkerOwned(unittest.TestCase):
         self.assertIn(self.worker['worktree'], result['reason'])
         self.assertEqual(self.received(), 0)
 
+    def test_late_first_ack_recovers_failed_start(self):
+        self.bind_todo()
+        self.worker['execution_policy'] = 'worker'
+        self.worker['orchestration'] = dict(mode='detached')
+        self.worker['role_sessions'] = {}
+        self.worker['launch'] = 'failed'
+        self.worker['launch_error'] = 'startup report timeout'
+        self.worker['report'] = None
+        del self.worker['execution']
+        self.save(self.ledger, self.worker)
+        self.save(self.base / 'recovery.json', dict(args=[str(ROOT / 'bin/codex-delegate'),
+            '--report', self.identity, 'running', '--ack-worker-ownership', '--summary', 'Started'],
+            env=dict(self.env, CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))))
+        self.tmux('send-keys', '-t', self.pane, 'RECOVER', 'Enter')
+        self.wait(lambda: (self.base / 'recovery-result').exists())
+        result = json.loads((self.base / 'recovery-result').read_text())
+        self.assertEqual(result['code'], 0, result['error'])
+        updated = json.loads(self.ledger.read_text())
+        self.assertEqual(updated['launch'], 'verified')
+        self.assertEqual(updated['execution']['owner'], 'worker')
+        self.assertEqual(updated['execution']['route']['plan_tasks'], self.worker['plan_tasks'])
+        self.assertEqual(updated['id'], self.identity)
+        self.assertEqual(self.received(), 0)
+
+    def test_failed_start_rejects_uncertain_ownership(self):
+        self.bind_todo()
+        self.worker['execution_policy'] = 'worker'
+        self.worker['orchestration'] = dict(mode='detached')
+        self.worker['role_sessions'] = {}
+        self.worker['launch'] = 'failed'
+        self.worker['report'] = None
+        del self.worker['execution']
+        self.save(self.ledger, self.worker)
+        self.tmux('set-option', '-p', '-t', self.pane, '@codex_delegate_task', 'different-worker')
+        self.save(self.base / 'recovery.json', dict(args=[str(ROOT / 'bin/codex-delegate'),
+            '--report', self.identity, 'running', '--ack-worker-ownership', '--summary', 'Started'],
+            env=dict(self.env, CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))))
+        self.tmux('send-keys', '-t', self.pane, 'RECOVER', 'Enter')
+        self.wait(lambda: (self.base / 'recovery-result').exists())
+        result = json.loads((self.base / 'recovery-result').read_text())
+        self.assertNotEqual(result['code'], 0)
+        self.assertIn('tmux identity mismatch', result['error'])
+        self.assertEqual(json.loads(self.ledger.read_text()), self.worker)
+        self.assertEqual(self.received(), 0)
+
     def test_resumed_exact_worker_reack_preserves_uncertain_delivery(self):
         self.bind_todo()
         self.worker['execution_policy'] = 'worker'

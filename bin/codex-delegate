@@ -682,6 +682,33 @@ def main():
             if args.ack_worker_ownership:
                 if data.get('execution_policy') != 'worker':
                     raise ValueError('Only an opted-in worker may acknowledge responsibility')
+                if data.get('launch') == 'failed' and not data.get('execution'):
+                    if args.branch != 'running':
+                        raise ValueError('Failed startup recovery requires a running ownership report')
+                    import orchestrator_handoff
+                    import cockpit_actions
+                    with orchestrator_handoff.locked(data['ocp_origin']), cockpit_actions.locked(data['ocp_origin']), writing(*context) as folder:
+                        path = folder / (task_id + '.json')
+                        current = read(path)
+                        handoff = orchestrator_handoff.record(data['ocp_origin'])
+                        if handoff and handoff['phase'] not in ('cancelled', 'recovered'):
+                            raise ValueError('Planner handoff began during startup; execution transfer is not confirmed')
+                        if current.get('launch') != 'failed' or current.get('execution'):
+                            raise ValueError('Worker startup state changed; inspect before recovery')
+                        route = worker_execution.acknowledgment(current, root, session)
+                        stamp = now()
+                        current['codex_session'] = session
+                        current['role_sessions'] = dict(current.get('role_sessions', {}), worker=session)
+                        current['execution_ack'] = dict(at=stamp, route=route)
+                        current['execution'] = dict(owner='worker', acknowledged_at=stamp, route=route)
+                        current['launch'] = 'verified'
+                        report = dict(state=args.branch, summary=args.summary, checks=args.checks,
+                                      commits=args.commit, reported_at=stamp)
+                        worker_notifications.record(current, report)
+                        current.update(report=report, updated_at=stamp)
+                        replace(path, current)
+                    print(f'codex-delegate: {task_id} reported {args.branch}')
+                    return
                 if data.get('execution'):
                     import cockpit_actions
                     # Share the send lock; preserve all in-flight delivery reservations.
