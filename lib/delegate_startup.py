@@ -116,6 +116,17 @@ def send_literal(pane, text):
         tmux("send-keys", "-t", pane, "-l", "--", chunk)
 
 
+def paste(pane, text):
+    # Bracketed when the pane's application requested it. A named buffer
+    # preserves the user's paste buffer.
+    buffer = "delegate-" + uuid.uuid4().hex
+    tmux("load-buffer", "-b", buffer, "-", input=text)
+    try:
+        tmux("paste-buffer", "-p", "-t", pane, "-b", buffer)
+    finally:
+        tmux("delete-buffer", "-b", buffer)
+
+
 def wait_for(check, seconds, description):
     deadline = time.monotonic() + seconds
     while True:
@@ -146,12 +157,20 @@ def submit(pane, arguments):
         return tmux("display-message", "-p", "-t", pane, "#{@delegate_ready}") == token
     wait_for(ready, 10, "interactive shell acknowledgement")
     lines = launch_lines(arguments)
-    for index, line in enumerate(lines):
-        send_literal(pane, line)
-        # ble.sh keeps Enter as newline after a continuation; C-j accepts the
-        # complete multiline command and is also Bash/Zsh's normal line feed.
-        tmux("send-keys", "-t", pane,
-             "C-j" if len(lines) > 1 and index == len(lines) - 1 else "Enter")
+    if len(lines) == 1:
+        send_literal(pane, lines[0])
+        tmux("send-keys", "-t", pane, "Enter")
+        return
+    # Typed continuation Enters are unsafe: a line editor still consuming
+    # queued input may briefly restore cooked tty mode, and the kernel's ICRNL
+    # turns CRs arriving then into LFs that accept a partial command. tmux
+    # brackets the paste only when the shell requested it, so the editor
+    # inserts the lines literally; other shells receive the same CR-terminated
+    # lines as typed input. C-j accepts the multiline command in Bash/Zsh
+    # editors (where Enter after a pasted continuation may insert a newline)
+    # and terminates the last line in canonical mode.
+    paste(pane, "\n".join(lines))
+    tmux("send-keys", "-t", pane, "C-j")
 
 
 def agent_process(pane, agent):
@@ -202,13 +221,8 @@ def bob_prompt(pane, prompt):
         return agent_process(pane, "bob") is not None and "❯" in tmux("capture-pane", "-p", "-t", pane)
     wait_for(ready, 30, "Bob's input box")
     # Bracketed paste protects multiline content from being submitted as
-    # separate messages. A named buffer preserves the user's paste buffer.
-    buffer = "delegate-" + uuid.uuid4().hex
-    tmux("load-buffer", "-b", buffer, "-", input=prompt)
-    try:
-        tmux("paste-buffer", "-p", "-t", pane, "-b", buffer)
-    finally:
-        tmux("delete-buffer", "-b", buffer)
+    # separate messages.
+    paste(pane, prompt)
     tmux("send-keys", "-t", pane, "Enter")
     pane_alive(pane)
 

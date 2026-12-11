@@ -75,6 +75,8 @@ elif name == 'codex':
                         os.environ.get('WORKER_REPORT', 'running'), '--summary', 'Fixture worker acknowledged',
                         '--checks', 'fixture startup'], check=True)
 else:
+    if a[0] == 'load-buffer':
+        a.append(sys.stdin.read())  # Log stdin so launch_commands sees pasted input.
     with (base / 'tmux.log').open('a') as f: f.write(json.dumps(a) + '\\n')
     if os.environ.get('FAIL_TMUX') == a[0]:
         print(os.environ.get('TMUX_ERROR', 'fixture permission denied'), file=sys.stderr)
@@ -106,6 +108,13 @@ else:
             (base / 'ready').write_text(a[-1])
         elif a[-2] == '@codex_delegate_task':
             (base / ('pane-' + a[a.index('-t') + 1])).write_text(a[-1])
+    elif a[0] == 'load-buffer':
+        (base / ('buffer-' + a[a.index('-b') + 1])).write_text(a[-1])
+    elif a[0] == 'delete-buffer':
+        (base / ('buffer-' + a[a.index('-b') + 1])).unlink()
+    elif a[0] == 'paste-buffer':
+        with (base / ('keys-' + a[a.index('-t') + 1])).open('a') as f:
+            f.write((base / ('buffer-' + a[a.index('-b') + 1])).read_text())
     elif a[0] == 'send-keys':
         pane = a[a.index('-t') + 1]
         keys = base / ('keys-' + pane)
@@ -222,8 +231,13 @@ commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitli
 assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
 assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
 def launch_commands(commands):
-    pending, keys = {}, []
+    pending, keys, buffers = {}, [], {}
     for a in commands:
+        if a[:1] == ['load-buffer']:
+            buffers[a[a.index('-b') + 1]] = a[-1]
+        elif a[:1] == ['paste-buffer']:
+            pane = a[a.index('-t') + 1]
+            pending[pane] = pending.get(pane, '') + buffers[a[a.index('-b') + 1]]
         if a[:1] != ['send-keys']:
             continue
         pane = a[a.index('-t') + 1]

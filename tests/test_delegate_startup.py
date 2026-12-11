@@ -25,7 +25,7 @@ class StartupTests(unittest.TestCase):
             home = Path(directory)
             (home / '.bashrc').write_text(f'source "{share}/ble.sh" --attach=none\nble-attach\n')
             target = home / 'result.json'
-            prompt = 'long delegate task ' * 200
+            prompt = ('long delegate task; quoted \'text\'\n' * 250)
             code = 'import json,sys;open(sys.argv[1],"w").write(json.dumps(sys.argv[2:]))'
             socket = 'delegate-ble-' + home.name
             (home / '.cache').mkdir()
@@ -168,48 +168,49 @@ class StartupTests(unittest.TestCase):
                     os.waitpid(pid, 0)
 
     def test_long_prompt_reaches_real_tmux_pane_intact(self):
-        # Exercise canonical terminal input through a real interactive Bash and tmux.
+        # Exercise canonical terminal input (no editor, no bracketed paste) and
+        # plain Bash/Zsh line editors through a real interactive shell and tmux.
         import json
+        import os
         import shutil
         import time
         if not shutil.which('tmux'):
             self.skipTest('tmux not installed')
-        # Newlines escape to 4 bytes; ';' and '-' land on chunk boundaries.
-        prompt = '日本語;-x\n' * 2500 + "' $(touch injected) `touch injected2` \\ end"
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / 'result.json'
-            # Rename so a partially written result is never read.
-            code = ('import json,os,sys;open(sys.argv[1]+".tmp","w").write(json.dumps(sys.argv[2:]));'
-                    'os.replace(sys.argv[1]+".tmp",sys.argv[1])')
-            command = ['python3', '-c', code, str(target), prompt, '']
-            self.assertGreater(len(startup.shell_command(command).encode()), 16384)
-            socket = 'delegate-test-' + Path(directory).name
-            real = startup.tmux
-            chunks = []
-
-            def isolated(*args, **kwargs):
-                if args[0] == 'send-keys' and '-l' in args:
-                    chunks.append(args[-1])
-                return real('-L', socket, *args, **kwargs)
-            subprocess.run(['tmux', '-L', socket, '-f', '/dev/null', 'new-session', '-d',
-                            '-x', '200', '-y', '50', 'env PS1="$ " bash --norc --noediting -i'],
-                           cwd=directory, check=True)
-            try:
-                pane = subprocess.check_output(['tmux', '-L', socket, 'display-message', '-p',
-                                                '#{pane_id}'], text=True).strip()
-                with patch.object(startup, 'tmux', side_effect=isolated):
-                    startup.submit(pane, command)
-                deadline = time.monotonic() + 10
-                while not target.exists() and time.monotonic() < deadline:
-                    time.sleep(.1)
-                output = subprocess.check_output(['tmux', '-L', socket, 'capture-pane', '-p', '-t', pane], text=True)
-                self.assertTrue(target.exists(), output)
-                self.assertEqual(json.loads(target.read_text()), [prompt, ''])
-                self.assertFalse(list(Path(directory).glob('injected*')))
-                self.assertGreater(len(chunks), 2)
-                self.assertTrue(all(len(c.encode()) <= startup.SEND_KEYS_CHUNK_BYTES for c in chunks))
-            finally:
-                subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True)
+        shells = ['bash --norc --noediting -i', 'bash --norc -i']
+        if shutil.which('zsh'):
+            shells.append('zsh -f -i')
+        # Newlines escape to 4 bytes; ';' and '-' land on fragment boundaries.
+        prompts = ['日本語;-x\n' * 2500 + "' $(touch injected) `touch injected2` \\ end",
+                   'long delegate task; quoted \'text\'\n' * 250]
+        for shell in shells:
+            for prompt in prompts:
+                with self.subTest(shell=shell, prompt=prompt[:10]), tempfile.TemporaryDirectory() as directory:
+                    target = Path(directory) / 'result.json'
+                    # Rename so a partially written result is never read.
+                    code = ('import json,os,sys;open(sys.argv[1]+".tmp","w").write(json.dumps(sys.argv[2:]));'
+                            'os.replace(sys.argv[1]+".tmp",sys.argv[1])')
+                    command = ['python3', '-c', code, str(target), prompt, '']
+                    self.assertGreater(len(startup.launch_lines(command)), 1)
+                    socket = 'delegate-test-' + Path(directory).name
+                    real = startup.tmux
+                    env = dict(os.environ, HOME=directory, INPUTRC='/dev/null', PS1='$ ')
+                    env.pop('TMUX', None)
+                    subprocess.run(['tmux', '-L', socket, '-f', '/dev/null', 'new-session', '-d',
+                                    '-x', '200', '-y', '50', shell], env=env, cwd=directory, check=True)
+                    try:
+                        pane = subprocess.check_output(['tmux', '-L', socket, 'display-message', '-p',
+                                                        '#{pane_id}'], text=True).strip()
+                        with patch.object(startup, 'tmux', side_effect=lambda *a, **kw: real('-L', socket, *a, **kw)):
+                            startup.submit(pane, command)
+                        deadline = time.monotonic() + 10
+                        while not target.exists() and time.monotonic() < deadline:
+                            time.sleep(.1)
+                        output = subprocess.check_output(['tmux', '-L', socket, 'capture-pane', '-p', '-t', pane], text=True)
+                        self.assertTrue(target.exists(), output)
+                        self.assertEqual(json.loads(target.read_text()), [prompt, ''])
+                        self.assertFalse(list(Path(directory).glob('injected*')))
+                    finally:
+                        subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True)
 
     def test_codex_requires_explicit_report(self):
         from contextlib import nullcontext, redirect_stdout
