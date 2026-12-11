@@ -102,7 +102,10 @@ else:
         (base / ('dir-' + pane)).write_text(a[a.index('-c') + 1])
         print(pane)
     elif a[0] == 'set-option':
-        (base / ('ready' if a[-2] == '@delegate_ready' else 'pane-' + a[a.index('-t') + 1])).write_text(a[-1])
+        if a[-2] == '@delegate_ready':
+            (base / 'ready').write_text(a[-1])
+        elif a[-2] == '@codex_delegate_task':
+            (base / ('pane-' + a[a.index('-t') + 1])).write_text(a[-1])
     elif a[0] == 'send-keys':
         pane = a[a.index('-t') + 1]
         keys = base / ('keys-' + pane)
@@ -211,6 +214,8 @@ assert not first.get('orchestration') and not first.get('execution')
 reference = json.loads(Path(str(ocp_origin) + '.workers', second['id'] + '.json').read_text())
 assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
+assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
+assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
 keys = [a[-1] for a in commands if a[:1] == ['send-keys'] and '-l' in a]
 keys = [key for key in keys if "codex" in key]
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']

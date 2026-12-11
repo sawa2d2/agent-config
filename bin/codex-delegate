@@ -440,6 +440,8 @@ def launch(args, context):
                pane_pid=run("tmux", "display-message", "-p", "-t", pane, "#{pane_pid}"),
                window=None if args.pane else run("tmux", "display-message", "-p", "-t", pane, "#{window_id}"))
         run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_task", task_id)
+        if ocp_origin:
+            run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_planner_origin", ocp_origin)
         submit(pane, command)
         update(context, task_id, launch="sent")
         print(f"codex-delegate: launch input sent (pane {pane}); waiting up to 90s for worker report", flush=True)
