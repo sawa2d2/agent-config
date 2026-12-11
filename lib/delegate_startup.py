@@ -86,6 +86,21 @@ def check_length(arguments):
                            "or put the details in the selected shared task note")
 
 
+def launch_lines(arguments):
+    # Keep each physical terminal line below the canonical input limit. Shell
+    # continuations concatenate separately quoted fragments into one argument.
+    command = shell_command(arguments)
+    if len(command.encode()) <= 2000:
+        return [command]
+    fragments = []
+    for argument in arguments:
+        pieces = [argument[i:i + 500] for i in range(0, len(argument), 500)] or [""]
+        for index, piece in enumerate(pieces):
+            prefix = " " if fragments and index == 0 else ""
+            fragments.append(prefix + shell_command([piece]))
+    return [fragment + "\\" for fragment in fragments[:-1]] + fragments[-1:]
+
+
 def send_literal(pane, text):
     # Split on characters so UTF-8 sequences stay whole; '--' keeps a chunk
     # starting with '-' from being parsed as a flag.
@@ -130,8 +145,9 @@ def submit(pane, arguments):
         pane_alive(pane)
         return tmux("display-message", "-p", "-t", pane, "#{@delegate_ready}") == token
     wait_for(ready, 10, "interactive shell acknowledgement")
-    send_literal(pane, shell_command(arguments))
-    tmux("send-keys", "-t", pane, "Enter")
+    for line in launch_lines(arguments):
+        send_literal(pane, line)
+        tmux("send-keys", "-t", pane, "Enter")
 
 
 def agent_process(pane, agent):
