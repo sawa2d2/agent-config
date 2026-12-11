@@ -383,7 +383,11 @@ def plan_server(note):
 
 
 def plan_rpc(server, operation, payload):
-    expression = "luaeval(\"require('agent_config_plan')." + operation + "(_A)\", " + json.dumps(json.dumps(payload)) + ")"
+    if operation == 'add' and payload.get('multiline'):
+        call = "loadfile(vim.json.decode(_A).module)().add(_A)"
+    else:
+        call = "require('agent_config_plan')." + operation + "(_A)"
+    expression = 'luaeval(' + json.dumps(call) + ', ' + json.dumps(json.dumps(payload)) + ')'
     result = subprocess.run(['nvim', '--headless', '--server', server, '--remote-expr', expression],
                             text=True, capture_output=True, timeout=10)
     if result.returncode or result.stdout.startswith('error:'):
@@ -399,16 +403,19 @@ def plan_text(note):
         return stream.read()
 
 
-def plan_add(note, item):
+def plan_add(note, item, multiline=False):
     from agent_target import append_item
     server = plan_server(note)
     if server:
-        plan_rpc(server, 'add', dict(source=str(note.resolve()), item=item))
+        root = Path(__file__).resolve().parent.parent
+        plan_rpc(server, 'add', dict(source=str(note.resolve()), item=item, multiline=multiline,
+                                     module=str(root / 'deploy/nvim/lua/agent_config_plan.lua'),
+                                     command=str(root / 'bin/agent-task')))
     else:
         if note.is_symlink() and not note.exists():
             raise ValueError('Broken plan symlink: ' + str(note))
         text = plan_text(note) if note.exists() else ''
-        changed = append_item(text, item)
+        changed = append_item(text, item, multiline=multiline)
         with note.open('w', encoding='utf-8', newline='') as stream:
             stream.write(changed)
 

@@ -3,6 +3,8 @@
 from datetime import datetime
 import json
 import os
+import pty
+import select
 from pathlib import Path
 import shlex
 import shutil
@@ -238,7 +240,7 @@ git('branch', '-D', branch)
         self.start_editor()
         self.lua("vim.opt.runtimepath:prepend(" + json.dumps(str(ROOT / 'deploy/nvim')) + ")")
         self.lua("vim.cmd.edit(" + json.dumps(str(self.plan)) + ")")
-        self.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, {'# Dirty', '```agent-target', ' path : /missing-dirty-target ', '', '```', '- unsaved', '# Uncategorized', '- old'})")
+        self.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, {'# Dirty', '```agent-target', ' path : /missing-dirty-target ', '', '```', '- unsaved', '# Inbox', '- old'})")
         original = self.plan.read_bytes()
         state = self.base / 'state/agent-config/cockpit'
         state.mkdir(parents=True)
@@ -251,9 +253,30 @@ git('branch', '-D', branch)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return result.stdout
             plan('add', 'new task')
+            # Simulate an editor and PATH still running the installed single-line version.
+            self.lua("(function() require('agent_config_plan').add = function() return 'error: add requires one nonempty line' end end)()")
+            old_command = self.bin / 'agent-task'
+            old_command.write_text('#!/bin/sh\necho "old agent-task called" >&2\nexit 1\n')
+            old_command.chmod(0o755)
+            master, slave = pty.openpty()
+            try:
+                process = subprocess.Popen([str(ROOT / 'bin/plan'), 'add'], env=self.env,
+                                           stdin=slave, stdout=subprocess.PIPE, stderr=slave)
+                os.close(slave)
+                self.assertTrue(select.select([master], [], [], 5)[0])
+                os.read(master, 4096)
+                os.write(master, b'first\nsecond\r')
+                stdout, _ = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual(stdout.decode(), 'first\nsecond\n')
+            finally:
+                os.close(master)
+            old_command.unlink()
+            self.lua("(function() package.loaded['agent_config_plan'] = nil; require('agent_config_plan') end)()")
             live = self.lua("table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')")
             self.assertIn('- unsaved', live)
             self.assertIn('- old\n- new task', live)
+            self.assertIn('- first\n  second', live)
             self.assertEqual(self.lua('vim.bo.modified'), 'true')
             self.assertEqual(self.plan.read_bytes(), original)
             self.assertIn('- unsaved', plan('read'))

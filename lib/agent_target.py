@@ -85,7 +85,7 @@ def default_push(nodes, owner):
 def omitted_lines(nodes):
     omitted = set()
     for node in nodes[1:]:
-        if node['title'] == 'Uncategorized' or (node['config'] or {}).get('ignore'):
+        if node['title'] in ('Inbox', 'Uncategorized') or (node['config'] or {}).get('ignore'):
             omitted.update(range(node['start'], node['end']))
     return omitted
 
@@ -114,12 +114,14 @@ def path_inventory(text):
     return dict(paths=paths)
 
 
-def append_item(text, item):
-    require(item.strip() and not any(c in item for c in '\r\n\0'), 'add requires one nonempty line')
+def append_item(text, item, multiline=False):
+    require(item.strip() and not any(c in item for c in ('\r\0' if multiline else '\r\n\0')),
+            'add requires nonempty text' if multiline else 'add requires one nonempty line')
     nodes, _, _, _ = scopes(text.splitlines())
-    sections = [node for node in nodes[1:] if node['title'] == 'Uncategorized']
-    require(len(sections) <= 1, 'Multiple Uncategorized sections; choose one before adding')
+    sections = [node for node in nodes[1:] if node['title'] in ('Inbox', 'Uncategorized')]
+    require(len(sections) <= 1, 'Multiple Inbox or Uncategorized sections; choose one before adding')
     newline = '\r\n' if '\r\n' in text else '\n'
+    item = (newline + '  ').join(item.split('\n'))
     lines = text.splitlines(keepends=True)
     if sections:
         index = sections[0]['end']
@@ -127,4 +129,4 @@ def append_item(text, item):
             lines[index - 1] += newline
         lines.insert(index, '- ' + item + newline)
         return ''.join(lines)
-    return text + (newline if text and not text.endswith(('\n', '\r')) else '') + (newline if text else '') + '# Uncategorized' + newline + '- ' + item + newline
+    return text + (newline if text and not text.endswith(('\n', '\r')) else '') + (newline if text else '') + '# Inbox' + newline + '- ' + item + newline

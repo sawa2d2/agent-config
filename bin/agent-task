@@ -163,7 +163,7 @@ def main():
         if action == "add-text" and len(sys.argv) == 2:
             from agent_target import append_item
             data = json.load(sys.stdin)
-            print(json.dumps(dict(plan=append_item(data['plan'], data['item'])), ensure_ascii=False))
+            print(json.dumps(dict(plan=append_item(data['plan'], data['item'], multiline=data.get('multiline', False))), ensure_ascii=False))
             return 0
         if action == "archive" and len(sys.argv) == 2:
             data = json.load(sys.stdin)

@@ -180,18 +180,23 @@ notes are preserved; a broken symlink fails explicitly. Without a note,
 agent-config, alongside editor/chat startup and selection delivery. `plan show` and `plan path` keep their existing behavior.
 `plan read` prints a view excluding each heading subtree whose `agent-target`
 block contains a bare `ignore` directive and the literal
-`Uncategorized` section, without editing the source. `plan inventory` emits JSON
+`Inbox` section, without editing the source. `plan inventory` emits JSON
 with each visible explicit target `path`/`lead`, original source line, existence and directory status;
 missing paths remain visible. Both use the shared selection parser and prefer the
 owning editor's current buffer. Inventory applies the same subtree exclusions
 before emitting findings; the inventory skill consumes `plan read` instead of
 raw plan text so excluded scopes do not reach the AI. Retained headings and source
 content are unchanged. `plan show` still prints the exact saved file.
-`plan add "task text"` appends a plain bullet under `Uncategorized` (creates that
-heading if absent). With an owning editor it preserves dirty buffers without
-saving; clean buffers save through that editor. An inaccessible owner is an error,
+`plan add "task text"` appends a plain bullet under `Inbox` (creates that
+heading if absent). Existing `Uncategorized` sections remain excluded and accept
+additions; having both headings is ambiguous and prevents adding. With an owning
+editor it preserves dirty buffers without saving; clean buffers save through that editor. An inaccessible owner is an error,
 never permission to overwrite its file. `PLAN_FILE` overrides these operations;
 editing rejects an override pointing at a different note.
+
+`plan add` without an argument opens terminal input: Ctrl-J inserts a newline,
+Enter submits, and the entered text is printed to stdout after a successful add.
+Continuation lines are indented under the new bullet.
 
 Git selections touching a top-level plain `- task` or unchecked `- [ ] task` plan item carry an explicit plan
 task identity. On submission the editor appends `<!-- agent-task:ID -->` to that

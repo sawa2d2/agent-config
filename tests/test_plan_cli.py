@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import pty
+import select
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,7 +107,7 @@ class PlanCLI(unittest.TestCase):
         original = ('# Plan\n```agent-target\n  path : /missing/path  \n\n```\n'
                     '- keep\n## Private\n```agent-target\nignore\n```\n- hidden\n### Nested\n- hidden too\n'
                     '## Visible\n```text\n# ignore\n```\n- visible\n'
-                    '# Uncategorized\n- later\n# More private\n```agent-target\nignore\n```\n- hidden again\n# End\n- end\n')
+                    '# Inbox\n- later\n# More private\n```agent-target\nignore\n```\n- hidden again\n# End\n- end\n')
         self.plan.write_text(original)
         result = self.call('read')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -146,7 +148,7 @@ class PlanCLI(unittest.TestCase):
             '# Private\n```agent-target\n  ignore  \n\npath: /hidden-parent\n```\n- concealed\n'
             '## Child\n```agent-target\npath: /hidden-child\n```\n- child secret\n'
             '# Public\n```agent-target\n path : /visible-missing-target \n```\n- visible\n'
-            '# Uncategorized\n```agent-target\npath: /hidden-later\n```\n- later\n'
+            '# Inbox\n```agent-target\npath: /hidden-later\n```\n- later\n'
             '# More private\n```agent-target\nignore\npath: /hidden-heading\n```\n- hidden\n',
         ]
         for original in fixtures:
@@ -155,7 +157,7 @@ class PlanCLI(unittest.TestCase):
                 self.plan.write_bytes(source)
                 view = self.call('read')
                 self.assertEqual(view.returncode, 0, view.stderr)
-                self.assertEqual(view.stdout, '# Public' + original.split('# Public', 1)[1].split('# Uncategorized', 1)[0])
+                self.assertEqual(view.stdout, '# Public' + original.split('# Public', 1)[1].split('# Inbox', 1)[0])
                 audit = self.call('inventory')
                 self.assertEqual(audit.returncode, 0, audit.stderr)
                 paths = json.loads(audit.stdout)['paths']
@@ -165,17 +167,45 @@ class PlanCLI(unittest.TestCase):
                 self.assertNotIn('/hidden', audit.stdout)
                 self.assertEqual(self.plan.read_bytes(), source)
 
-    def test_add_appends_in_literal_uncategorized_section(self):
-        self.plan.write_text('# Plan\n- keep\n## Uncategorized\n- old\n## Other\n- other\n')
+    def test_add_appends_in_literal_inbox_section(self):
+        self.plan.write_text('# Plan\n- keep\n## Inbox\n- old\n## Other\n- other\n')
         result = self.call('add', 'new task')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.plan.read_text(), '# Plan\n- keep\n## Uncategorized\n- old\n- new task\n## Other\n- other\n')
+        self.assertEqual(self.plan.read_text(), '# Plan\n- keep\n## Inbox\n- old\n- new task\n## Other\n- other\n')
+
+    def test_legacy_uncategorized_stays_hidden_and_accepts_additions(self):
+        self.plan.write_text('# Plan\n- visible\n# Uncategorized\n- old\n')
+        self.assertEqual(self.call('read').stdout, '# Plan\n- visible\n')
+        self.assertEqual(self.call('add', 'new').returncode, 0)
+        self.assertEqual(self.plan.read_text(), '# Plan\n- visible\n# Uncategorized\n- old\n- new\n')
+        original = '# Inbox\n- one\n# Uncategorized\n- two\n'
+        self.plan.write_text(original)
+        self.assertNotEqual(self.call('add', 'new').returncode, 0)
+        self.assertEqual(self.plan.read_text(), original)
+
+    def test_interactive_add_multiline(self):
+        self.plan.write_text('# Plan\n')
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen([str(ROOT / 'bin/plan'), 'add'], env=self.env,
+                                       stdin=slave, stdout=subprocess.PIPE, stderr=slave)
+            os.close(slave)
+            ready, _, _ = select.select([master], [], [], 5)
+            self.assertTrue(ready, 'input prompt did not appear')
+            os.read(master, 4096)
+            os.write(master, b'first\nsecond\r')
+            stdout, _ = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(stdout.decode(), 'first\nsecond\n')
+            self.assertEqual(self.plan.read_text(), '# Plan\n\n# Inbox\n- first\n  second\n')
+        finally:
+            os.close(master)
 
     def test_add_creates_section_and_rejects_ambiguous_or_empty_input(self):
         self.plan.write_text('# Plan')
         self.assertEqual(self.call('add', 'first').returncode, 0)
-        self.assertEqual(self.plan.read_text(), '# Plan\n\n# Uncategorized\n- first\n')
-        for original, item in [('# Uncategorized\n# Uncategorized\n', 'task'), ('# Plan\n', '  '), ('# Plan\n', 'one\ntwo')]:
+        self.assertEqual(self.plan.read_text(), '# Plan\n\n# Inbox\n- first\n')
+        for original, item in [('# Inbox\n# Inbox\n', 'task'), ('# Plan\n', '  '), ('# Plan\n', 'one\ntwo')]:
             self.plan.write_text(original)
             self.assertNotEqual(self.call('add', item).returncode, 0)
             self.assertEqual(self.plan.read_text(), original)

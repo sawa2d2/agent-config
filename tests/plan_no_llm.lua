@@ -18,7 +18,7 @@ assert(vim.wait(5000, function() return result ~= nil end), 'plan add did not fi
 assert(result.code == 0, result.stdout .. result.stderr)
 local after = api.nvim_buf_get_lines(notes, 0, -1, false)
 for i, line in ipairs(before) do assert(after[i] == line, 'Preserve unsaved edits') end
-assert(after[#after - 1] == '# Uncategorized' and after[#after] == '- new task')
+assert(after[#after - 1] == '# Inbox' and after[#after] == '- new task')
 assert(vim.bo[notes].modified)
 assert(vim.deep_equal(vim.fn.readfile(api.nvim_buf_get_name(notes)), initial), 'Do not save unrelated edits')
 -- The actual Plan mappings must not enable models in explicit notes-only mode.

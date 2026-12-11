@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import termios
 from pathlib import Path
 
 
@@ -12,6 +13,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_target import read_view, path_inventory
 from agent_cockpit import plan_text, plan_add
 import worker_log
+
+
+def interactive_item():
+    if not sys.stdin.isatty():
+        raise ValueError('interactive add requires a terminal')
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    settings = termios.tcgetattr(fd)
+    settings[0] &= ~termios.ICRNL
+    settings[3] &= ~(termios.ICANON | termios.ECHO)
+    settings[6][termios.VMIN] = 1
+    settings[6][termios.VTIME] = 0
+    characters = []
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, settings)
+        print('Enter task (Ctrl-J: newline, Enter: submit): ', end='', file=sys.stderr, flush=True)
+        while True:
+            char = sys.stdin.read(1)
+            if char == '\r':
+                print(file=sys.stderr)
+                return ''.join(characters)
+            if not char or char == '\x04':
+                raise ValueError('interactive add cancelled')
+            if char in ('\x7f', '\b'):
+                if characters and characters[-1] != '\n':
+                    characters.pop()
+                    print('\b \b', end='', file=sys.stderr, flush=True)
+            elif char == '\n' or char.isprintable():
+                characters.append(char)
+                print(char, end='', file=sys.stderr, flush=True)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, original)
 
 
 def read_text(path):
@@ -74,10 +107,10 @@ Cockpit setup (run these yourself; plan does not perform setup):
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("show", help="Print PLAN_FILE.")
     commands.add_parser("path", help="Print the PLAN_FILE path.")
-    commands.add_parser("read", help="Print the plan excluding subtrees marked by agent-target ignore and the Uncategorized section.")
+    commands.add_parser("read", help="Print the plan excluding subtrees marked by agent-target ignore and the Inbox section.")
     commands.add_parser("inventory", help="Report visible agent-target paths, original source lines and existence as JSON.")
-    add = commands.add_parser("add", help="Append an item under Uncategorized through the owning editor.")
-    add.add_argument("text")
+    add = commands.add_parser("add", help="Append an item under Inbox through the owning editor.")
+    add.add_argument("text", nargs="?")
     logs = commands.add_parser("worker-log", help="Print saved Worker logs in this repository, without opening an editor or calling a model.")
     logs.add_argument("task_id", nargs="?", help="Show only this exact Worker task ID; otherwise show all recorded Workers.")
     args = parser.parse_args()
@@ -98,7 +131,11 @@ Cockpit setup (run these yourself; plan does not perform setup):
         elif args.command == "inventory":
             print(json.dumps(path_inventory(plan_text(plan)), ensure_ascii=False))
         elif args.command == "add":
-            plan_add(plan, args.text)
+            interactive = args.text is None
+            item = interactive_item() if interactive else args.text
+            plan_add(plan, item, multiline=interactive)
+            if interactive:
+                print(item)
         elif args.command == "path":
             print(plan)
         else:

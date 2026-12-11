@@ -21,7 +21,7 @@ update progress/actions, or start/pause watchers. Report discrepancies only.
   the held owning editor's buffer, including unsaved edits, and otherwise reads
   disk. An inaccessible owner fails; do not bypass that failure with raw reads.
   The view omits heading subtrees marked by bare `ignore` inside `agent-target`
-  and the literal `Uncategorized` section before content reaches
+  and the literal `Inbox` and legacy `Uncategorized` sections before content reaches
   the AI. A heading named `ignore` alone remains visible. Never use `plan show`, raw file reads or `nvim_buf_get_lines` to obtain
   plan content for inventory. Read-only RPC may inspect exact buffer identity
   and its modified flag, but must not return excluded content. Do not load,

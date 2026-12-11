@@ -237,8 +237,8 @@ function M.add(encoded)
     local b = buffer(task.source)
     check_disk(b)
     local original, dirty = content(b), vim.bo[b].modified
-    local process = vim.system({ 'agent-task', 'add-text' }, {
-      text = true, stdin = vim.json.encode({ plan = original, item = task.item }),
+    local process = vim.system({ task.command or 'agent-task', 'add-text' }, {
+      text = true, stdin = vim.json.encode({ plan = original, item = task.item, multiline = task.multiline }),
     }):wait()
     local changed = vim.json.decode(process.stdout)
     if process.code ~= 0 then error(changed.error or process.stderr) end
