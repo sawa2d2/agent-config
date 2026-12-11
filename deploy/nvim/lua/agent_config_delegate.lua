@@ -142,6 +142,40 @@ local function cleanup_eligible(target)
   return status.eligible == true
 end
 
+-- Closing a chat deletes its buffer and stops its request. Report live work
+-- that would be lost; nil means the layout can close.
+local function live_work(target)
+  local cockpit = target._cockpit
+  local message = require('agent_config_input').message(target)
+  local input = message and vim.trim(message.content)
+  if input == '> Context:\n> - <rules>AGENTS.md</rules>' then input = nil end
+  if target.current_request or target.tool_orchestrator or cockpit.sending or cockpit.execution
+      or cockpit.handoff_staging or cockpit.recovery_pending or #cockpit.queue > 0
+      or #(cockpit.cancelled or {}) > 0 or vim.trim(table.concat(cockpit.draft or {}, '\n')) ~= ''
+      or input then
+    return 'unsaved or active work'
+  end
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    local buffer = vim.api.nvim_win_get_buf(win)
+    if (vim.api.nvim_win_get_tabpage(win) == cockpit.tab and win ~= cockpit.editor and win ~= target.ui.winnr)
+        or (buffer == target.bufnr and win ~= target.ui.winnr)
+        or (win == cockpit.editor and buffer ~= plan_buffer) then
+      return 'additional view'
+    end
+  end
+end
+
+local function close_layout(target)
+  local tab = target._cockpit.tab
+  conversations[tab] = nil
+  if default_chat == target then default_chat = nil end
+  for key, routed in pairs(routes) do if routed == target then routes[key] = nil end end
+  target:close()
+  if vim.api.nvim_tabpage_is_valid(tab) and #vim.api.nvim_list_tabpages() > 1 then
+    vim.cmd('tabclose ' .. vim.api.nvim_tabpage_get_number(tab))
+  end
+end
+
 function M.refresh()
   local candidates = {}
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
@@ -745,33 +779,12 @@ function M.open(fresh, section_key, resume_origin, section_title)
     local ok, err = pcall(require('agent_config_planner_state').set, identity, 'done')
     if not ok then notify('Planner state: ' .. tostring(err)); return end
     notify('Planner state: done')
-    local cockpit = target._cockpit
-    -- Closing a chat deletes its buffer and stops its request. Keep any live work.
-    local message = require('agent_config_input').message(target)
-    local input = message and vim.trim(message.content)
-    if input == '> Context:\n> - <rules>AGENTS.md</rules>' then input = nil end
-    if target.current_request or target.tool_orchestrator or cockpit.sending or cockpit.execution
-        or cockpit.handoff_staging or cockpit.recovery_pending or #cockpit.queue > 0
-        or #(cockpit.cancelled or {}) > 0 or vim.trim(table.concat(cockpit.draft or {}, '\n')) ~= ''
-        or input then
-      notify('Planner layout retained: unsaved or active work'); return
-    end
-    for _, win in ipairs(vim.api.nvim_list_wins()) do
-      local buffer = vim.api.nvim_win_get_buf(win)
-      if (vim.api.nvim_win_get_tabpage(win) == tab and win ~= editor and win ~= target.ui.winnr)
-          or (buffer == target.bufnr and win ~= target.ui.winnr)
-          or (win == editor and buffer ~= plan_buffer) then
-        notify('Planner layout retained: additional view'); return
-      end
-    end
-    conversations[tab] = nil
-    if default_chat == target then default_chat = nil end
-    for key, routed in pairs(routes) do if routed == target then routes[key] = nil end end
-    target:close()
-    if vim.api.nvim_tabpage_is_valid(tab) and #vim.api.nvim_list_tabpages() > 1 then
-      vim.cmd('tabclose ' .. vim.api.nvim_tabpage_get_number(tab))
-    end
+    local blocker = live_work(target)
+    if blocker then notify('Planner layout retained: ' .. blocker); return end
+    close_layout(target)
   end, { buffer = target.bufnr, desc = 'Mark this Planner done' })
+  vim.keymap.set('n', '<Space>aF', function() M.cleanup_planners() end,
+    { buffer = target.bufnr, desc = 'Clean up done Planners' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1
     target._cockpit.sending = false
@@ -954,6 +967,93 @@ function M.planners()
   end)
 end
 
+-- Disk evidence comes from `plan planners`; live tabs are checked here because
+-- only this editor can observe their requests, queues, drafts and views.
+local function cleanup_rows()
+  local result = vim.system({ 'plan', 'planners' }, { text = true }):wait(30000)
+  assert(result.code == 0, 'plan planners failed: ' .. (result.stderr or ''))
+  local report = vim.json.decode(result.stdout, { luanil = { object = true, array = true } })
+  assert(report.workspace == workspace, 'plan planners reported another workspace: ' .. tostring(report.workspace))
+  local rows = {}
+  for _, row in ipairs(report.planners) do
+    local identity = { workspace = workspace, adapter = row.adapter, session = row.session }
+    local target = origin_chat(identity)
+    local reasons = vim.deepcopy(row.deferred)
+    local blocker = target and live_work(target)
+    if blocker then reasons[#reasons + 1] = 'open tab: ' .. blocker end
+    rows[#rows + 1] = { identity = identity, name = row.name or row.comment, target = target, deferred = reasons }
+  end
+  return rows
+end
+
+-- Recheck the selected identities once, then mark and close only those still
+-- free of disk and live blockers. Returns cleaned sessions and retained reasons.
+local function clean_planners(identities)
+  local fresh = {}
+  for _, item in ipairs(cleanup_rows()) do fresh[item.identity.adapter .. '/' .. item.identity.session] = item end
+  local cleaned, retained = {}, {}
+  for _, identity in ipairs(identities) do
+    local row = fresh[identity.adapter .. '/' .. identity.session]
+    local reason = not row and 'no longer an active ledger entry'
+      or #row.deferred > 0 and ('changed: ' .. table.concat(row.deferred, '; ')) or nil
+    if not reason then
+      local ok, err = pcall(function()
+        require('agent_config_planner_state').set(identity, 'done')
+        if row.target then close_layout(row.target) end
+      end)
+      reason = not ok and tostring(err) or nil
+    end
+    if reason then retained[#retained + 1] = identity.session .. ': ' .. reason
+    else cleaned[#cleaned + 1] = identity.session end
+  end
+  return cleaned, retained
+end
+
+local function report_cleanup(cleaned, retained)
+  if #cleaned > 0 then notify('Planner done: ' .. table.concat(cleaned, ', ')) end
+  if #retained > 0 then notify('Planner retained: ' .. table.concat(retained, '; ')) end
+end
+
+-- Nothing is preselected. The user picks one entry, or explicitly picks the
+-- "all listed candidates" item and confirms; the picker then reopens with
+-- rechecked rows.
+function M.cleanup_planners()
+  local ok, rows = pcall(cleanup_rows)
+  if not ok then notify('Planner cleanup: ' .. tostring(rows)); return end
+  if #rows == 0 then notify('Planner cleanup: no active ledger entries'); return end
+  table.sort(rows, function(a, b) return (#a.deferred == 0) and #b.deferred > 0 end)
+  local candidates = vim.tbl_filter(function(row) return #row.deferred == 0 end, rows)
+  if #candidates > 1 then table.insert(rows, 1, { all = candidates }) end
+  vim.ui.select(rows, { prompt = 'Mark Planners done and close their tabs (cancel to stop):',
+    format_item = function(row)
+      if row.all then return 'all ' .. #row.all .. ' listed candidates' end
+      local label = (row.name or 'Planner') .. ' — ' .. row.identity.adapter .. ' / ' .. row.identity.session
+        .. (row.target and ' [open]' or ' [no tab]')
+      if #row.deferred == 0 then return 'candidate — ' .. label end
+      return 'deferred — ' .. label .. ' — ' .. table.concat(row.deferred, '; ')
+    end,
+  }, function(row)
+    if not row then return end
+    local function run(identities)
+      local done, cleaned, retained = pcall(clean_planners, identities)
+      if done then report_cleanup(cleaned, retained) else notify('Planner cleanup: ' .. tostring(cleaned)) end
+      vim.schedule(M.cleanup_planners)
+    end
+    if row.all then
+      vim.ui.select({ 'No', 'Yes' }, { prompt = 'Mark all ' .. #row.all .. ' listed candidates done and close their tabs?' },
+        function(answer)
+          if answer ~= 'Yes' then vim.schedule(M.cleanup_planners); return end
+          run(vim.tbl_map(function(item) return item.identity end, row.all))
+        end)
+    elseif #row.deferred > 0 then
+      notify('Planner retained: ' .. table.concat(row.deferred, '; '))
+      vim.schedule(M.cleanup_planners)
+    else
+      run({ row.identity })
+    end
+  end)
+end
+
 -- Wait for the routed tabs to establish their exact identities before opening
 -- additional recorded origins. Their loads are asynchronous.
 local function restore_recorded_origins()
@@ -1009,6 +1109,7 @@ function M.start()
   if not chat then return end
   if vim.fn.exists(':CockpitPlanners') == 0 then
     vim.api.nvim_create_user_command('CockpitPlanners', M.planners, {})
+    vim.api.nvim_create_user_command('CockpitPlannerCleanup', M.cleanup_planners, {})
   end
   if vim.fn.exists(':CockpitRestore') == 0 then
     vim.api.nvim_create_user_command('CockpitRestore', M.restore, {})

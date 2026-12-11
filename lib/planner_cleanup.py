@@ -21,7 +21,7 @@ import worker_execution
 import worker_notifications as notifications
 
 LIVE_UNKNOWN = ('Live cockpit tab, current request and editor-local queue are not observable from disk; '
-                'inspect the owning editor read-only before selecting.')
+                'run :CockpitPlannerCleanup in the owning editor to check them and clean up.')
 API = types.SimpleNamespace(read=cockpit_actions.read)
 
 

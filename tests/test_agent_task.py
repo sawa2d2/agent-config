@@ -676,6 +676,10 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
     def test_finish_planner_layout(self):
         self.headless_nvim([('bob', case) for case in ('finish-success', 'finish-failure', 'finish-protect', 'finish-view', 'finish-last')])
 
+    def test_cleanup_planners(self):
+        (self.base / 'plan').symlink_to(ROOT / 'bin/plan')
+        self.headless_nvim([('bob', 'finish-cleanup')])
+
     def test_done_planners_restart(self):
         self.env['TASK_MULTIPLE_PLANNERS'] = '1'
         self.env['TASK_PLANNER_STATES'] = '1'
@@ -901,6 +905,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                         expected = ['previous'] + json.loads((self.base / 'expected-sections').read_text())
                         loaded = [event['params']['sessionId'] for event in events if event['method'] == 'session/load']
                         self.assertCountEqual(loaded, expected)
+                    continue
+                if scenario == 'finish-cleanup':
+                    self.assertEqual(methods.count('session/new'), 6)
                     continue
                 if scenario.startswith('finish-'):
                     self.assertEqual(methods.count('session/new'), 1 if scenario == 'finish-last' else 2)

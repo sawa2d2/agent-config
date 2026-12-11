@@ -1,6 +1,6 @@
 ---
 name: inventory
-description: Audit the current plan's assigned agent-task IDs by owning orchestrator, inspect their live cockpit state without changing it, and list Planner ledger cleanup candidates; mark only individually selected candidates done.
+description: Audit the current plan's assigned agent-task IDs by owning orchestrator, inspect their live cockpit state without changing it, and list Planner ledger cleanup candidates for the user to clean up with :CockpitPlannerCleanup.
 ---
 
 # Inventory
@@ -117,14 +117,11 @@ defers it. Unresolved actions, unfinished owned tasks or workers, execution
 leases, continuation reservations, unfinished questions, handoff records,
 unreadable records and conflicting ownership all defer. Done entries are omitted.
 
-Disk evidence cannot show a live tab's current request or editor-local queue.
-Inspect them read-only as above and defer an entry whose conversation is
-executing, queued or unobservable. Present candidates and deferred entries with
-their evidence and unknowns. Do not mark anything during the audit.
-
-Only after the user individually selects an exact candidate, run
-`plan planner-done ADAPTER SESSION` for that entry alone. It rechecks the same
-evidence and refuses deferred or unknown entries, then updates only that entry's
-state through the existing locked Planner ledger path. It does not close tabs,
-delete history, change tasks, workers, actions, drafts or queues. Never select
-candidates in bulk on the user's behalf.
+Present candidates and deferred entries with their evidence. Disk evidence
+cannot show a live tab's request, queue, draft or extra views, so do not inspect
+the live editor for this section and do not mark anything. Tell the user to run
+`:CockpitPlannerCleanup` (or Normal `<Space>aF` in an OCP chat buffer) in the
+owning cockpit editor: it rechecks the same disk
+evidence plus the live tab state, lets the user select one entry or all listed
+candidates (with confirmation), marks each selected entry done and closes its
+layout.

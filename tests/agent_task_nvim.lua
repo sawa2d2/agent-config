@@ -140,6 +140,65 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario == 'finish-cleanup' then
+  local state = require('agent_config_planner_state')
+  local function opened()
+    local target = assert(module.new())
+    wait_for(function() return target.acp_connection and target.acp_connection:is_connected() end)
+    return target, { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = target.adapter.name,
+      session = target.acp_connection.session_id }
+  end
+  local default_identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = chat.adapter.name,
+    session = chat.acp_connection.session_id }
+  local idle, idle_identity = opened()
+  local second, second_identity = opened()
+  local third, third_identity = opened()
+  local drafted, drafted_identity = opened()
+  local queued, queued_identity = opened()
+  vim.api.nvim_buf_set_lines(drafted.bufnr, drafted.header_line, -1, false, { 'unsaved draft' })
+  local entry = { state = 'Failed', content = 'kept queue entry' }
+  table.insert(queued._cockpit.queue, entry)
+  local select, seen = vim.ui.select, {}
+  -- One candidate, then a declined and a confirmed "all", then a retained Planner, then cancel.
+  local choices = { idle_identity.session, 'all', 'No', 'all', 'Yes', drafted_identity.session }
+  vim.ui.select = function(items, opts, callback)
+    local wanted = table.remove(choices, 1)
+    if type(items[1]) == 'string' then callback(wanted); return end
+    local labels = {}
+    for _, item in ipairs(items) do labels[item.all and 'all' or item.identity.session] = opts.format_item(item) end
+    seen[#seen + 1] = labels
+    for _, item in ipairs(items) do
+      if (item.all and wanted == 'all') or (item.identity and item.identity.session == wanted) then callback(item); return end
+    end
+    callback(nil)
+  end
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  keys('<Space>aF')
+  wait_for(function() return #seen == 5 end)
+  vim.ui.select = select
+  assert(seen[1][idle_identity.session]:find('^candidate'), vim.inspect(seen[1]))
+  assert(seen[1].all == 'all 4 listed candidates', vim.inspect(seen[1]))
+  assert(seen[1][drafted_identity.session]:find('^deferred.*unsaved or active work'), vim.inspect(seen[1]))
+  assert(seen[1][queued_identity.session]:find('^deferred.*unsaved or active work'), vim.inspect(seen[1]))
+  assert(seen[2][idle_identity.session] == nil and seen[2].all == 'all 3 listed candidates', vim.inspect(seen[2]))
+  assert(seen[3].all == 'all 3 listed candidates', 'Declined confirmation must not clean anything')
+  assert(seen[4].all == nil and seen[4][second_identity.session] == nil, vim.inspect(seen[4]))
+  assert(state.get(default_identity) == 'done', 'Confirmed all must include the idle Default chat')
+  for _, cleaned in ipairs({ { idle, idle_identity }, { second, second_identity }, { third, third_identity } }) do
+    assert(state.get(cleaned[2]) == 'done', 'Selected candidate must be marked done')
+    assert(not vim.api.nvim_tabpage_is_valid(cleaned[1]._cockpit.tab), 'Selected candidate tab must close')
+  end
+  for _, kept in ipairs({ { drafted, drafted_identity }, { queued, queued_identity } }) do
+    assert(state.get(kept[2]) == 'active', 'Retained Planner must stay active')
+    assert(vim.api.nvim_tabpage_is_valid(kept[1]._cockpit.tab), 'Retained Planner tab must stay open')
+  end
+  assert(vim.api.nvim_buf_get_lines(drafted.bufnr, drafted.header_line, -1, false)[1] == 'unsaved draft')
+  assert(queued._cockpit.queue[1] == entry)
+  assert(table.concat(messages, '\n'):find('Planner retained: open tab: unsaved or active work', 1, true))
+  queued._cockpit.queue = {}
+  vim.cmd('qa!')
+  return
+end
 if scenario:find('finish-', 1, true) == 1 then
   local other = scenario == 'finish-last' and chat or assert(module.new())
   wait_for(function() return other.acp_connection and other.acp_connection:is_connected() end)

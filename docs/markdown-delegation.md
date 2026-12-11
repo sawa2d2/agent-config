@@ -1175,9 +1175,20 @@ Only edit the state; preserve workspace, adapter and session identities.
 
 `plan planners` audits active ledger entries read-only and reports each as a
 cleanup candidate or deferred, with its evidence and the live editor state it
-cannot observe. `plan planner-done ADAPTER SESSION` rechecks one individually
-selected candidate and marks it done through the same locked ledger update; it
-refuses deferred entries. See the `inventory` skill.
+cannot observe. To clean up, run `:CockpitPlannerCleanup` (or Normal `<Space>aF`
+in an OCP chat buffer) in the owning cockpit editor. It takes that report and adds the `<Space>af` live checks for each entry
+with an open tab (current request, tool execution, sending, execution,
+handoff staging, recovery, queued or cancelled items, drafts, composer input and
+additional views). Candidates and deferred entries are listed with their
+reasons; nothing is preselected. Selecting a candidate rechecks both disk and
+live state, marks it done through the locked ledger update and closes its layout
+like `<Space>af`; an entry without an open tab is only marked done. With more
+than one candidate, the first item `all N listed candidates` asks for
+confirmation and then does the same for every listed candidate after one
+recheck; entries that changed are retained with their reasons. The picker then
+reopens with rechecked entries. Selecting a deferred entry only shows its
+reasons. Cancel to stop. `plan planner-done ADAPTER SESSION` applies only the disk recheck and
+cannot observe or close live tabs.
 
 Review reconciliation is independent of that delivery path. At coordinator resume
 and work boundaries, inspect `pending_reviews` in
