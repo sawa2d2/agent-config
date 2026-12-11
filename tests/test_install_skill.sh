@@ -28,6 +28,8 @@ done
 # names. Check discovery after deployment (takeover/backlog used to match
 # $handoff). The requested inventory-ideas name necessarily also matches
 # inventory; keep that known ambiguity explicit without allowing new collisions.
+# The single-character approval skill a necessarily matches ordinary descriptions;
+# verify it is discoverable without asserting it is the only completion.
 for skill in "$root"/deploy/skills/*/; do
   skill=${skill%/}
   install_skill "$skill" "${skill##*/}" "$HOME/.bob/skills" > /dev/null
@@ -42,6 +44,9 @@ for skill in skills:
     query = skill['name'].lower()
     matches = [s['name'] for s in skills
                if query in s['name'].lower() or query in s['description'].lower()]
+    if query == 'a':
+        assert 'a' in matches, (query, matches)
+        continue
     expected = ['inventory', 'inventory-ideas'] if query == 'inventory' else [skill['name']]
     assert sorted(matches) == sorted(expected), (query, matches)
 PY
