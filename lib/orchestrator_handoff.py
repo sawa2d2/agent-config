@@ -330,15 +330,33 @@ def command(api, request):
                     return dict(eligible=False)
                 for scope in allowed:
                     recovery = work_recovery.read(api, Path(scope['origin'] + '.actions'))
-                    if recovery.get('latest_user') or recovery.get('manual'):
+                    if recovery.get('manual'):
                         return dict(eligible=False)
-                    if (any(not w.get('finalized') for _, w in workers(api, scope)) or
-                            questions(api, scope) or coordinator_tasks(api, scope)):
+                    if any((w.get('report') or {}).get('state') == 'running' or
+                           any(n['delivery'] != 'delivered' for n in w.get('notifications', []))
+                           for _, w in workers(api, scope)):
                         return dict(eligible=False)
                 try:
                     fingerprint(api, allowed)
                 except ValueError as error:
                     return dict(eligible=False, reason=str(error))
+                if any(work_recovery.read(api, Path(scope['origin'] + '.actions')).get('latest_user') or
+                       any(Path(scope['origin'] + '.workers').glob('*.json')) or
+                       questions(api, scope) or coordinator_tasks(api, scope)
+                       for scope in allowed):
+                    # Use the same explicit ownership and completion evidence as
+                    # continuation, without its scheduling or recovery writes.
+                    parts = [work_continuation.snapshot(api, scope['origin'], scope['workers'],
+                             scope.get('coordinator_plans'), None if scope['origin'] == origin
+                             else scope.get('questions', [])) for scope in allowed]
+                    statuses = [entry for part in parts for entry in part['status']]
+                    recovery = work_recovery.read(api, Path(origin + '.actions'))
+                    if (not recovery.get('latest_user') or not statuses or
+                            not any(s.get('worker') or s.get('plan') for s in statuses) or
+                            any(s['state'] != 'done' for s in statuses) or
+                            any(part['items'] or part['missing'] or part['actions'] or part['closure_pending']
+                                for part in parts)):
+                        return dict(eligible=False)
                 return dict(eligible=True)
             if state['phase'] != 'active':
                 return dict(eligible=False)

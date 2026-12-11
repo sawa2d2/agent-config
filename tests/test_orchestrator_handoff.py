@@ -84,6 +84,48 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_text()), value)
                 path.unlink()
 
+    def test_completed_assigned_planner_cleanup_requires_owned_evidence(self):
+        folder = Path(str(self.origin) + '.actions')
+        self.save(folder / '.recovery', dict(latest_user=dict(id='submitted')))
+        self.worker['finalized'] = dict(commit='f' * 40)
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        self.save(self.ledger, self.worker)
+        before = self.ledger.read_bytes()
+        self.assertTrue(self.call('cleanup-status')['eligible'])
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.worker['report']['state'] = 'running'
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        self.worker['report']['state'] = 'completed'
+        self.worker['notifications'][0]['delivery'] = 'sending'
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        self.worker['notifications'][0]['delivery'] = 'delivered'
+        self.worker['notifications'][0].pop('review')
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        self.worker['notifications'][0]['review'] = dict(reported_at='one')
+        self.worker.pop('finalized')
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call('cleanup-status')['eligible'], 'Worker turn end is not completion')
+        self.worker['finalized'] = dict(commit='f' * 40)
+        Continuation.task(self, state='pending', actor='coordinator', next='Remaining work', authorized=True)
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        import plan_completion as plans
+        task_path = plans.record('c' * 32)
+        task = api.read(task_path)
+        task['completed'] = True
+        self.save(task_path, task)
+        self.assertTrue(self.call('cleanup-status')['eligible'])
+        self.save(folder / '.recovery', dict(latest_user=dict(id='submitted'), manual=True))
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+        self.save(folder / '.recovery', dict(latest_user=dict(id='submitted')))
+        task['completed'] = False
+        self.save(task_path, task)
+        self.worker.pop('finalized')
+        self.save(self.ledger, self.worker)
+        self.assertFalse(self.call('cleanup-status')['eligible'])
+
     def test_selection_is_scoped_to_execution_lease(self):
         selected = ['a' * 32]
         lease = self.call('acquire', plan_targets=selected)
