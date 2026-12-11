@@ -13,6 +13,49 @@ spec.loader.exec_module(startup)
 
 
 class StartupTests(unittest.TestCase):
+    def test_long_launch_with_blesh(self):
+        import json
+        import os
+        import shutil
+        import time
+        if not shutil.which('tmux') or not shutil.which('blesh-share'):
+            self.skipTest('tmux and ble.sh required')
+        share = subprocess.check_output(['blesh-share'], text=True).strip()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / '.bashrc').write_text(f'source "{share}/ble.sh" --attach=none\nble-attach\n')
+            target = home / 'result.json'
+            prompt = 'long delegate task ' * 200
+            code = 'import json,sys;open(sys.argv[1],"w").write(json.dumps(sys.argv[2:]))'
+            socket = 'delegate-ble-' + home.name
+            (home / '.cache').mkdir()
+            env = dict(os.environ, HOME=directory, XDG_CACHE_HOME=str(home / '.cache'))
+            env.pop('TMUX', None)
+            subprocess.run(['tmux', '-L', socket, '-f', '/dev/null', 'new-session', '-d',
+                            '-x', '200', '-y', '50', 'bash -i'], env=env, cwd=directory, check=True)
+            real = startup.tmux
+            try:
+                pane = subprocess.check_output(['tmux', '-L', socket, 'display-message', '-p',
+                                                '#{pane_id}'], text=True).strip()
+                time.sleep(2)  # Let the interactive editor attach before sending input.
+                subprocess.run(['tmux', '-L', socket, 'send-keys', '-t', pane,
+                                'type ble-bind > "$HOME/attached"', 'Enter'], check=True)
+                deadline = time.monotonic() + 5
+                while (not (home / 'attached').exists() or not (home / 'attached').stat().st_size) and time.monotonic() < deadline:
+                    time.sleep(.1)
+                self.assertIn('function', (home / 'attached').read_text(), subprocess.check_output(
+                    ['tmux', '-L', socket, 'capture-pane', '-p', '-t', pane], text=True))
+                with patch.object(startup, 'tmux', side_effect=lambda *a, **kw: real('-L', socket, *a, **kw)):
+                    startup.submit(pane, ['python3', '-c', code, str(target), prompt])
+                deadline = time.monotonic() + 20
+                while not target.exists() and time.monotonic() < deadline:
+                    time.sleep(.1)
+                output = subprocess.check_output(['tmux', '-L', socket, 'capture-pane', '-p', '-t', pane], text=True)
+                self.assertTrue(target.exists(), output)
+                self.assertEqual(json.loads(target.read_text()), [prompt])
+            finally:
+                subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True)
+
     def test_launch_arguments_with_optional_bob_turn_limit(self):
         for agent in ('bob', 'claude'):
             for no_limit in (False, True):

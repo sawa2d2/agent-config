@@ -111,7 +111,7 @@ else:
         keys = base / ('keys-' + pane)
         if '-l' in a:
             with keys.open('a') as f: f.write(a[-1])
-        elif a[-1] == 'Enter':
+        elif a[-1] in ('Enter', 'C-j'):
             command = keys.read_text()
             if command.endswith(chr(92)):
                 with keys.open('a') as f: f.write(chr(10))
@@ -229,7 +229,7 @@ def launch_commands(commands):
         pane = a[a.index('-t') + 1]
         if '-l' in a:
             pending[pane] = pending.get(pane, '') + a[-1]
-        elif a[-1] == 'Enter':
+        elif a[-1] in ('Enter', 'C-j'):
             command = pending.get(pane, '')
             if command.endswith(chr(92)):
                 pending[pane] = command + chr(10)

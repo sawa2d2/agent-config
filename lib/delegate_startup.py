@@ -145,9 +145,13 @@ def submit(pane, arguments):
         pane_alive(pane)
         return tmux("display-message", "-p", "-t", pane, "#{@delegate_ready}") == token
     wait_for(ready, 10, "interactive shell acknowledgement")
-    for line in launch_lines(arguments):
+    lines = launch_lines(arguments)
+    for index, line in enumerate(lines):
         send_literal(pane, line)
-        tmux("send-keys", "-t", pane, "Enter")
+        # ble.sh keeps Enter as newline after a continuation; C-j accepts the
+        # complete multiline command and is also Bash/Zsh's normal line feed.
+        tmux("send-keys", "-t", pane,
+             "C-j" if len(lines) > 1 and index == len(lines) - 1 else "Enter")
 
 
 def agent_process(pane, agent):
