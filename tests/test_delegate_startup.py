@@ -125,21 +125,20 @@ class StartupTests(unittest.TestCase):
                     os.waitpid(pid, 0)
 
     def test_long_prompt_reaches_real_tmux_pane_intact(self):
-        # Canonical terminal input drops long lines even though clean readline
-        # shells can accept them; use a real tmux pane with editing disabled.
+        # Exercise canonical terminal input through a real interactive Bash and tmux.
         import json
         import shutil
         import time
         if not shutil.which('tmux'):
             self.skipTest('tmux not installed')
         # Newlines escape to 4 bytes; ';' and '-' land on chunk boundaries.
-        prompt = '日本語;-x\n' * 2500 + 'end'
+        prompt = '日本語;-x\n' * 2500 + "' $(touch injected) `touch injected2` \\ end"
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'result.json'
             # Rename so a partially written result is never read.
             code = ('import json,os,sys;open(sys.argv[1]+".tmp","w").write(json.dumps(sys.argv[2:]));'
                     'os.replace(sys.argv[1]+".tmp",sys.argv[1])')
-            command = ['python3', '-c', code, str(target), prompt]
+            command = ['python3', '-c', code, str(target), prompt, '']
             self.assertGreater(len(startup.shell_command(command).encode()), 16384)
             socket = 'delegate-test-' + Path(directory).name
             real = startup.tmux
@@ -160,9 +159,11 @@ class StartupTests(unittest.TestCase):
                 deadline = time.monotonic() + 10
                 while not target.exists() and time.monotonic() < deadline:
                     time.sleep(.1)
-                self.assertTrue(target.exists())
-                self.assertEqual(json.loads(target.read_text()), [prompt])
-                self.assertEqual(len(chunks), 2)  # readiness and short buffer retrieval
+                output = subprocess.check_output(['tmux', '-L', socket, 'capture-pane', '-p', '-t', pane], text=True)
+                self.assertTrue(target.exists(), output)
+                self.assertEqual(json.loads(target.read_text()), [prompt, ''])
+                self.assertFalse(list(Path(directory).glob('injected*')))
+                self.assertGreater(len(chunks), 2)
                 self.assertTrue(all(len(c.encode()) <= startup.SEND_KEYS_CHUNK_BYTES for c in chunks))
             finally:
                 subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True)
@@ -239,10 +240,10 @@ class StartupTests(unittest.TestCase):
                 startup.submit('%9', ['codex'])
 
     def test_submission_failure_never_resends(self):
-        for failure in range(1, 6):
+        for failure in range(1, 5):
             sent = []
 
-            def tmux(*args, **kwargs):
+            def tmux(*args):
                 sent.append(args)
                 if len(sent) == failure:
                     raise startup.StartupError('fixture send failed')

@@ -40,13 +40,7 @@ case $1 in
     fi ;;
   set-option) printf '%s\n' "${!#}" > "$TEST_ROOT/ready" ;;
   capture-pane) echo '❯' ;;
-  load-buffer)
-    content=$(cat)
-    if [[ $content == "\$'"* ]]; then
-      printf '%s\n' "$content" > "$TEST_ROOT/launch-command"
-    else
-      printf '%s' "$content" > "$TEST_ROOT/pasted"
-    fi ;;
+  load-buffer) cat > "$TEST_ROOT/pasted" ;;
 esac
 SH
 cat > "$tmp/fake/ps" <<'SH'
@@ -77,7 +71,7 @@ note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -qx "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
-grep -Fqx "\$'$root/bin/claude' \$'Use the takeover skill for task $task_id\073 verify Git state before continuing.'" "$tmp/launch-command" || fail "keys: $(cat "$tmp/tmux.log")"
+grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'Use the takeover skill for task $task_id\073 verify Git state before continuing.'" "$tmp/tmux.log" || fail "keys: $(cat "$tmp/tmux.log")"
 grep -qx 'send-keys -t %9 Enter' "$tmp/tmux.log" || fail 'Enter was not sent'
 # The new worktree is trusted; the rest of the config is kept.
 jq -e --arg dir "$tmp/worktrees/feat/x" \
@@ -87,13 +81,13 @@ jq -e --arg dir "$tmp/worktrees/feat/x" \
 # An explicit prompt works without a note.
 : > "$tmp/tmux.log"
 delegate feat/y "fix the build" > /dev/null
-grep -Fqx "\$'$root/bin/claude' \$'fix the build'" "$tmp/launch-command" || fail "prompt: $(cat "$tmp/tmux.log")"
+grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'fix the build'" "$tmp/tmux.log" || fail "prompt: $(cat "$tmp/tmux.log")"
 
 # A model is passed through to claude; a missing model value is rejected.
 export AGENT_CONFIG_ACP_WORKER_MODEL=claude:configured
 : > "$tmp/tmux.log"
 delegate --model sonnet feat/m "merge it" > /dev/null
-grep -Fqx "\$'$root/bin/claude' \$'--model' \$'sonnet' \$'merge it'" "$tmp/launch-command" || fail "model: $(cat "$tmp/tmux.log")"
+grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'--model' \$'sonnet' \$'merge it'" "$tmp/tmux.log" || fail "model: $(cat "$tmp/tmux.log")"
 if delegate -m 2>/dev/null; then fail 'ran with -m and no model'; fi
 
 # A prompt beginning with '-' remains a positional helper argument.
@@ -120,8 +114,8 @@ for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
   delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
   grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
-  grep -Fq "\$'--model' \$'configured'" "$tmp/launch-command" || fail 'missing configured Claude model'
-  grep -Fq 'Directory delegation:' "$tmp/launch-command" || fail 'missing directory instructions'
+  grep -Fq "\$'--model' \$'configured'" "$tmp/tmux.log" || fail 'missing configured Claude model'
+  grep -Fq 'Directory delegation:' "$tmp/tmux.log" || fail 'missing directory instructions'
   [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
 done
 [[ $(cat "$tmp/plain directory/.bob/settings.json") == preserve ]] || fail 'directory settings overwritten'

@@ -79,15 +79,7 @@ else:
     if os.environ.get('FAIL_TMUX') == a[0]:
         print(os.environ.get('TMUX_ERROR', 'fixture permission denied'), file=sys.stderr)
         sys.exit(1)
-    if a[0] == 'load-buffer':
-        content = sys.stdin.read()
-        (base / a[2]).write_text(content)
-        with (base / 'tmux.log').open('a') as f: f.write(json.dumps(['launch-command', content]) + '\\n')
-    elif a[0] == 'save-buffer':
-        print((base / a[2]).read_text(), end='')
-    elif a[0] == 'delete-buffer':
-        (base / a[2]).unlink()
-    elif a[0] == 'display-message':
+    if a[0] == 'display-message':
         if a[-1] == '#{session_id}':
             if a[a.index('-t') + 1] == '$99': sys.exit(1)
             print('$42' if a[a.index('-t') + 1] == '$42' else '$7')
@@ -118,10 +110,15 @@ else:
         pane = a[a.index('-t') + 1]
         keys = base / ('keys-' + pane)
         if '-l' in a:
-            keys.write_text(a[-1])
+            with keys.open('a') as f: f.write(a[-1])
         elif a[-1] == 'Enter':
-            subprocess.run(['bash', '-c', keys.read_text()], cwd=(base / ('dir-' + pane)).read_text(),
-                           env=dict(os.environ, AUTO_REPORT='1'), check=True)
+            command = keys.read_text()
+            if command.endswith(chr(92)):
+                with keys.open('a') as f: f.write(chr(10))
+            else:
+                keys.unlink()
+                subprocess.run(['bash', '-c', command], cwd=(base / ('dir-' + pane)).read_text(),
+                               env=dict(os.environ, AUTO_REPORT='1'), check=True)
 ''')
 stub.chmod(0o755)
 for name in ('gwt-path', 'tmux', 'codex', 'ps'):
@@ -161,7 +158,7 @@ def report(task, state, *options, ok=True, cwd=None):
     return call('--report', task['id'], state, *options, cwd=cwd or task['worktree'], ok=ok)
 
 def shell_words(command):
-    assert '\n' not in command and '\r' not in command, repr(command)
+    assert '\r' not in command and all(line.endswith(chr(92)) for line in command.split('\n')[:-1]), repr(command)
     # JSON avoids subprocess text mode normalizing CRLF inside arguments.
     capture = '; python3 -c \'import json, sys; print(json.dumps(sys.argv[1:]))\' "$@"'
     return json.loads(run('bash', '-c', 'set -- ' + command + capture).stdout)
@@ -224,8 +221,25 @@ assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
 assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
 assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
-keys = [a[-1] for a in commands if a[:1] == ['launch-command']]
-keys = [key for key in keys if "codex" in key]
+def launch_commands(commands):
+    pending, keys = {}, []
+    for a in commands:
+        if a[:1] != ['send-keys']:
+            continue
+        pane = a[a.index('-t') + 1]
+        if '-l' in a:
+            pending[pane] = pending.get(pane, '') + a[-1]
+        elif a[-1] == 'Enter':
+            command = pending.get(pane, '')
+            if command.endswith(chr(92)):
+                pending[pane] = command + chr(10)
+            else:
+                if "codex" in command:
+                    keys.append(command)
+                pending[pane] = ''
+    return keys
+
+keys = launch_commands(commands)
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
 assert '--model' not in shell_words(keys[0])[:-1]
 assert shell_words(keys[0])[:5] == [str(root / 'bin/codex'), *permissions]
@@ -457,8 +471,7 @@ for index, options in enumerate([
 ]):
     literal = '--repo /ignored --status --model literal prompt'
     call(*options, f'feat/selected-grammar-{index}', literal)
-    command = [json.loads(line)[-1] for line in (base / 'tmux.log').read_text().splitlines()
-               if json.loads(line)[:1] == ['launch-command']][-1]
+    command = launch_commands([json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()])[-1]
     assert shell_words(command)[:7] == [str(root / 'bin/codex'), *permissions, '--model', model]
     assert shell_words(command)[-1].startswith(literal)
 
