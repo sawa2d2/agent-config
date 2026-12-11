@@ -1909,3 +1909,34 @@ fixture action responses to exercise forms at 390px and 1280px widths. The separ
 HTTP cockpit test covers real editor delivery. Browser fixtures do not establish
 live worker integration. The LAN procedure above is for optional real-phone testing,
 not a required repeat of the automated synthetic checks.
+
+## Explicit parallel integration
+
+When the user explicitly asks to test named workers together, the owning
+conversation can start an integration with the exact origin, worker IDs and
+base commit. It must first identify the intended workers and their common
+repository; this command never discovers or selects workers by itself.
+
+```bash
+printf '%s\n' '{"origin":"/absolute/origin.json","workers":["WORKER_ID_1","WORKER_ID_2"],"base":"FULL_BASE_COMMIT"}' | codex-delegate --ocp integration-start
+```
+
+The result records the exact committed heads and an isolated temporary clone.
+The existing continuation watcher assigns integration testing to the owning
+conversation; it does not start another process or change the workers. The
+tester inspects conflicts and dirty worktrees and runs the checks appropriate
+to the request. On a later worker commit the watcher dispatches another
+continuation. Use `integration-status` or `integration-refresh` with
+`{"origin":"/absolute/origin.json","id":"INTEGRATION_ID"}` on stdin. A refresh
+builds a new clone and retains the previous one, including local edits. Source
+worktrees and their uncommitted changes are never integrated or removed.
+
+Record each concrete outcome with `integration-result`, passing the exact
+`origin`, `id`, `worktree`, `commits` mapping from status and a nonempty
+`result`. Status identifies outdated results with `result_current: false`.
+If a real operation needs human verification, set an Action Required Verify with
+an `integration` object containing the same `id`, `worktree`, and `commits`
+plus `operation` and `expected`; the request must include the path, each
+commit, operation and expected result. A changed head or dirty worker or
+integration worktree marks that Verify stale and prevents submission as current. Do not create a Verify
+for automated checks. No temporary integration branch is pushed or merged.

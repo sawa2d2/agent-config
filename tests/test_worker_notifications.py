@@ -130,6 +130,50 @@ class Notifications(unittest.TestCase):
         print('Real isolated cockpit: two independent research TODOs answered across', result['turns'],
               'automatic turns at 30 seconds; inconsistent progress reconciled; superseded launch stayed quiet for 65 seconds; uncertain worker triggered reconciliation; no archival.')
 
+    @unittest.skipUnless(os.environ.get('OCP_REAL_MODEL') == '1', 'Opt-in isolated real Codex integration tester')
+    def test_real_integration_updates(self):
+        self.prepare()
+        isolated = self.base/'codex-home'
+        isolated.mkdir(mode=0o700)
+        auth = Path(os.environ.get('CODEX_HOME', str(Path.home()/'.codex')))/'auth.json'
+        shutil.copyfile(auth, isolated/'auth.json')
+        (isolated/'auth.json').chmod(0o600)
+        (isolated/'config.toml').write_text('sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
+            '[sandbox_workspace_write]\nwritable_roots = [' + json.dumps(str(self.base)) + ']\n')
+        (self.workspace/'AGENTS.md').write_text(
+            'Disposable integration test. Act as the requested integration tester for the exact integration in '
+            'continuation evidence. Use codex-delegate --ocp integration-status with JSON on stdin '
+            '{"origin":ORIGIN,"id":INTEGRATION_ID}; if stale use integration-refresh with the same JSON. '
+            'Inspect file1 and file2 in the returned worktree, then use integration-result with JSON '
+            '{"origin":ORIGIN,"id":INTEGRATION_ID,"worktree":PATH,"commits":COMMITS,'
+            '"result":"Observed file1 and file2 contents: ..."}. Use exact values returned by status. '
+            'Only act in this isolated test workspace and its supplied repositories. Do not merge, push, '
+            'archive, change settings, ask the human to test, or alter source worktrees. '
+            'Worker completion notifications also require inspecting and refreshing the same integration.\n')
+        env = dict(self.env, CODEX_HOME=str(isolated), CODECOMPANION_RUNTIME=str(PLUGIN),
+                   PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
+                   TMPDIR=str(self.base), XDG_CONFIG_HOME=str(self.base/'config'),
+                   XDG_DATA_HOME=str(self.base/'data'), XDG_CACHE_HOME=str(self.base/'cache'),
+                   AGENT_CONFIG_ACP_PLANNER_MODEL='codex', NOTIFICATION_CASE='real-integration')
+        env.pop('OPENAI_API_KEY', None)
+        process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')], env=env,
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = process.communicate(timeout=480)
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+            time.sleep(0.5)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        result = json.loads((self.base/'real-integration-result').read_text())
+        self.assertTrue(result['result_current'])
+        self.assertIn('update1', result['result'])
+        self.assertIn('update2', result['result'])
+
     def test_transition_and_delivery_errors(self):
         self.prepare()
         worker = 'c' * 32
@@ -403,6 +447,9 @@ class Notifications(unittest.TestCase):
 
     def test_continuation_queue(self):
         self.continuation_queue('worker_notifications_nvim.lua')
+
+    def test_integration_updates_reach_cockpit(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'integration')
 
     def test_bound_task_reselection(self):
         self.continuation_queue('worker_notifications_nvim.lua', 'reselect')

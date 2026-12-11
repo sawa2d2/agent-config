@@ -705,6 +705,8 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
         identity = {key: entry[key] for key in ('worker', 'plan') if key in entry}
         items.append(dict(identity, scope='reconcile', reason=entry['reason'],
                           evidence=hashlib.sha256(json.dumps(evidence.get(entry.get('plan', entry.get('worker'))), sort_keys=True).encode()).hexdigest()))
+    import parallel_integration
+    items.extend(parallel_integration.pending(api, name, selected))
     for item in items:
         if 'scope' in item.get('progress', {}):
             item['scope'] = item['progress']['scope']

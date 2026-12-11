@@ -241,6 +241,14 @@ def command(request):
                     raise ValueError('Action origin association changed')
                 if (item['status'] == 'open' and not (item.get('worker')
                         and worker(name, item['worker']).get('finalized'))):
+                    if item.get('integration'):
+                        import parallel_integration
+                        try:
+                            current = parallel_integration.verification_current(name, item['integration'])
+                        except (ValueError, KeyError, OSError, TypeError):
+                            current = False
+                        if not current:
+                            item['request'] = 'STALE — do not perform this verification. ' + item['request']
                     item.setdefault('created_at', entry.stat().st_mtime)
                     item['destination'] = identity
                     if item.get('worker'):
@@ -321,6 +329,10 @@ def command(request):
                 raise ValueError('Transferred actions require exact worker transport; Planner delivery is forbidden')
             if not previous or previous['status'] != 'open':
                 raise ValueError('No explicit open reply')
+            if op == 'claim' and previous.get('integration'):
+                import parallel_integration
+                if not parallel_integration.verification_current(name, previous['integration']):
+                    raise ValueError('Integration verification is stale; inspect current commits')
             response = request.get('response')
             if response is not None:
                 if (previous['category'] not in (('decision', 'verification', 'manual') if direct else ('decision', 'verification'))
@@ -417,6 +429,19 @@ def command(request):
             record = dict(id=item_id, origin=name, status='open',
                           created_at=(previous or {}).get('created_at', path.stat().st_mtime if previous else time.time()),
                           **{key: request[key] for key in ('title', 'category', 'request')})
+            binding = request.get('integration', (previous or {}).get('integration'))
+            if binding:
+                import parallel_integration
+                if request['category'] != 'verification' or not isinstance(binding, dict):
+                    raise ValueError('Integration binding requires human verification')
+                if not all(isinstance(binding.get(key), str) and binding[key].strip() for key in ('operation', 'expected')):
+                    raise ValueError('Integration verification requires operation and expected result')
+                if not parallel_integration.verification_current(name, binding):
+                    raise ValueError('Integration verification is stale, conflicted, or dirty')
+                for detail in (binding['worktree'], binding['operation'], binding['expected'], *binding['commits'].values()):
+                    if detail not in request['request']:
+                        raise ValueError('Verification request must include exact worktree, commits, operation and expected result')
+                record['integration'] = binding
             if candidates:
                 record['candidates'] = candidates
             if reply is not None:

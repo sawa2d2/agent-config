@@ -67,6 +67,7 @@ vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
 if scenario == 'real-continuation' then dofile(vim.env.TASK_ROOT .. '/tests/ocp_real_continuation.lua')(chat); vim.cmd('qa!'); return end
+if scenario == 'real-integration' then dofile(vim.env.TASK_ROOT .. '/tests/ocp_real_integration.lua')(chat); vim.cmd('qa!'); return end
 if run_continuation then run_continuation(chat, notify); vim.cmd('qa!'); return end
 if vim.env.HANDOFF_CASE then dofile(vim.env.TASK_ROOT .. '/tests/ocp_handoff.lua')(chat, messages); vim.cmd('qa!'); return end
 if scenario == 'recovery' then

@@ -59,6 +59,48 @@ return function(chat, native_notify)
     return count
   end
   if vim.env.CONTINUATION_CASE then
+    if vim.env.CONTINUATION_CASE == 'integration' then
+      data.finalized = { commit = string.rep('f', 40) }; save()
+      local function run(args, input)
+        local result = vim.system(args, { cwd = vim.env.TASK_REPO, text = true, stdin = input }):wait()
+        assert(result.code == 0, result.stderr)
+        return vim.trim(result.stdout)
+      end
+      local base = run({ 'git', 'rev-parse', 'HEAD' })
+      local ids = { string.rep('c', 32), string.rep('d', 32) }
+      for index, id in ipairs(ids) do
+        local tree, branch = vim.env.TASK_BASE .. '/integration-worker' .. index, 'feat/integration-' .. index
+        run({ 'git', 'worktree', 'add', '-qb', branch, tree, base })
+        vim.fn.writefile({ tostring(index) }, tree .. '/file' .. index)
+        run({ 'git', '-C', tree, 'add', 'file' .. index })
+        run({ 'git', '-C', tree, 'commit', '-qm', 'worker' })
+        json(origin .. '.workers/' .. id .. '.json', { id = id, repo = vim.env.TASK_REPO })
+        json(vim.env.TASK_REPO .. '/.codex-tasks/' .. id .. '.json', { id = id, branch = branch,
+          worktree = tree, ocp_origin = origin, finalized = { commit = base } })
+      end
+      local function cli(mode, payload)
+        payload.origin = origin
+        return vim.json.decode(run({ 'codex-delegate', '--ocp', mode }, vim.json.encode(payload)))
+      end
+      local integration = cli('integration-start', { workers = ids, base = base })
+      for index = 1, 2 do
+        local tree = vim.env.TASK_BASE .. '/integration-worker' .. index
+        vim.fn.writefile({ 'update' .. index }, tree .. '/file' .. index)
+        run({ 'git', '-C', tree, 'add', 'file' .. index })
+        run({ 'git', '-C', tree, 'commit', '-qm', 'update' })
+        tick()
+        wait(function() return prompts() == index and not chat.current_request and #chat._cockpit.queue == 0 end)
+        local last
+        for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+          local event = vim.json.decode(line)
+          if event.method == 'session/prompt' then last = event.params.prompt[1].text end
+        end
+        assert(last:find(integration.id, 1, true), 'integration update missing from continuation')
+        integration = cli('integration-refresh', { id = integration.id })
+        assert(not integration.stale)
+      end
+      return
+    end
     if vim.env.CONTINUATION_CASE == 'superseded' then
       data.finalized = { commit = string.rep('f', 40) }; save()
       local old, uncertain, add_uncertain, successor = dofile(vim.env.TASK_ROOT .. '/tests/ocp_superseded_launch.lua')({ origin = origin, json = json })
