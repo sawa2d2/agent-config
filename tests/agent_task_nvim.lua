@@ -140,6 +140,45 @@ if vim.env.ACP_SCENARIO == 'list-failure' or vim.env.ACP_SCENARIO == 'load-failu
 end
 wait_for(function() return chat.acp_connection and chat.acp_connection:is_connected() end)
 local scenario = vim.env.ACP_SCENARIO
+if scenario:find('finish-', 1, true) == 1 then
+  local other = scenario == 'finish-last' and chat or assert(module.new())
+  wait_for(function() return other.acp_connection and other.acp_connection:is_connected() end)
+  local tab = other._cockpit.tab
+  local plan = vim.api.nvim_win_get_buf(other._cockpit.editor)
+  local state = require('agent_config_planner_state')
+  local identity = { workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, adapter = other.adapter.name,
+    session = other.acp_connection.session_id }
+  vim.api.nvim_set_current_win(other.ui.winnr)
+  if scenario == 'finish-failure' then
+    state.set = function() error('fixture save failure') end
+  elseif scenario == 'finish-view' then
+    vim.cmd('vnew')
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'unsaved other view' })
+    vim.api.nvim_set_current_win(other.ui.winnr)
+  elseif scenario == 'finish-protect' then
+    vim.api.nvim_buf_set_lines(other.bufnr, other.header_line, -1, false, { 'unsaved draft' })
+  end
+  keys('<Space>af')
+  if scenario == 'finish-last' then
+    assert(not vim.api.nvim_win_is_valid(other.ui.winnr), 'Last Planner chat window must close')
+    assert(vim.api.nvim_win_is_valid(plan_window) and state.get(identity) == 'done')
+  elseif scenario == 'finish-success' then
+    wait_for(function() return not vim.api.nvim_tabpage_is_valid(tab) end)
+    assert(state.get(identity) == 'done')
+    assert(vim.api.nvim_tabpage_is_valid(chat._cockpit.tab) and vim.api.nvim_buf_is_valid(chat.bufnr))
+    assert(vim.api.nvim_buf_is_valid(plan))
+  else
+    assert(vim.api.nvim_tabpage_is_valid(tab), 'Failure or unsaved draft must retain layout')
+    assert(state.get(identity) == (scenario == 'finish-failure' and 'active' or 'done'))
+    if scenario == 'finish-view' then
+      assert(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_list_wins(tab)[1]), 0, -1, false)[1] == 'unsaved other view')
+    elseif scenario == 'finish-protect' then
+      assert(vim.api.nvim_buf_get_lines(other.bufnr, other.header_line, -1, false)[1] == 'unsaved draft')
+    end
+  end
+  vim.cmd('qa!')
+  return
+end
 if panel_checks then
   panel_checks.check(module, chat, wait_for)
   vim.cmd('qa!')
@@ -377,6 +416,9 @@ if scenario:find('restart-', 1, true) == 1 then
     assert(module.tabline():find('Renamed', 1, true))
   end
   if scenario == 'restart-create' then
+    if not vim.api.nvim_win_is_valid(plan_window) then
+      plan_window = first._cockpit.editor
+    end
     vim.api.nvim_set_current_win(plan_window)
     vim.cmd('close')
     vim.wait(1000, function() return false end)

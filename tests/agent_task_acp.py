@@ -99,7 +99,7 @@ for line in sys.stdin:
     elif method == 'session/new':
         model, effort = 'gpt-6.1', 'high'
         scenario = os.environ.get('ACP_SCENARIO')
-        assert (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('section-navigation-') or scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
+        assert (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('finish-') or scenario.startswith('section-navigation-') or scenario.startswith('clear-delegate-') or scenario.startswith('tab-') or scenario.startswith('close-plan-tabs') or scenario in ('new', 'reset', 'reset-failure', 'tabs', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions', 'plan-scope', 'panel-layout')
         if scenario in ('reset-failure', 'clear-delegate-failure') or os.environ.get('HANDOFF_CASE') == 'newfailure':
             if scenario == 'clear-delegate-failure':
                 print(json.dumps(dict(jsonrpc='2.0', id=-999, error=dict(code=-32602, message='UNRELATED_RPC_ERROR'))), flush=True)
@@ -107,7 +107,7 @@ for line in sys.stdin:
             continue
         new_count += 1
         session_id = 'first' if scenario == 'new' else 'fresh'
-        if (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid()) + '-' + str(new_count)
+        if (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('finish-') or scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid()) + '-' + str(new_count)
         if scenario == 'restart-create':
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)

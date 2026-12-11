@@ -670,6 +670,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.env['TASK_MULTIPLE_PLANNERS'] = '1'
         self.headless_nvim([('bob', 'restart-create'), ('bob', 'restart-resume')])
 
+    def test_finish_planner_layout(self):
+        self.headless_nvim([('bob', case) for case in ('finish-success', 'finish-failure', 'finish-protect', 'finish-view', 'finish-last')])
+
     def test_done_planners_restart(self):
         self.env['TASK_MULTIPLE_PLANNERS'] = '1'
         self.env['TASK_PLANNER_STATES'] = '1'
@@ -882,6 +885,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                         expected = ['previous'] + json.loads((self.base / 'expected-sections').read_text())
                         loaded = [event['params']['sessionId'] for event in events if event['method'] == 'session/load']
                         self.assertCountEqual(loaded, expected)
+                    continue
+                if scenario.startswith('finish-'):
+                    self.assertEqual(methods.count('session/new'), 1 if scenario == 'finish-last' else 2)
                     continue
                 self.assertEqual(methods.count('session/new'), (7 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'tab-bob-usage'))))
                 self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))

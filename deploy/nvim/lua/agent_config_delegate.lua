@@ -732,7 +732,34 @@ function M.open(fresh, section_key, resume_origin, section_title)
     if not session then notify('Planner state: ACP session is not ready'); return end
     local identity = { workspace = connection._agent_config_workspace, adapter = target.adapter.name, session = session }
     local ok, err = pcall(require('agent_config_planner_state').set, identity, 'done')
-    if not ok then notify('Planner state: ' .. tostring(err)) else notify('Planner state: done') end
+    if not ok then notify('Planner state: ' .. tostring(err)); return end
+    notify('Planner state: done')
+    local cockpit = target._cockpit
+    -- Closing a chat deletes its buffer and stops its request. Keep any live work.
+    local message = require('agent_config_input').message(target)
+    local input = message and vim.trim(message.content)
+    if input == '> Context:\n> - <rules>AGENTS.md</rules>' then input = nil end
+    if target.current_request or target.tool_orchestrator or cockpit.sending or cockpit.execution
+        or cockpit.handoff_staging or cockpit.recovery_pending or #cockpit.queue > 0
+        or #(cockpit.cancelled or {}) > 0 or vim.trim(table.concat(cockpit.draft or {}, '\n')) ~= ''
+        or input then
+      notify('Planner layout retained: unsaved or active work'); return
+    end
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      local buffer = vim.api.nvim_win_get_buf(win)
+      if (vim.api.nvim_win_get_tabpage(win) == tab and win ~= editor and win ~= target.ui.winnr)
+          or (buffer == target.bufnr and win ~= target.ui.winnr)
+          or (win == editor and buffer ~= plan_buffer) then
+        notify('Planner layout retained: additional view'); return
+      end
+    end
+    conversations[tab] = nil
+    if default_chat == target then default_chat = nil end
+    for key, routed in pairs(routes) do if routed == target then routes[key] = nil end end
+    target:close()
+    if vim.api.nvim_tabpage_is_valid(tab) and #vim.api.nvim_list_tabpages() > 1 then
+      vim.cmd('tabclose ' .. vim.api.nvim_tabpage_get_number(tab))
+    end
   end, { buffer = target.bufnr, desc = 'Mark this Planner done' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
     target._cockpit.submission = target._cockpit.submission + 1

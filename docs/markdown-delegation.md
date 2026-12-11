@@ -1143,10 +1143,13 @@ saved its default route. These cases are not repaired by guessing worker owners.
 `:CockpitPlanners` lists recorded conversations in the workspace with their
 explicit `active` or `done` state. Select one to change its state or open its
 exact session for review. In the OCP chat buffer, Normal mode `<Space>af` marks
-that exact Planner done. New conversations are recorded as active. A done conversation
-is not automatically reopened on startup, but can be opened explicitly; changing
-its state does not close an existing tab, delete history, stop workers, finish
-tasks, or alter approval and handoff records. State applies on the next startup.
+that exact Planner done and closes its layout after saving the state. If the chat
+has a draft, active work, queued items, or additional views, its layout is retained
+and a notification explains why. A save failure also leaves it open. New conversations
+are recorded as active. A done conversation is not automatically reopened on startup,
+but can be opened explicitly. Changing state through the list does not close a tab;
+neither operation deletes history, stops workers, finishes tasks, or alters approval
+and handoff records.
 
 States are held in `planner-ledger.json` in the cockpit workspace. Each entry has an exact
 adapter and session ID and an editable `active` or `done` state. Ledger entries
