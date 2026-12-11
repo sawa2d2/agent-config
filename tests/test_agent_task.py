@@ -529,15 +529,18 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', 'duplicate-start'), ('bob', 'duplicate-open')])
 
     def test_section_navigation(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', 'section-navigation-cursor'), ('bob', 'section-navigation-tab')])
 
     def test_plan_refresh_cleanup(self):
         self.headless_nvim([('bob', 'tab-refresh-cleanup')])
 
     def test_ocp_tab_navigation(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', case) for case in ('tab-navigation', 'tab-plan-view', 'tab-preserve-views')])
 
     def test_ocp_tab_spinner(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', case) for case in ('tabs', 'activity', 'prompt-error', 'cancel-normal', 'cancel-insert')]
                            + [(agent, 'prompt-error') for agent in ('codex', 'claude')])
 
@@ -679,6 +682,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', 'restart-create'), ('bob', 'restart-resume')])
 
     def test_request_queue(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', case) for case in ('request-queue', 'request-rapid', 'queue-cli-error', 'queue-submit-error', 'queue-acp-error', 'queue-session-change')])
 
     def test_queue_cancel_recovery(self):
@@ -725,6 +729,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.assertEqual((self.base / 'owner-routing-verified').read_text(), 'verified\n')
 
     def test_multi_plan_queue(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', case) for case in ('multi-plan', 'multi-plan-dirty')])
 
     def test_plan_scope_later_me_launch(self):
@@ -790,6 +795,17 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     selected_env['AGENT_APPROVAL_DIR'] = str(self.base / ('approval-' + choice))
                 if not scenario.startswith('restart-'):
                     selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + str(choice) + '-' + scenario))
+                if self.env.get('TASK_SEED_PLANNER'):
+                    # These scenarios exercise an existing Planner conversation.
+                    workspace = str(self.workspace)
+                    adapter = 'claude_code' if choice == 'claude' else choice
+                    cockpit = Path(selected_env['XDG_STATE_HOME']) / 'nvim/agent-config/cockpit'
+                    defaults = cockpit / 'defaults' / hashlib.sha256(adapter.encode()).hexdigest()
+                    defaults.mkdir(parents=True, exist_ok=True)
+                    (defaults / (hashlib.sha256(workspace.encode()).hexdigest() + '.json')).write_text(
+                        json.dumps(dict(key=workspace, cwd=workspace, sessionId='previous')))
+                    (self.workspace / 'planner-ledger.json').write_text(json.dumps(dict(workspace=workspace,
+                        planners=[dict(adapter=adapter, session='previous', state='active')])))
                 selected_env.pop('AGENT_CONFIG_ACP_PLANNER_MODEL', None)
                 if scenario == 'clear-delegate-normal':
                     selected_env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'bob' if choice == 'codex' else 'codex'

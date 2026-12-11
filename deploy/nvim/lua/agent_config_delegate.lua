@@ -56,6 +56,7 @@ function M.tabline()
     if target then
       local name = (target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number))
       name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
+      if target._cockpit.plan_task then name = name .. ' ' .. target._cockpit.plan_task:sub(1, 8) end
       local selected = tab == vim.api.nvim_get_current_tabpage()
       local state = target._cockpit.session_state
       if state == 'Working' and target._cockpit.session_attention then state = 'Attention' end
@@ -470,12 +471,22 @@ local function setup_plan()
         if not internal_tab_switch and vim.fn.mode() == 'n' then
           local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
           if not ok then notify(tostring(sections)); return end
-          for _, section in ipairs(sections) do
-            if routes[section.key] == target then
-              vim.api.nvim_win_set_cursor(editor, { section.row, 0 })
-              break
+          local row, id = nil, target._cockpit.plan_task
+          if id then
+            local marker = ' <!-- agent-task:' .. id .. ' -->'
+            for index, line in ipairs(vim.api.nvim_buf_get_lines(plan_buffer, 0, -1, false)) do
+              if line:sub(-#marker) == marker and line:match('^%- ') then
+                if row then row = nil; break end
+                row = index
+              end
             end
           end
+          if not row then
+            for _, section in ipairs(sections) do
+              if routes[section.key] == target then row = section.row; break end
+            end
+          end
+          if row then vim.api.nvim_win_set_cursor(editor, { row, 0 }) end
         end
         -- TabEnter can produce a later CursorMoved; it is not a boundary crossing.
         remember_cursor(editor)
@@ -1121,6 +1132,10 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       local ok, context = pcall(require('agent_config_worker_notifications').context, target)
       if not ok then failed(target, entry, context); return end
       entry.plan_targets = result.plan_targets
+      local targets = result.plan_targets
+      if entry.selection_number == target._cockpit.selection_number then
+        target._cockpit.plan_task = type(targets) == 'table' and #targets == 1 and targets[1] or nil
+      end
       local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)
       if not tracked then failed(target, entry, question); return end
       entry.content, entry.session, entry.state = result.content .. context .. question, session, 'Queued'
@@ -1202,7 +1217,9 @@ function M.visual(clear_context, current_planner)
     request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
     local adapter = target.adapter
     local ticket = target._cockpit.submission
-    local entry = { prompt = table.concat(selected, '\n'), adapter = adapter, state = 'Preparing', request = request }
+    target._cockpit.selection_number = (target._cockpit.selection_number or 0) + 1
+    local entry = { prompt = table.concat(selected, '\n'), adapter = adapter, state = 'Preparing', request = request,
+      selection_number = target._cockpit.selection_number }
     if not clear_context then
       table.insert(target._cockpit.queue, entry)
       watch_queue(target)

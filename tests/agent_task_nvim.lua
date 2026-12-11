@@ -1050,6 +1050,7 @@ if scenario == 'multi-plan' or scenario == 'multi-plan-dirty' then
   vim.fn.bufload(plan)
   vim.api.nvim_win_set_buf(editor, plan)
   local existing = string.rep('a', 32)
+  chat._cockpit.plan_task = existing
   local lines = { '# Tasks', '```agent-target', 'path: ' .. vim.env.TASK_REPO, '```',
     '- First', '- Second <!-- agent-task:' .. existing .. ' -->', '- Third' }
   vim.api.nvim_buf_set_lines(plan, 0, -1, false, lines)
@@ -1062,6 +1063,7 @@ if scenario == 'multi-plan' or scenario == 'multi-plan-dirty' then
   vim.api.nvim_win_set_cursor(editor, { 5, 0 })
   keys('VjjgD')
   wait_for(function() return #chat._cockpit.queue == 2 and chat._cockpit.queue[2].state == 'Queued' end)
+  assert(chat._cockpit.plan_task == nil, 'Multiple selected tasks must not identify a tab')
   local marked = vim.api.nvim_buf_get_lines(plan, 0, -1, false)
   local ids = {}
   for row = 5, 7 do
@@ -1153,9 +1155,20 @@ if scenario == 'request-queue' or scenario == 'request-rapid' or scenario:find('
       local id = assert(saved[row]:match('agent%-task:([0-9a-f]+)'))
       assert(not ids[id], 'Distinct selected tasks must have distinct identities')
       ids[id] = true
+      if row == 6 then assert(chat._cockpit.plan_task == id, 'Bind latest explicitly selected task to Planner') end
       local record = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. id .. '.json'
       local task = vim.json.decode(table.concat(vim.fn.readfile(record), '\n'))
       assert(task.id == id and task.source == vim.api.nvim_buf_get_name(plan))
+    end
+    if scenario == 'request-queue' then
+      local id = assert(saved[6]:match('agent%-task:([0-9a-f]+)'))
+      assert(module.tabline():find(id:sub(1, 8), 1, true), 'Show the selected task ID')
+      vim.api.nvim_buf_set_lines(plan, 6, 6, false, { 'unsaved edit' })
+      vim.cmd('tabnew')
+      vim.api.nvim_set_current_tabpage(chat._cockpit.tab)
+      assert(vim.api.nvim_win_get_cursor(editor)[1] == 6, 'Tab switch opens selected task')
+      assert(vim.bo[plan].modified and vim.api.nvim_buf_get_lines(plan, 6, 7, false)[1] == 'unsaved edit',
+        'Tab switch preserves unsaved edits')
     end
     assert(#vim.fn.glob(vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/*.json', false, true) == 2,
       'Ordinary prose must not create a speculative task identity')
