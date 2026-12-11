@@ -36,6 +36,25 @@ def release_reserved(path, **evidence):
     cockpit_actions.save(path, dict(state='idle', **evidence) if evidence else None)
 
 
+def reconcile_key(item):
+    """Identify delivered inspection-only evidence; authorized progress always retriggers."""
+    if item.get('scope') != 'reconcile' or 'progress' in item:
+        return None
+    return hashlib.sha256(json.dumps([item.get('origin'), item['revision']]).encode()).hexdigest()
+
+
+def delivered_reconciles(api, folder):
+    path = folder / '.reconciled'
+    return api.read(path) if path.exists() else []
+
+
+def record_reconciles(api, folder, keys):
+    if keys:
+        # Bounded: an evicted key only permits one more delivery of that evidence.
+        delivered = [k for k in delivered_reconciles(api, folder) if k not in keys] + list(keys)
+        cockpit_actions.save(folder / '.reconciled', delivered[-500:])
+
+
 def assigned_step(progress):
     return [progress.get('actor'), progress.get('next'), progress.get('scope', 'execute')]
 
@@ -588,8 +607,13 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                 items.append(dict(worker=identity, repo=binding['repo'], reviews=[
                     dict(id=n['id'], reported_at=n['report']['reported_at']) for n in reviews]))
                 continue
-            if (worker.get('report') or {}).get('state') not in ('completed', 'failed'):
-                observe('coordinator', 'blocked', 'Worker state requires explicit review', worker=identity)
+            report_state = (worker.get('report') or {}).get('state')
+            if report_state not in ('completed', 'failed'):
+                # A stale running report was already classified above.
+                if report_state != 'running' and working_evidence(worker):
+                    observe('worker', 'waiting', 'Worker running without a terminal report (live dependency)', worker=identity)
+                else:
+                    observe('coordinator', 'blocked', 'Worker state requires explicit review', worker=identity)
                 continue
             if not tasks:
                 progress = worker.get('coordinator_progress')
@@ -836,6 +860,8 @@ def recipient_command(api, action, request, name, handoff):
         if action == 'continue-release':
             if owns:
                 optional_recovery(recovery.released, api, folder, flight, request.get('completed') is True)
+                if request.get('completed') is True:
+                    record_reconciles(api, folder, flight.get('reconciles', []))
                 release_reserved(path, **(dict(history=history, uncertain=uncertain) if history or uncertain else {}))
             return owns or resolution is not None
         result = dict(items=[], missing=[], status=[])
@@ -852,6 +878,10 @@ def recipient_command(api, action, request, name, handoff):
             result['items'].extend(dict(item, origin=scope['origin']) for item in part['items'])
             result['status'].extend(dict(item, origin=scope['origin']) for item in part['status'])
             result['missing'].extend(part['missing'])
+        # Delivered unchanged inspection-only evidence waits until it changes.
+        delivered = set(delivered_reconciles(api, folder))
+        result['items'] = [i for i in result['items'] if reconcile_key(i) not in delivered]
+        reconciles = [k for k in map(reconcile_key, result['items']) if k]
         lease_path = folder / '.execution'
         lease = api.read(lease_path) if lease_path.exists() else None
         if stopped_execution(lease, request.get('editor_pid')):
@@ -899,7 +929,7 @@ def recipient_command(api, action, request, name, handoff):
             reserve(path, token, revisions=current,
                                            processes=execution_processes(request), editor_pid=request.get('editor_pid'),
                                            acp_pid=request.get('acp_pid'), history=history, uncertain=uncertain, inspection=inspection,
-                                           recovery=result['recovery'])
+                                           recovery=result['recovery'], reconciles=reconciles)
             return True
         if flight:
             result['status'].append(dict(origin=name, actor='coordinator', state='waiting', reason='Continuation ' + flight['state']))

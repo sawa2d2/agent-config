@@ -91,7 +91,7 @@ end
 function M.watch(target, plan, watch_queue)
   local clock = M.plan_watch(plan, target.acp_connection._agent_config_workspace)
   local stopped, polling = false, false
-  local reserved, queued, sending
+  local reserved, queued, sending, last_prompt
   local function release(completed)
     if reserved then
       call('continue-release', vim.tbl_extend('force', reserved, { completed = completed == true }))
@@ -112,11 +112,20 @@ function M.watch(target, plan, watch_queue)
     end
     return true
   end
+  -- A draft or active typing in the owning composer belongs to the user;
+  -- automatic work waits for a later poll instead of interrupting it. An
+  -- unsent automatic prompt left behind by a pre-transport failure is not a draft.
+  local function composing()
+    if vim.trim(table.concat(target._cockpit.draft or {}, '\n')) ~= '' then return true end
+    if vim.api.nvim_get_current_buf() == target.bufnr and vim.api.nvim_get_mode().mode:sub(1, 1) == 'i' then return true end
+    local message = require('agent_config_input').message(target)
+    return message ~= nil and vim.trim(message.content) ~= last_prompt
+  end
   local function available()
     return not stopped and vim.api.nvim_buf_is_loaded(plan) and
       vim.api.nvim_buf_is_valid(target.bufnr) and not target.current_request and
       not target._cockpit.sending and not target._cockpit.continuation_paused and queue_idle() and
-      target.acp_connection and target.acp_connection:is_connected()
+      target.acp_connection and target.acp_connection:is_connected() and not composing()
   end
   local function failed(message)
     -- Background diagnostics stay inspectable in CockpitQueue without interrupting input.
@@ -234,6 +243,7 @@ function M.watch(target, plan, watch_queue)
             session = connection.session_id
           end
           if #state.items == 0 then wait_for('No dispatchable item'); return end
+          if composing() then wait_for('User draft or typing in composer'); return end
           if not available() then
             wait_for('Agent unavailable: request=' .. tostring(not not target.current_request) ..
               ', sending=' .. tostring(not not target._cockpit.sending) ..
@@ -270,13 +280,14 @@ function M.watch(target, plan, watch_queue)
             content = content .. '\nSubmitted conversation capture failed; diagnose this exact owner journal before assuming full context: ' ..
               target._cockpit.recovery_error .. '\nRetained submitted evidence: ' .. vim.json.encode(target._cockpit.recovery_pending)
           end
+          last_prompt = vim.trim(content)
           local entry = { prompt = content, content = content, adapter = adapter, session = session, state = 'Queued', continuation = true, continuation_token = request.token }
           queued = entry
           entry.validate = function()
             local valid = call('continue-check', request)
             valid = valid and not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
               not target.current_request and not target._cockpit.sending and not target._cockpit.continuation_paused and
-              queue_idle(entry) and target._cockpit.queue[1] == entry
+              queue_idle(entry) and target._cockpit.queue[1] == entry and not composing()
             if not valid then release() end
             return valid
           end
@@ -284,7 +295,7 @@ function M.watch(target, plan, watch_queue)
             assert(call('continue-start', request), 'Continuation reservation expired or state changed')
             assert(not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
               not target.current_request and not target._cockpit.continuation_paused and queue_idle(entry) and
-              target._cockpit.queue[1] == entry, 'Continuation owner became unavailable')
+              target._cockpit.queue[1] == entry and not composing(), 'Continuation owner became unavailable')
             sending = true
           end
           entry.complete = function() release(true); sending = false end

@@ -543,7 +543,8 @@ class Continuation(unittest.TestCase):
         self.worker['notifications'] = []
         self.worker.pop('report')
         self.save(self.ledger, self.worker)
-        self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
+        with patch.object(continuation, 'working_evidence', return_value=False):
+            self.assertEqual(self.call()['items'][0]['scope'], 'reconcile')
         self.worker['report'] = dict(state='running')
         self.save(self.ledger, self.worker)
         with patch.object(continuation, 'working_evidence', return_value=False):
@@ -569,10 +570,50 @@ class Continuation(unittest.TestCase):
         self.assertTrue(self.call('continue-release', completed=True))
         for _ in range(3):
             result = self.call()
-            self.assertEqual(len(result['items']), 1, 'unchanged unfinished evidence must resume')
+            self.assertEqual(result['items'], [], 'delivered unchanged reconcile evidence was resent')
+            self.assertFalse(result['finished'], 'undelivered outcome must keep the work open')
+        self.worker['report']['summary'] = 'New report evidence'
+        self.save(self.ledger, self.worker)
+        self.assertEqual(len(self.cycle()['items']), 1, 'changed evidence must be delivered again')
+        self.assertEqual(self.call()['items'], [])
         self.worker['coordinator_progress'] = dict(state='pending', actor='coordinator', next='Run authorized checks')
         self.save(self.ledger, self.worker)
-        self.assertEqual(len(self.call()['items']), 1)
+        for _ in range(3):
+            self.assertEqual(len(self.cycle()['items']), 1, 'authorized pending work must retrigger after done')
+
+    def test_failed_reconcile_delivery_is_resent(self):
+        self.worker['notifications'] = []
+        self.save(self.ledger, self.worker)
+        revisions = [i['revision'] for i in self.call()['items']]
+        self.assertTrue(self.call('continue-claim', revisions=revisions))
+        self.assertTrue(self.call('continue-start', revisions=revisions))
+        self.assertTrue(self.call('continue-release', completed=False))
+        self.assertEqual(len(self.call()['items']), 1, 'undelivered reconcile evidence was dropped')
+
+    def test_failed_startup_worker_is_reconciled_once_and_stays_visible(self):
+        # Shape of a delegate startup failure: never started, no report, no live process.
+        self.worker.update(notifications=[], started_at=None, report=None)
+        self.save(self.ledger, self.worker)
+        with patch.object(continuation, 'working_evidence', return_value=False):
+            items = self.cycle()['items']
+            self.assertEqual([(i['worker'], i['scope']) for i in items], [(self.worker['id'], 'reconcile')])
+            for _ in range(3):
+                result = self.call()
+                self.assertEqual(result['items'], [], 'never-started worker looped')
+                self.assertIn(('coordinator', 'blocked', 'Worker state requires explicit review'),
+                              [(s['actor'], s['state'], s['reason']) for s in result['status']])
+                self.assertFalse(result['finished'])
+            self.worker['startup_error'] = 'New failure evidence'
+            self.save(self.ledger, self.worker)
+            self.assertEqual(len(self.call()['items']), 1, 'changed evidence must surface again')
+
+    def test_live_worker_without_terminal_report_is_a_dependency_wait(self):
+        self.worker['notifications'] = []
+        self.worker.pop('report')
+        self.save(self.ledger, self.worker)
+        result = self.call()
+        self.assertEqual(result['items'], [], 'live worker without report became a reconcile item')
+        self.assertEqual([(s['actor'], s['state']) for s in result['status']], [('worker', 'waiting')])
         self.assertEqual(api.command(dict(op='list', origin=str(self.origin))), [], 'checker never invents actions')
 
     def test_answered_research_stops_without_implementation_completion(self):

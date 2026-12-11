@@ -1564,7 +1564,8 @@ presentation on the next check; they never replay or finalize work.
 
 Finalized/merged/completed work does not resume. A running report plus matching
 tmux server, pane ownership, live Codex process and an active lifecycle event in
-the explicitly bound Codex rollout remains tracked as a dependency. A surviving
+the explicitly bound Codex rollout remains tracked as a dependency, as does a worker
+with matching live evidence that has not yet written a terminal report. A surviving
 process after turn completion is not busy. Missing or ambiguous lifecycle evidence requires
 coordinator inspection before any follow-up. Valid user waits and worker-associated
 open actions pause the affected work. A blocked label, stale action, malformed
@@ -1585,10 +1586,15 @@ Me drafts and the exact ACP session. A locked origin-local
 origin, shared by competing editors. A queued reservation expires after 120 seconds;
 the exact token must still be current at the final send-time state check. Known
 unsent cancellation, enqueue failure and successful turn completion release it.
-The next 30-second tick reevaluates remaining work even when its revision did not
-change. A transport callback alone cannot suppress future reconciliation. The owning
-coordinator must execute the concrete repair or record a valid human requirement
-through Action Required; an unchanged blocked note is not an outcome. This is state reevaluation, not replay of an operation or authority to
+The next 30-second tick reevaluates remaining work. Authorized coordinator
+pending/running work is resent even when its revision did not change. An
+inspection-only reconcile item is delivered once per evidence revision: after a
+completed delivery the owner's `.actions/.reconciled` ledger fences that exact
+revision, and only changed evidence (or a failed delivery) sends it again. The
+owning coordinator must execute the concrete repair or record a valid human requirement
+through Action Required; an unchanged blocked note is not an outcome. A draft or
+active typing (Insert mode) in the owning composer defers the continuation to a later
+poll; an unsent automatic prompt left by a pre-transport failure is not a draft. This is state reevaluation, not replay of an operation or authority to
 execute stale instructions. Drafts and the existing queue remain authoritative.
 
 Once submission starts, time alone cannot expire the reservation. Known pre-transport
@@ -1643,7 +1649,7 @@ or prose-based authorization inference. Worker-associated actions apply to that
 worker; unassociated actions cannot be mapped to a task by their text. When an
 unbound worker and an unassociated action coexist, classification is reported as
 missing and routed to inspection-only reconciliation; explicitly bound independent
-progress remains eligible. Unfinished owned inspections remain eligible until a concrete outcome or valid wait is recorded. This does
+progress remains eligible. Unfinished owned inspections are delivered once per evidence revision until a concrete outcome or valid wait is recorded. This does
 not infer ownership for arbitrary accepted chat tasks or revive historical work.
 
 Isolated checks (no provider/model calls):

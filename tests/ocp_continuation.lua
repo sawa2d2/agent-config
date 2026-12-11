@@ -121,10 +121,10 @@ return function(chat, native_notify)
       end
       json(successor_path, completed)
       add_uncertain()
-      for turn = 1, 2 do
-        tick()
-        wait(function() return prompts() == turn and not chat.current_request and #chat._cockpit.queue == 0 end)
-      end
+      tick()
+      wait(function() return prompts() == 1 and not chat.current_request and #chat._cockpit.queue == 0 end)
+      tick(); settle(); tick(); settle()
+      assert(prompts() == 1, 'unchanged never-started worker evidence was resent')
       local obsolete, tracked = 0, 0
       for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
         local event = vim.json.decode(line)
@@ -136,7 +136,8 @@ return function(chat, native_notify)
           end
         end
       end
-      assert(obsolete == 0 and tracked == 2, ('two polls: obsolete=%d uncertain=%d'):format(obsolete, tracked))
+      -- The never-started worker surfaces once; later polls do not resend unchanged evidence.
+      assert(obsolete == 0 and tracked == 1, ('three polls: obsolete=%d uncertain=%d'):format(obsolete, tracked))
       return
     end
     if vim.env.CONTINUATION_CASE == 'reselect' then
@@ -181,11 +182,26 @@ return function(chat, native_notify)
   json(origin .. '.actions/' .. string.rep('e', 32) .. '.json', {
     id = string.rep('e', 32), origin = origin, status = 'open', worker = other,
     title = 'Other task', category = 'decision', request = 'Choose the other task option' })
+  -- A composer draft or active typing defers the continuation to a later poll.
   chat.ui:unlock_buf()
   api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { 'KEEP DRAFT' })
-  tick(); tick()
-  wait(function() return prompts() == 1 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  tick(); settle(); tick(); settle()
+  assert(prompts() == 0 and #chat._cockpit.queue == 0, 'continuation interrupted a composer draft')
   assert(table.concat(api.nvim_buf_get_lines(chat.bufnr, chat.header_line, -1, false), '\n'):find('KEEP DRAFT', 1, true))
+  api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { '' })
+  local typing_tab, typing_win = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
+  local composer = vim.fn.win_findbuf(chat.bufnr)[1]
+  assert(composer, 'composer window missing')
+  api.nvim_set_current_win(composer)
+  -- Headless -l cannot stay in Insert mode across polls; only the mode report is a fixture.
+  local get_mode = api.nvim_get_mode
+  api.nvim_get_mode = function() return { mode = 'i', blocking = false } end
+  tick(); settle()
+  assert(prompts() == 0 and #chat._cockpit.queue == 0, 'continuation interrupted typing')
+  api.nvim_get_mode = get_mode
+  api.nvim_set_current_tabpage(typing_tab); api.nvim_set_current_win(typing_win)
+  tick()
+  wait(function() return prompts() == 1 and not chat.current_request and #chat._cockpit.queue == 0 end)
   tick()
   wait(function() return prompts() == 2 and not chat.current_request and #chat._cockpit.queue == 0 end)
   assert(prompts() == 2, 'no-progress turn stranded unchanged work')

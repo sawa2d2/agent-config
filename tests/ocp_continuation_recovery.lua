@@ -12,7 +12,7 @@ return function(f)
   local case = vim.env.CONTINUATION_CASE
   if case == 'missing' then task.progress = nil end
   if case == 'malformed' then task.id = 'wrong-record-id' end
-  if case == 'repeat' then task.progress.state = 'blocked' end
+  if case == 'reconcile-once' then task.progress.state = 'blocked' end
   f.json(path, task)
   local uncertain
   if case == 'legacy' or case == 'sending' or case == 'legacy-resolved' then
@@ -119,6 +119,17 @@ return function(f)
   end
   -- A model returning successfully without changing TODO is never completion.
   assert(f.prompts() == count, 'unchanged unfinished TODO stopped retriggering')
+  if case == 'reconcile-once' then
+    -- Delivered unchanged reconcile evidence waits; changed evidence is sent once more.
+    for _ = 1, 3 do f.tick(); f.settle() end
+    assert(f.prompts() == count, 'unchanged reconcile evidence was resent')
+    task.progress.next = 'Changed blocker evidence'
+    f.json(path, task); f.tick()
+    f.wait(function() return f.prompts() == count + 1 and not chat.current_request and #chat._cockpit.queue == 0 end)
+    count = count + 1
+    for _ = 1, 3 do f.tick(); f.settle() end
+    assert(f.prompts() == count, 'changed reconcile evidence was resent after delivery')
+  end
   if (uncertain and case ~= 'legacy-resolved') or case == 'lease' or case == 'notification' then
     local events = vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')
     local prompt
