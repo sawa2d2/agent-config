@@ -125,7 +125,8 @@ class StartupTests(unittest.TestCase):
                     os.waitpid(pid, 0)
 
     def test_long_prompt_reaches_real_tmux_pane_intact(self):
-        # One send-keys above ~16KB fails with "command too long" in tmux 3.7c.
+        # Canonical terminal input drops long lines even though clean readline
+        # shells can accept them; use a real tmux pane with editing disabled.
         import json
         import shutil
         import time
@@ -149,7 +150,7 @@ class StartupTests(unittest.TestCase):
                     chunks.append(args[-1])
                 return real('-L', socket, *args, **kwargs)
             subprocess.run(['tmux', '-L', socket, '-f', '/dev/null', 'new-session', '-d',
-                            '-x', '200', '-y', '50', 'env PS1="$ " bash --norc -i'],
+                            '-x', '200', '-y', '50', 'env PS1="$ " bash --norc --noediting -i'],
                            cwd=directory, check=True)
             try:
                 pane = subprocess.check_output(['tmux', '-L', socket, 'display-message', '-p',
@@ -161,7 +162,7 @@ class StartupTests(unittest.TestCase):
                     time.sleep(.1)
                 self.assertTrue(target.exists())
                 self.assertEqual(json.loads(target.read_text()), [prompt])
-                self.assertGreater(len(chunks), 2)
+                self.assertEqual(len(chunks), 2)  # readiness and short buffer retrieval
                 self.assertTrue(all(len(c.encode()) <= startup.SEND_KEYS_CHUNK_BYTES for c in chunks))
             finally:
                 subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True)
@@ -238,10 +239,10 @@ class StartupTests(unittest.TestCase):
                 startup.submit('%9', ['codex'])
 
     def test_submission_failure_never_resends(self):
-        for failure in range(1, 5):
+        for failure in range(1, 6):
             sent = []
 
-            def tmux(*args):
+            def tmux(*args, **kwargs):
                 sent.append(args)
                 if len(sent) == failure:
                     raise startup.StartupError('fixture send failed')

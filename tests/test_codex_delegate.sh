@@ -79,7 +79,15 @@ else:
     if os.environ.get('FAIL_TMUX') == a[0]:
         print(os.environ.get('TMUX_ERROR', 'fixture permission denied'), file=sys.stderr)
         sys.exit(1)
-    if a[0] == 'display-message':
+    if a[0] == 'load-buffer':
+        content = sys.stdin.read()
+        (base / a[2]).write_text(content)
+        with (base / 'tmux.log').open('a') as f: f.write(json.dumps(['launch-command', content]) + '\\n')
+    elif a[0] == 'save-buffer':
+        print((base / a[2]).read_text(), end='')
+    elif a[0] == 'delete-buffer':
+        (base / a[2]).unlink()
+    elif a[0] == 'display-message':
         if a[-1] == '#{session_id}':
             if a[a.index('-t') + 1] == '$99': sys.exit(1)
             print('$42' if a[a.index('-t') + 1] == '$42' else '$7')
@@ -216,7 +224,7 @@ assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
 assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
 assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
-keys = [a[-1] for a in commands if a[:1] == ['send-keys'] and '-l' in a]
+keys = [a[-1] for a in commands if a[:1] == ['launch-command']]
 keys = [key for key in keys if "codex" in key]
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
 assert '--model' not in shell_words(keys[0])[:-1]
@@ -450,7 +458,7 @@ for index, options in enumerate([
     literal = '--repo /ignored --status --model literal prompt'
     call(*options, f'feat/selected-grammar-{index}', literal)
     command = [json.loads(line)[-1] for line in (base / 'tmux.log').read_text().splitlines()
-               if json.loads(line)[:1] == ['send-keys'] and '-l' in json.loads(line)][-1]
+               if json.loads(line)[:1] == ['launch-command']][-1]
     assert shell_words(command)[:7] == [str(root / 'bin/codex'), *permissions, '--model', model]
     assert shell_words(command)[-1].startswith(literal)
 

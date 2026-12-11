@@ -130,7 +130,15 @@ def submit(pane, arguments):
         pane_alive(pane)
         return tmux("display-message", "-p", "-t", pane, "#{@delegate_ready}") == token
     wait_for(ready, 10, "interactive shell acknowledgement")
-    send_literal(pane, shell_command(arguments))
+    # A terminal in canonical mode can discard input beyond its line limit.
+    # Keep the line typed into the shell short and retrieve the full command
+    # from a private tmux buffer in that same shell, exactly once.
+    buffer = 'delegate-' + uuid.uuid4().hex
+    tmux('load-buffer', '-b', buffer, '-', input=shell_command(arguments))
+    name = shell_command([buffer])
+    command = (f'_delegate_command=$(tmux save-buffer -b {name} -) && '
+               f'tmux delete-buffer -b {name} && eval "$_delegate_command"')
+    send_literal(pane, command)
     tmux("send-keys", "-t", pane, "Enter")
 
 

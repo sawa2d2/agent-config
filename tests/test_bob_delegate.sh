@@ -43,7 +43,13 @@ case $1 in
     fi ;;
   set-option) printf '%s\n' "${!#}" > "$TEST_ROOT/ready" ;;
   capture-pane) echo '❯' ;;
-  load-buffer) cat > "$TEST_ROOT/pasted" ;;
+  load-buffer)
+    content=$(cat)
+    if [[ $content == "\$'"* ]]; then
+      printf '%s\n' "$content" > "$TEST_ROOT/launch-command"
+    else
+      printf '%s' "$content" > "$TEST_ROOT/pasted"
+    fi ;;
 esac
 SH
 cat > "$tmp/fake/ps" <<'SH'
@@ -77,7 +83,7 @@ note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -qx "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
+grep -Fqx "\$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/launch-command" || fail "bob chat: $(cat "$tmp/tmux.log")"
 grep -qx 'send-keys -t %9 Enter' "$tmp/tmux.log" || fail 'Enter was not sent'
 # The handoff prompt is typed after the input box appears.
 [[ $(cat "$tmp/pasted") == "Use the takeover skill for task $task_id; verify Git state before continuing." ]] || fail "prompt: $(cat "$tmp/tmux.log")"
@@ -133,7 +139,7 @@ for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
   delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
   grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
-  grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'directory default launch'
+  grep -Fqx "\$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/launch-command" || fail 'directory default launch'
   [[ $(cat "$tmp/pasted") == *$'--literal\nsecond line' ]] || fail 'directory prompt changed'
   [[ $(cat "$tmp/pasted") == 'Directory delegation:'* ]] || fail 'missing directory instructions'
   [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
@@ -148,14 +154,14 @@ grep -Fq 'new-window -d' "$tmp/tmux.log" || fail 'directory default window'
 
 : > "$tmp/tmux.log"
 delegate --no-limit --pane --cwd "$tmp/plain directory" 'unlimited directory' > /dev/null
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'directory no-limit launch'
+grep -Fqx "\$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/launch-command" || fail 'directory no-limit launch'
 [[ $(cat "$tmp/pasted") == *'unlimited directory' ]] || fail 'no-limit directory prompt changed'
 
 mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
 : > "$tmp/tmux.log"
 delegate --pane --no-limit feat/pane 'branch pane' > /dev/null
 grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'branch no-limit launch'
+grep -Fqx "\$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/launch-command" || fail 'branch no-limit launch'
 [[ $(cat "$tmp/pasted") == 'branch pane' ]] || fail 'no-limit branch prompt changed'
 
 # An explicit session is exact; invalid or vanished targets create no worktree.
@@ -209,7 +215,7 @@ ln -s "$tmp/repo" "$tmp/target repo"
 : > "$tmp/tmux.log"
 delegate --repo "$tmp/target repo" --pane --no-limit feat/cross-options $'--repo literal\nsecond line' > /dev/null
 grep -Fqx "split-window -d -b -t %1 -c $tmp/worktrees/feat/cross-options -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo pane target'
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'cross-repo no-limit option'
+grep -Fqx "\$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/launch-command" || fail 'cross-repo no-limit option'
 [[ $(cat "$tmp/pasted") == $'--repo literal\nsecond line' ]] || fail 'cross-repo literal prompt changed'
 
 # Bad targets and incompatible modes fail before any launch or state writes.
