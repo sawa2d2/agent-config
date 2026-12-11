@@ -26,6 +26,8 @@ These govern all coding and maintenance work and override the process any skill,
 
 ### Goal-driven execution
 - Derive correctness criteria from the user's operations and intended outcomes, including input-to-output correspondence, rather than from the implementation. Define how to verify them before or while implementing; inspect the final diff for unintended edits and unnecessary complexity.
+- Workers should diagnose failures, make evidence-backed repairs within their authorized scope, and rerun the affected verification. Continue independent useful work while a dependency is blocked; when genuinely blocked, report the evidence, attempted remedies, and best concrete next action with its owner.
+- An explicit direct human instruction to a worker takes precedence over conflicting earlier planner instructions. It does not override actual authority, security boundaries, target restrictions, or explicit approval requirements; never infer approval or expand authority from a conflict.
 
 ## Repository and Git Safety
 - Preserve unrelated changes and untracked files; never discard user changes, run destructive operations, commit directly to the default branch, force-push, or merge into the default branch without explicit user approval.
