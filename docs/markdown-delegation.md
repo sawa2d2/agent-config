@@ -1173,6 +1173,12 @@ Use a separate shell for this command. If an editor or shell crashes with the lo
 held, verify no editor is still using it before removing the empty lock directory.
 Only edit the state; preserve workspace, adapter and session identities.
 
+`plan planners` audits active ledger entries read-only and reports each as a
+cleanup candidate or deferred, with its evidence and the live editor state it
+cannot observe. `plan planner-done ADAPTER SESSION` rechecks one individually
+selected candidate and marks it done through the same locked ledger update; it
+refuses deferred entries. See the `inventory` skill.
+
 Review reconciliation is independent of that delivery path. At coordinator resume
 and work boundaries, inspect `pending_reviews` in
 `codex-delegate --repo /exact/assigned/repo --list` (also exposed by `--status ID`).

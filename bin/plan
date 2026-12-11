@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_target import read_view, path_inventory
 from agent_cockpit import plan_text, plan_add
 import worker_log
+import planner_cleanup
 
 
 def interactive_item():
@@ -109,6 +110,10 @@ Cockpit setup (run these yourself; plan does not perform setup):
     commands.add_parser("path", help="Print the PLAN_FILE path.")
     commands.add_parser("read", help="Print the plan excluding subtrees marked by agent-target ignore and the Inbox section.")
     commands.add_parser("inventory", help="Report visible agent-target paths, original source lines and existence as JSON.")
+    commands.add_parser("planners", help="Report active Planner ledger entries in the cockpit workspace as cleanup candidates or deferred, with evidence, as JSON.")
+    done = commands.add_parser("planner-done", help="Recheck one selected cleanup candidate and mark it done through the locked Planner ledger.")
+    done.add_argument("adapter")
+    done.add_argument("session")
     add = commands.add_parser("add", help="Append an item under Inbox through the owning editor.")
     add.add_argument("text", nargs="?")
     logs = commands.add_parser("worker-log", help="Print saved Worker logs in this repository, without opening an editor or calling a model.")
@@ -130,6 +135,10 @@ Cockpit setup (run these yourself; plan does not perform setup):
             sys.stdout.write(read_view(plan_text(plan)))
         elif args.command == "inventory":
             print(json.dumps(path_inventory(plan_text(plan)), ensure_ascii=False))
+        elif args.command == "planners":
+            print(json.dumps(planner_cleanup.inventory(), ensure_ascii=False))
+        elif args.command == "planner-done":
+            print(json.dumps(planner_cleanup.mark_done(args.adapter, args.session), ensure_ascii=False))
         elif args.command == "add":
             interactive = args.text is None
             item = interactive_item() if interactive else args.text

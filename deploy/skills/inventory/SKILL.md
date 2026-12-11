@@ -1,6 +1,6 @@
 ---
 name: inventory
-description: Audit the current plan's assigned agent-task IDs by owning orchestrator and inspect their live cockpit state without changing it.
+description: Audit the current plan's assigned agent-task IDs by owning orchestrator, inspect their live cockpit state without changing it, and list Planner ledger cleanup candidates; mark only individually selected candidates done.
 ---
 
 # Inventory
@@ -106,3 +106,25 @@ task IDs, recorded states/next actors and evidenced mismatches. Separate observe
 facts from stale records, unavailable checks and uncertainty. State explicitly
 when no visible marked IDs exist. Do not broaden the audit to excluded scopes
 or suggest unrelated work.
+
+## Planner cleanup candidates
+
+Run `plan planners` for a read-only JSON audit of active entries in the exact
+cockpit workspace's `planner-ledger.json`. Each entry reports its exact
+adapter/session, origin, `_comment`, display name, finished-work `evidence`,
+`deferred` reasons and `unknown` checks. `candidate` is true only when no reason
+defers it. Unresolved actions, unfinished owned tasks or workers, execution
+leases, continuation reservations, unfinished questions, handoff records,
+unreadable records and conflicting ownership all defer. Done entries are omitted.
+
+Disk evidence cannot show a live tab's current request or editor-local queue.
+Inspect them read-only as above and defer an entry whose conversation is
+executing, queued or unobservable. Present candidates and deferred entries with
+their evidence and unknowns. Do not mark anything during the audit.
+
+Only after the user individually selects an exact candidate, run
+`plan planner-done ADAPTER SESSION` for that entry alone. It rechecks the same
+evidence and refuses deferred or unknown entries, then updates only that entry's
+state through the existing locked Planner ledger path. It does not close tabs,
+delete history, change tasks, workers, actions, drafts or queues. Never select
+candidates in bulk on the user's behalf.

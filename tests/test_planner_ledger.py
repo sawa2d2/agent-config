@@ -126,3 +126,95 @@ vim.cmd('qa!')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(source.read_text(), content)
             self.assertEqual(json.loads((workspace / 'planner-ledger.json').read_text())['planners'][0]['state'], 'active')
+
+
+class PlannerCleanup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.workspace = base / 'cockpit-workspace'
+        self.workspace.mkdir()
+        self.origins = base / 'state/nvim/agent-config/cockpit/origins'
+        self.origins.mkdir(parents=True)
+        self.tasks = base / 'state/agent-config/plan-tasks'
+        self.tasks.mkdir(parents=True)
+        self.repo = base / 'repo'
+        (self.repo / '.codex-tasks').mkdir(parents=True)
+        self.env = dict(os.environ, HOME=str(base), XDG_STATE_HOME=str(base / 'state'))
+        self.env.pop('PLAN_FILE', None)
+        planners = []
+        for session in ('clean', 'action', 'task', 'worker', 'missing', 'lease', 'finished', 'closed'):
+            planners.append(dict(adapter='bob', session=session,
+                                 state='done' if session == 'closed' else 'active', _comment='Section ' + session))
+            if session != 'missing':
+                self.origin(session).write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session=session)))
+        self.ledger = self.workspace / 'planner-ledger.json'
+        self.ledger.write_text(json.dumps(dict(workspace=str(self.workspace), planners=planners)))
+        Path(str(self.ledger) + '.initialized').touch()
+        actions = Path(str(self.origin('action')) + '.actions')
+        actions.mkdir()
+        (actions / ('a' * 32 + '.json')).write_text(json.dumps(dict(
+            id='a' * 32, origin=str(self.origin('action')), status='open', category='decision', request='Choose')))
+        (self.tasks / ('b' * 32 + '.json')).write_text(json.dumps(dict(
+            id='b' * 32, continuation_origin=str(self.origin('task')),
+            progress=dict(state='pending', actor='coordinator', next='Continue', authorized=True))))
+        (self.tasks / ('c' * 32 + '.json')).write_text(json.dumps(dict(
+            id='c' * 32, continuation_origin=str(self.origin('finished')), completed=True)))
+        for session, worker_id, finalized in (('worker', 'd' * 32, None), ('finished', 'e' * 32, dict(commit='abc'))):
+            workers = Path(str(self.origin(session)) + '.workers')
+            workers.mkdir()
+            (workers / (worker_id + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker_id)))
+            (self.repo / '.codex-tasks' / (worker_id + '.json')).write_text(json.dumps(dict(
+                id=worker_id, ocp_origin=str(self.origin(session)), branch='feat/x',
+                report=dict(state='running', summary='Working', reported_at='2026-01-01T00:00:00+00:00'),
+                finalized=finalized)))
+        lease = Path(str(self.origin('lease')) + '.actions')
+        lease.mkdir()
+        (lease / '.execution').write_text(json.dumps(dict(token='t', processes={'1': 'x'})))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def origin(self, session):
+        key = json.dumps([str(self.workspace), 'bob', session], separators=(',', ':'))
+        return self.origins / (hashlib.sha256(key.encode()).hexdigest() + '.json')
+
+    def plan(self, *args):
+        return subprocess.run([str(ROOT / 'bin/plan'), *args], env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_inventory_separates_candidates_from_deferred(self):
+        before = self.ledger.read_text()
+        result = self.plan('planners')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['workspace'], str(self.workspace))
+        rows = {row['session']: row for row in report['planners']}
+        self.assertNotIn('closed', rows)
+        self.assertEqual({s for s, row in rows.items() if row['candidate']}, {'clean', 'finished'})
+        self.assertIn('a' * 32, json.dumps(rows['action']['deferred']))
+        self.assertIn('b' * 32, json.dumps(rows['task']['deferred']))
+        self.assertIn('d' * 32, json.dumps(rows['worker']['deferred']))
+        self.assertIn('origin', json.dumps(rows['missing']['deferred']))
+        self.assertIn('execution', json.dumps(rows['lease']['deferred']))
+        self.assertTrue(rows['clean']['unknown'], 'Live cockpit state must be disclosed as unknown')
+        self.assertEqual(rows['clean']['comment'], 'Section clean')
+        self.assertEqual(self.ledger.read_text(), before, 'Inventory must not modify the ledger')
+
+    def test_only_selected_candidate_is_marked_done(self):
+        result = self.plan('planner-done', 'bob', 'clean')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        value = json.loads(self.ledger.read_text())
+        states = {item['session']: item['state'] for item in value['planners']}
+        self.assertEqual(states['clean'], 'done')
+        self.assertEqual(states['finished'], 'active', 'Unselected candidates must stay active')
+        self.assertEqual(states['closed'], 'done')
+        self.assertTrue(all(item['_comment'] == 'Section ' + item['session'] for item in value['planners']))
+        before = self.ledger.read_text()
+        for session in ('action', 'task', 'worker', 'missing', 'lease', 'closed', 'unknown'):
+            result = self.plan('planner-done', 'bob', session)
+            self.assertNotEqual(result.returncode, 0, session)
+            self.assertEqual(self.ledger.read_text(), before, session)
+
+
+if __name__ == '__main__':
+    unittest.main()
