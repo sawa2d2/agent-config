@@ -23,7 +23,7 @@ import plan_completion
 import worker_notifications
 import worker_log
 import worker_execution
-from delegate_startup import check_length, launcher, pane_alive, submit, wait_for, verify_process, directory_prompt, worktree_directory, worker_model
+from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model
 
 
 def run(*args, cwd=None):
@@ -435,25 +435,28 @@ def launch(args, context):
         server = run("tmux", "display-message", "-p", "-t", session, "#{pid}")
         update(context, task_id, session=session, tmux_server=server)
         launch_dir = worktree_directory(directory, args.worktree_subdir)
-        pane = create_pane(args, launch_dir, args.branch)
-        update(context, task_id, pane=pane,
-               pane_pid=run("tmux", "display-message", "-p", "-t", pane, "#{pane_pid}"),
-               window=None if args.pane else run("tmux", "display-message", "-p", "-t", pane, "#{window_id}"))
-        run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_task", task_id)
-        if ocp_origin:
-            run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_planner_origin", ocp_origin)
-        submit(pane, command)
-        update(context, task_id, launch="sent")
-        print(f"codex-delegate: launch input sent (pane {pane}); waiting up to 90s for worker report", flush=True)
 
-        def acknowledged():
-            pane_alive(pane)
-            report = read(root / ".codex-tasks" / f"{task_id}.json").get("report")
-            if report and report["state"] in ("failed", "needs-input"):
-                raise ValueError(f"worker reported {report['state']}: {report['summary']}")
-            return bool(report and report["state"] in ("running", "completed"))
+        def register(pane):
+            update(context, task_id, pane=pane,
+                   pane_pid=run("tmux", "display-message", "-p", "-t", pane, "#{pane_pid}"),
+                   window=None if args.pane else run("tmux", "display-message", "-p", "-t", pane, "#{window_id}"))
+            run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_task", task_id)
+            if ocp_origin:
+                run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_planner_origin", ocp_origin)
 
-        wait_for(acknowledged, 90, "the worker's explicit running/completed report")
+        options = pane_options(args.pane, session, args.branch)
+        with launch_pane(options, launch_dir, command, register) as pane:
+            update(context, task_id, launch="sent")
+            print(f"codex-delegate: launch input sent (pane {pane}); waiting up to 90s for worker report", flush=True)
+
+            def acknowledged():
+                pane_alive(pane)
+                report = read(root / ".codex-tasks" / f"{task_id}.json").get("report")
+                if report and report["state"] in ("failed", "needs-input"):
+                    raise ValueError(f"worker reported {report['state']}: {report['summary']}")
+                return bool(report and report["state"] in ("running", "completed"))
+
+            wait_for(acknowledged, 90, "the worker's explicit running/completed report")
         if args.worker_owned:
             import orchestrator_handoff
             import cockpit_actions
@@ -493,27 +496,15 @@ def launch_directory(args):
     check_length(command)
     validate_session(args)
     trust_worktree(str(directory))
-    pane = create_pane(args, str(directory), directory.name)
-    print(f"codex-delegate: directory {directory} (pane {pane}); checking startup", flush=True)
-    try:
-        submit(pane, command)
-        verify_process(pane, "codex")
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise ValueError(f"startup unconfirmed: {error}; retained pane {pane}; inspect before retrying") from error
+    options = pane_options(args.pane, args.session, directory.name)
+    with launch_pane(options, str(directory), command) as pane:
+        print(f"codex-delegate: directory {directory} (pane {pane}); checking startup", flush=True)
+        try:
+            verify_process(pane, "codex")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError(f"startup unconfirmed: {error}; retained pane {pane}; inspect before retrying") from error
     print(f"codex-delegate: verified agent process startup (pane {pane}); "
           "task acceptance/progress unverified; directory mode has no task registry")
-
-
-def create_pane(args, directory, name):
-    if args.pane:
-        target = os.environ.get("TMUX_PANE")
-        if not target:
-            raise ValueError("--pane requires TMUX_PANE")
-        return run("tmux", "split-window", "-d", "-b", "-t", target,
-                   "-c", directory, "-P", "-F", "#{pane_id}")
-    session = args.session or run("tmux", "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
-    return run("tmux", "new-window", "-d", "-t", session, "-n", name,
-               "-c", directory, "-P", "-F", "#{pane_id}")
 
 
 def main():

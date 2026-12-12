@@ -317,8 +317,7 @@ behavior. Running a launcher can therefore update user trust/configuration.
 Directory mode preserves existing Bob workspace settings and does not
 install completion hooks. Codex directory launches have no task ID or
 `--list`/`--status`/`--report` support; `--cwd` cannot combine with `--repo` or
-management commands. All directory launches use the existing shell acknowledgement
-and stable-process check (up to 30 seconds); Bob also waits for its input box.
+management commands. All directory launches use the stable-process check (up to 30 seconds); Bob also waits for its input box.
 This verifies process startup and prompt delivery, not task acceptance or
 completion. Review results in the printed pane. Branch-mode status reporting
 remains available as described below.
@@ -361,10 +360,10 @@ state blocks writes. Use the CLI for all writers. Report blocked launch/report
 writes; never fall back to worktree-local state. Reads never create files or
 change exclusions.
 
-All three delegates first wait up to 10 seconds for the interactive shell to
-acknowledge readiness. Bash/Zsh arguments are serialized onto one physical line;
-multiline prompt contents, quotes and control characters remain literal. The
-user's shell still resolves the existing CLI wrappers and model arguments.
+All three delegates launch the installed wrapper in a tmux pane with its
+interactive login shell environment. The helper reads the argument list from
+a private temporary file and executes the wrapper directly. Codex branch
+launches register the pane identity before releasing the arguments.
 No launch is automatically retried: ambiguous delivery can leave a running agent.
 On failure, inspect the retained pane/worktree before deciding whether to retry.
 A tmux access denial is reported as inaccessible, never as proof of a missing pane.

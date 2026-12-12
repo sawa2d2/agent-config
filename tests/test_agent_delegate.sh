@@ -15,6 +15,12 @@ cat > "$tmp/fake/gwt-path" <<'SH'
 git worktree add -q -b "$2" "$TEST_ROOT/worktrees/$2"
 printf '%s\n' "$TEST_ROOT/worktrees/$2"
 SH
+cat > "$tmp/read-launch.py" <<'PYTHON'
+import fcntl, json, sys
+with open(sys.argv[1]) as payload:
+    fcntl.flock(payload, fcntl.LOCK_SH)
+    print(json.dumps(json.load(payload)))
+PYTHON
 cat > "$tmp/fake/tmux" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TEST_ROOT/tmux.log"
@@ -28,17 +34,11 @@ case $1 in
       esac ;;
       '#{pane_dead}') echo 0 ;;
       '#{pane_pid}') echo 100 ;;
-      '#{@delegate_ready}') cat "$TEST_ROOT/ready" ;;
     esac ;;
-  new-window|split-window) echo %9 ;;
-  send-keys)
-    if [[ ${!#} == *'@delegate_ready'* ]]; then
-      printf '%s' "${!#}" > "$TEST_ROOT/probe"
-    elif [[ ${!#} == Enter && -f $TEST_ROOT/probe ]]; then
-      bash -c "$(cat "$TEST_ROOT/probe")"
-      rm "$TEST_ROOT/probe"
-    fi ;;
-  set-option) printf '%s\n' "${!#}" > "$TEST_ROOT/ready" ;;
+  new-window|split-window)
+    # Read the argv released by the parent as a real pane would.
+    python3 "$TEST_ROOT/read-launch.py" "${!#}" >> "$TEST_ROOT/tmux.log" 2>&1 &
+    echo %9 ;;
   capture-pane) echo '❯' ;;
   load-buffer) cat > "$TEST_ROOT/pasted" ;;
 esac
@@ -70,9 +70,9 @@ printf note | "$root/bin/agent-backlog" save "$task_id"
 note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
-grep -qx "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'Use the takeover skill for task $task_id\073 verify Git state before continuing.'" "$tmp/tmux.log" || fail "keys: $(cat "$tmp/tmux.log")"
-grep -qx 'send-keys -t %9 Enter' "$tmp/tmux.log" || fail 'Enter was not sent'
+grep -Fq "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
+grep -Fqx "[\"$root/bin/claude\", \"Use the takeover skill for task $task_id; verify Git state before continuing.\"]" "$tmp/tmux.log" || fail "keys: $(cat "$tmp/tmux.log")"
+! grep -q '^send-keys' "$tmp/tmux.log" || fail 'launch used terminal input'
 # The new worktree is trusted; the rest of the config is kept.
 jq -e --arg dir "$tmp/worktrees/feat/x" \
   '.projects[$dir].hasTrustDialogAccepted == true and .projects["/other"].hasTrustDialogAccepted == false and .numStartups == 3' \
@@ -81,23 +81,22 @@ jq -e --arg dir "$tmp/worktrees/feat/x" \
 # An explicit prompt works without a note.
 : > "$tmp/tmux.log"
 delegate feat/y "fix the build" > /dev/null
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'fix the build'" "$tmp/tmux.log" || fail "prompt: $(cat "$tmp/tmux.log")"
+grep -Fqx "[\"$root/bin/claude\", \"fix the build\"]" "$tmp/tmux.log" || fail "prompt: $(cat "$tmp/tmux.log")"
 
 # A model is passed through to claude; a missing model value is rejected.
 export AGENT_CONFIG_ACP_WORKER_MODEL=claude:configured
 : > "$tmp/tmux.log"
 delegate --model sonnet feat/m "merge it" > /dev/null
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/claude' \$'--model' \$'sonnet' \$'merge it'" "$tmp/tmux.log" || fail "model: $(cat "$tmp/tmux.log")"
+grep -Fqx "[\"$root/bin/claude\", \"--model\", \"sonnet\", \"merge it\"]" "$tmp/tmux.log" || fail "model: $(cat "$tmp/tmux.log")"
 if delegate -m 2>/dev/null; then fail 'ran with -m and no model'; fi
 
 # A prompt beginning with '-' remains a positional helper argument.
 delegate feat/literal --literal > /dev/null
 
-# A prompt whose escaped launch command exceeds MAX_ARG_STRLEN (each newline
-# becomes 4 bytes) is rejected before a worktree or window exists.
+# The directory instructions push this otherwise valid argument over the limit.
 rm -rf -- "$tmp/worktrees" "$tmp/tmux.log"
-big=$(printf '%40000s' '' | tr ' ' '\n'; printf x)
-if delegate feat/big "$big" 2> "$tmp/err"; then fail 'accepted an oversized prompt'; fi
+big=$(printf '%131000s' x)
+if delegate --cwd "$tmp" "$big" 2> "$tmp/err"; then fail 'accepted an oversized prompt'; fi
 grep -q 'agent-delegate: prompt too long.*MAX_ARG_STRLEN' "$tmp/err" || fail "oversized error: $(cat "$tmp/err")"
 [[ ! -e $tmp/worktrees && ! -e $tmp/tmux.log ]] || fail 'created a worktree or window for an oversized prompt'
 
@@ -113,8 +112,8 @@ mv "$tmp/fake/gwt-path" "$tmp/fake/gwt-path.disabled"
 for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
   delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
-  grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
-  grep -Fq "\$'--model' \$'configured'" "$tmp/tmux.log" || fail 'missing configured Claude model'
+  grep -Fq "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
+  grep -Fq "\"--model\", \"configured\"" "$tmp/tmux.log" || fail 'missing configured Claude model'
   grep -Fq 'Directory delegation:' "$tmp/tmux.log" || fail 'missing directory instructions'
   [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
 done

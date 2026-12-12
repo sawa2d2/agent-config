@@ -116,8 +116,12 @@ print('$42 2')
                 args = SimpleNamespace(session=route['session'], pane=False)
                 with patch.dict(os.environ, self.env):
                     delegate['validate_session'](args)
-                    worker_pane = delegate['create_pane'](args, route['path'], 'worker')
-                self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
+                    options = delegate['pane_options'](False, route['session'], 'worker')
+                    command = ['tmux', 'wait-for', '-S', 'worker-started']
+                    with delegate['launch_pane'](options, route['path'], command) as worker_pane:
+                        subprocess.run(['tmux', '-S', socket, 'wait-for', 'worker-started'],
+                                       env=self.env, check=True, timeout=5)
+                        self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
 
         for missing in ('other', 'other*', '1', '$9'):
             self.bad(self.request(['session: ' + missing]), 'unavailable')

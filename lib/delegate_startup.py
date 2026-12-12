@@ -1,18 +1,20 @@
-"""Bounded tmux submission through the user's interactive Bash/Zsh shell."""
+"""Start workers in tmux using the user's interactive login shell."""
 
 import argparse
+from contextlib import contextmanager
+import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
 
 # Linux MAX_ARG_STRLEN: the kernel refuses any single argument above this.
 MAX_ARG_STRLEN = 131072
-# tmux 3.7c rejects a send-keys command above about 16KB ("command too long").
-SEND_KEYS_CHUNK_BYTES = 8192
 
 
 class StartupError(ValueError):
@@ -59,61 +61,48 @@ def tmux(*args, input=None):
         raise StartupError(f"tmux inaccessible or command failed ({args[0]}): {detail.strip()}") from error
 
 
-def shell_command(arguments):
-    # Real line breaks/control bytes sent as keys can execute shell bindings,
-    # even inside quotes. ANSI-C quoting preserves bytes in Bash and Zsh while
-    # keeping the submitted command on one physical line. ';' is escaped too:
-    # tmux treats an argument ending in ';' as a command separator, which
-    # would corrupt a send-keys chunk boundary.
-    def quote(value):
-        escaped = ""
-        for char in value:
-            if char in "\\'":
-                escaped += "\\" + char
-            elif ord(char) < 32 or ord(char) == 127 or char == ";":
-                escaped += f"\\{ord(char):03o}"
-            else:
-                escaped += char
-        return "$'" + escaped + "'"
-    return " ".join(quote(arg) for arg in arguments)
-
-
 def check_length(arguments):
-    size = len(shell_command(arguments).encode())
-    if size > MAX_ARG_STRLEN:
-        raise StartupError(f"prompt too long: escaped launch command is {size} bytes, above the "
-                           f"{MAX_ARG_STRLEN}-byte Linux MAX_ARG_STRLEN limit; shorten the prompt "
-                           "or put the details in the selected shared task note")
+    if any(len(os.fsencode(arg)) >= MAX_ARG_STRLEN for arg in arguments):
+        raise StartupError(f"prompt too long: a launch argument exceeds the {MAX_ARG_STRLEN}-byte "
+                           "Linux MAX_ARG_STRLEN limit including its terminator")
 
 
-def launch_lines(arguments):
-    # Keep each physical terminal line below the canonical input limit. Shell
-    # continuations concatenate separately quoted fragments into one argument.
-    command = shell_command(arguments)
-    if len(command.encode()) <= 2000:
-        return [command]
-    fragments = []
-    for argument in arguments:
-        pieces = [argument[i:i + 500] for i in range(0, len(argument), 500)] or [""]
-        for index, piece in enumerate(pieces):
-            prefix = " " if fragments and index == 0 else ""
-            fragments.append(prefix + shell_command([piece]))
-    return [fragment + "\\" for fragment in fragments[:-1]] + fragments[-1:]
+def pane_options(split, session, name):
+    if split:
+        target = os.environ.get("TMUX_PANE")
+        if not target:
+            raise StartupError("--pane requires TMUX_PANE")
+        return ["split-window", "-d", "-b", "-t", target]
+    if not session:
+        session = tmux("display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
+    return ["new-window", "-d", "-t", session, "-n", name]
 
 
-def send_literal(pane, text):
-    # Split on characters so UTF-8 sequences stay whole; '--' keeps a chunk
-    # starting with '-' from being parsed as a flag.
-    chunk, size = "", 0
-    for char in text:
-        length = len(char.encode())
-        if chunk and size + length > SEND_KEYS_CHUNK_BYTES:
-            tmux("send-keys", "-t", pane, "-l", "--", chunk)
-            chunk, size = "", 0
-        chunk += char
-        size += length
-    if chunk:
-        tmux("send-keys", "-t", pane, "-l", "--", chunk)
+@contextmanager
+def launch_pane(options, directory, arguments, register=None):
+    # tmux commands have a smaller size limit than exec argv. Keep the payload
+    # private and off the terminal. A branch worker can start only after the
+    # parent has recorded the pane identity and task marker.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as payload:
+        fcntl.flock(payload, fcntl.LOCK_EX)
+        # tmux sets SHELL to the pane's default-shell. Pass paths as argv to
+        # the login shell and leave an interactive prompt after worker exit.
+        command = '''exec "$SHELL" -ilc 'python3 "$1" --exec-file "$2"; exec "$SHELL" -l' delegate "$@"'''
+        pane = tmux(*options, "-c", directory, "-P", "-F", "#{pane_id}",
+                    "/bin/sh", "-c", command, "delegate", str(Path(__file__).resolve()), payload.name)
+        if register:
+            register(pane)
+        json.dump(arguments, payload)
+        payload.flush()
+        fcntl.flock(payload, fcntl.LOCK_UN)
+        yield pane
+
+
+def exec_file(path):
+    with open(path, encoding="utf-8") as payload:
+        fcntl.flock(payload, fcntl.LOCK_SH)
+        arguments = json.load(payload)
+    os.execvp(arguments[0], arguments)
 
 
 def paste(pane, text):
@@ -141,36 +130,6 @@ def pane_alive(pane):
     dead = tmux("display-message", "-p", "-t", pane, "#{pane_dead}")
     if dead != "0":
         raise StartupError(f"pane {pane} exited or is unavailable")
-
-
-def submit(pane, arguments):
-    # A shell acknowledgement proves startup files have finished and the pane
-    # consumes commands. Never resend after a timeout: delivery is ambiguous.
-    token = uuid.uuid4().hex
-    probe = shell_command(["tmux", "set-option", "-p", "-t", pane,
-                           "@delegate_ready", token])
-    send_literal(pane, probe)
-    tmux("send-keys", "-t", pane, "Enter")
-
-    def ready():
-        pane_alive(pane)
-        return tmux("display-message", "-p", "-t", pane, "#{@delegate_ready}") == token
-    wait_for(ready, 10, "interactive shell acknowledgement")
-    lines = launch_lines(arguments)
-    if len(lines) == 1:
-        send_literal(pane, lines[0])
-        tmux("send-keys", "-t", pane, "Enter")
-        return
-    # Typed continuation Enters are unsafe: a line editor still consuming
-    # queued input may briefly restore cooked tty mode, and the kernel's ICRNL
-    # turns CRs arriving then into LFs that accept a partial command. tmux
-    # brackets the paste only when the shell requested it, so the editor
-    # inserts the lines literally; other shells receive the same CR-terminated
-    # lines as typed input. C-j accepts the multiline command in Bash/Zsh
-    # editors (where Enter after a pasted continuation may insert a newline)
-    # and terminates the last line in canonical mode.
-    paste(pane, "\n".join(lines))
-    tmux("send-keys", "-t", pane, "C-j")
 
 
 def agent_process(pane, agent):
@@ -239,6 +198,8 @@ def worktree_directory(root, subdir):
 
 
 def main():
+    if sys.argv[1:2] == ["--exec-file"]:
+        exec_file(sys.argv[2])
     if sys.argv[1:2] == ["--worktree-directory"]:
         try:
             if len(sys.argv) != 4:
@@ -252,8 +213,11 @@ def main():
     parser.add_argument("--directory", action="store_true", help="use directory worker instructions")
     parser.add_argument("--no-limit", action="store_true", help="disable Bob's turn limit")
     parser.add_argument("--check", action="store_true",
-                        help="only validate the launch command length; the pane is unused")
-    parser.add_argument("pane")
+                        help="only validate launch argument lengths")
+    parser.add_argument("--split", action="store_true")
+    parser.add_argument("--session")
+    parser.add_argument("--name")
+    parser.add_argument("cwd")
     parser.add_argument("agent", choices=("claude", "bob"))
     parser.add_argument("prompt")
     parser.add_argument("model", nargs="?")
@@ -283,15 +247,16 @@ def main():
             return 1
         return 0
     try:
-        submit(args.pane, command)
-        print(f"{label}: launch input sent (pane {args.pane}); verifying startup", flush=True)
-        verify_process(args.pane, args.agent)
-        if args.agent == "bob":
-            bob_prompt(args.pane, args.prompt)
-        print(f"{label}: verified agent process startup (pane {args.pane}); "
-              "prompt submitted, task acceptance/progress unverified")
+        options = pane_options(args.split, args.session, args.name)
+        with launch_pane(options, args.cwd, command) as pane:
+            print(f"{label}: target {args.name} (pane {pane}) at {args.cwd}; verifying startup", flush=True)
+            verify_process(pane, args.agent)
+            if args.agent == "bob":
+                bob_prompt(pane, args.prompt)
+            print(f"{label}: verified agent process startup (pane {pane}); "
+                  "prompt submitted, task acceptance/progress unverified")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"{label}: startup unconfirmed: {error}; retained pane {args.pane} and working directory. "
+        print(f"{label}: startup unconfirmed: {error}; inspect the target pane and working directory. "
               "No automatic retry; inspect the pane before retrying to avoid duplicate agents.", file=sys.stderr)
         return 1
     return 0

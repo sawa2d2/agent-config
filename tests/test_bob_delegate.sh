@@ -18,6 +18,12 @@ cat > "$tmp/fake/gwt-path" <<'SH'
 git worktree add -q -b "$2" "$TEST_ROOT/worktrees/$2"
 printf '%s\n' "$TEST_ROOT/worktrees/$2"
 SH
+cat > "$tmp/read-launch.py" <<'PYTHON'
+import fcntl, json, sys
+with open(sys.argv[1]) as payload:
+    fcntl.flock(payload, fcntl.LOCK_SH)
+    print(json.dumps(json.load(payload)))
+PYTHON
 cat > "$tmp/fake/tmux" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TEST_ROOT/tmux.log"
@@ -31,17 +37,11 @@ case $1 in
       esac ;;
       '#{pane_dead}') echo 0 ;;
       '#{pane_pid}') echo 100 ;;
-      '#{@delegate_ready}') cat "$TEST_ROOT/ready" ;;
     esac ;;
-  new-window|split-window) echo %9 ;;
-  send-keys)
-    if [[ ${!#} == *'@delegate_ready'* ]]; then
-      printf '%s' "${!#}" > "$TEST_ROOT/probe"
-    elif [[ ${!#} == Enter && -f $TEST_ROOT/probe ]]; then
-      bash -c "$(cat "$TEST_ROOT/probe")"
-      rm "$TEST_ROOT/probe"
-    fi ;;
-  set-option) printf '%s\n' "${!#}" > "$TEST_ROOT/ready" ;;
+  new-window|split-window)
+    # Read the argv released by the parent as a real pane would.
+    python3 "$TEST_ROOT/read-launch.py" "${!#}" >> "$TEST_ROOT/tmux.log" 2>&1 &
+    echo %9 ;;
   capture-pane) echo '❯' ;;
   load-buffer) cat > "$TEST_ROOT/pasted" ;;
 esac
@@ -76,8 +76,8 @@ printf note | "$root/bin/agent-backlog" save "$task_id"
 note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
-grep -qx "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
+grep -Fq "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
+grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
 grep -qx 'send-keys -t %9 Enter' "$tmp/tmux.log" || fail 'Enter was not sent'
 # The handoff prompt is typed after the input box appears.
 [[ $(cat "$tmp/pasted") == "Use the takeover skill for task $task_id; verify Git state before continuing." ]] || fail "prompt: $(cat "$tmp/tmux.log")"
@@ -132,8 +132,8 @@ mv "$tmp/fake/gwt-path" "$tmp/fake/gwt-path.disabled"
 for target in "$tmp/plain directory" "$tmp/repo/ignored task"; do
   : > "$tmp/tmux.log"
   delegate --cwd "$target" --pane $'--literal\nsecond line' > /dev/null
-  grep -Fqx "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
-  grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'directory default launch'
+  grep -Fq "split-window -d -b -t %1 -c $target -P -F #{pane_id}" "$tmp/tmux.log" || fail 'directory split target'
+  grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail 'directory default launch'
   [[ $(cat "$tmp/pasted") == *$'--literal\nsecond line' ]] || fail 'directory prompt changed'
   [[ $(cat "$tmp/pasted") == 'Directory delegation:'* ]] || fail 'missing directory instructions'
   [[ ! -e $target/.git ]] || fail 'directory acquired git metadata'
@@ -148,14 +148,14 @@ grep -Fq 'new-window -d' "$tmp/tmux.log" || fail 'directory default window'
 
 : > "$tmp/tmux.log"
 delegate --no-limit --pane --cwd "$tmp/plain directory" 'unlimited directory' > /dev/null
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'directory no-limit launch'
+grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail 'directory no-limit launch'
 [[ $(cat "$tmp/pasted") == *'unlimited directory' ]] || fail 'no-limit directory prompt changed'
 
 mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
 : > "$tmp/tmux.log"
 delegate --pane --no-limit feat/pane 'branch pane' > /dev/null
 grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'branch no-limit launch'
+grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail 'branch no-limit launch'
 [[ $(cat "$tmp/pasted") == 'branch pane' ]] || fail 'no-limit branch prompt changed'
 
 # An explicit session is exact; invalid or vanished targets create no worktree.
@@ -193,7 +193,7 @@ plan_task=$("$root/bin/agent-backlog" add 'Plan workspace selection')
 : > "$tmp/tmux.log"
 delegate --repo '../repo' --worktree-subdir 'docs with spaces' --session '$42' feat/cross-repo 'Cross-repo task' > /dev/null
 [[ $(git -C "$tmp/worktrees/feat/cross-repo" rev-parse HEAD) == "$target_head" ]] || fail 'used plan workspace commit'
-grep -Fqx "new-window -d -t \$42 -n feat/cross-repo -c $tmp/worktrees/feat/cross-repo/docs with spaces -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo worker cwd'
+grep -Fq "new-window -d -t \$42 -n feat/cross-repo -c $tmp/worktrees/feat/cross-repo/docs with spaces -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo worker cwd'
 [[ $(cat "$tmp/pasted") == 'Cross-repo task' ]] || fail 'cross-repo prompt changed'
 [[ -z $(cd "$tmp/worktrees/feat/cross-repo" && "$root/bin/agent-backlog" selected) ]] || fail 'explicit prompt inherited a selection'
 [[ $(git rev-parse HEAD) == "$plan_head" && $(git worktree list --porcelain | grep -c '^worktree ') == 1 ]] || fail 'plan workspace mutated'
@@ -208,8 +208,8 @@ delegate --repo "$tmp/repo" feat/cross-selected > /dev/null
 ln -s "$tmp/repo" "$tmp/target repo"
 : > "$tmp/tmux.log"
 delegate --repo "$tmp/target repo" --pane --no-limit feat/cross-options $'--repo literal\nsecond line' > /dev/null
-grep -Fqx "split-window -d -b -t %1 -c $tmp/worktrees/feat/cross-options -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo pane target'
-grep -Fqx "send-keys -t %9 -l -- \$'$root/bin/bob' \$'chat' \$'--no-limit' \$'--auto-approve'" "$tmp/tmux.log" || fail 'cross-repo no-limit option'
+grep -Fq "split-window -d -b -t %1 -c $tmp/worktrees/feat/cross-options -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo pane target'
+grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail 'cross-repo no-limit option'
 [[ $(cat "$tmp/pasted") == $'--repo literal\nsecond line' ]] || fail 'cross-repo literal prompt changed'
 
 # Bad targets and incompatible modes fail before any launch or state writes.

@@ -75,8 +75,6 @@ elif name == 'codex':
                         os.environ.get('WORKER_REPORT', 'running'), '--summary', 'Fixture worker acknowledged',
                         '--checks', 'fixture startup'], check=True)
 else:
-    if a[0] == 'load-buffer':
-        a.append(sys.stdin.read())  # Log stdin so launch_commands sees pasted input.
     with (base / 'tmux.log').open('a') as f: f.write(json.dumps(a) + '\\n')
     if os.environ.get('FAIL_TMUX') == a[0]:
         print(os.environ.get('TMUX_ERROR', 'fixture permission denied'), file=sys.stderr)
@@ -89,7 +87,6 @@ else:
         elif a[-1] == '#{window_id}': print('@1')
         elif a[-1] == '#{pane_pid}': print('100')
         elif a[-1] == '#{pane_dead}': print(os.environ.get('DEAD', '0'))
-        elif a[-1] == '#{@delegate_ready}': print((base / 'ready').read_text() if (base / 'ready').exists() else '')
         else:
             pane = a[a.index('-t') + 1]
             token = (base / ('pane-' + pane)).read_text()
@@ -102,32 +99,12 @@ else:
                    for line in (base / 'trust.log').read_text().splitlines())
         pane = '%' + uuid.uuid4().hex
         (base / ('dir-' + pane)).write_text(a[a.index('-c') + 1])
+        receiver = [sys.executable, a[-2], '--exec-file', a[-1]]
+        subprocess.Popen(receiver, cwd=directory, env=dict(os.environ, AUTO_REPORT='1'),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(pane)
-    elif a[0] == 'set-option':
-        if a[-2] == '@delegate_ready':
-            (base / 'ready').write_text(a[-1])
-        elif a[-2] == '@codex_delegate_task':
-            (base / ('pane-' + a[a.index('-t') + 1])).write_text(a[-1])
-    elif a[0] == 'load-buffer':
-        (base / ('buffer-' + a[a.index('-b') + 1])).write_text(a[-1])
-    elif a[0] == 'delete-buffer':
-        (base / ('buffer-' + a[a.index('-b') + 1])).unlink()
-    elif a[0] == 'paste-buffer':
-        with (base / ('keys-' + a[a.index('-t') + 1])).open('a') as f:
-            f.write((base / ('buffer-' + a[a.index('-b') + 1])).read_text())
-    elif a[0] == 'send-keys':
-        pane = a[a.index('-t') + 1]
-        keys = base / ('keys-' + pane)
-        if '-l' in a:
-            with keys.open('a') as f: f.write(a[-1])
-        elif a[-1] in ('Enter', 'C-j'):
-            command = keys.read_text()
-            if command.endswith(chr(92)):
-                with keys.open('a') as f: f.write(chr(10))
-            else:
-                keys.unlink()
-                subprocess.run(['bash', '-c', command], cwd=(base / ('dir-' + pane)).read_text(),
-                               env=dict(os.environ, AUTO_REPORT='1'), check=True)
+    elif a[0] == 'set-option' and a[-2] == '@codex_delegate_task':
+        (base / ('pane-' + a[a.index('-t') + 1])).write_text(a[-1])
 ''')
 stub.chmod(0o755)
 for name in ('gwt-path', 'tmux', 'codex', 'ps'):
@@ -166,12 +143,6 @@ def launch(branch, prompt='Task', *options, cwd=primary, **kw):
 def report(task, state, *options, ok=True, cwd=None):
     return call('--report', task['id'], state, *options, cwd=cwd or task['worktree'], ok=ok)
 
-def shell_words(command):
-    assert '\r' not in command and all(line.endswith(chr(92)) for line in command.split('\n')[:-1]), repr(command)
-    # JSON avoids subprocess text mode normalizing CRLF inside arguments.
-    capture = '; python3 -c \'import json, sys; print(json.dumps(sys.argv[1:]))\' "$@"'
-    return json.loads(run('bash', '-c', 'set -- ' + command + capture).stdout)
-
 git('init', '-qb', 'main')
 git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial', '--allow-empty')
 config = (Path(env['HOME']) / '.codex/config.toml').read_bytes()
@@ -193,6 +164,9 @@ run(backlog, 'select', note_id)
 note = Path(run(backlog, 'path').stdout.strip())
 call('feat/handoff')
 first = listing()[0]
+first_argv = json.loads((base / 'codex.args').read_text())
+assert '--model' not in first_argv[:-1]
+assert first_argv[-1].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
 worker = Path(first['worktree'])
 assert note.is_file()
 assert run(backlog, 'selected', cwd=worker).stdout.strip() == note_id
@@ -230,39 +204,12 @@ assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
 assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
 assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
-def launch_commands(commands):
-    pending, keys, buffers = {}, [], {}
-    for a in commands:
-        if a[:1] == ['load-buffer']:
-            buffers[a[a.index('-b') + 1]] = a[-1]
-        elif a[:1] == ['paste-buffer']:
-            pane = a[a.index('-t') + 1]
-            pending[pane] = pending.get(pane, '') + buffers[a[a.index('-b') + 1]]
-        if a[:1] != ['send-keys']:
-            continue
-        pane = a[a.index('-t') + 1]
-        if '-l' in a:
-            pending[pane] = pending.get(pane, '') + a[-1]
-        elif a[-1] in ('Enter', 'C-j'):
-            command = pending.get(pane, '')
-            if command.endswith(chr(92)):
-                pending[pane] = command + chr(10)
-            else:
-                if "codex" in command:
-                    keys.append(command)
-                pending[pane] = ''
-    return keys
-
-keys = launch_commands(commands)
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
-assert '--model' not in shell_words(keys[0])[:-1]
-assert shell_words(keys[0])[:5] == [str(root / 'bin/codex'), *permissions]
-assert shell_words(keys[0])[-1].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
-assert shell_words(keys[-1])[:7] == [str(root / 'bin/codex'), *permissions, '--model', model]
-assert shell_words(keys[-1])[-1].startswith(prompt)
-assert '--report ' + second['id'] in shell_words(keys[-1])[-1]
-# Report instructions must work even when codex-delegate is missing from PATH.
-worker_text = shell_words(keys[-1])[-1]
+arguments = json.loads((base / 'codex.args').read_text())
+assert arguments[:-1] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model]
+worker_text = arguments[-1]
+assert worker_text.startswith(prompt)
+assert '--report ' + second['id'] in worker_text
 report_line = next(line.strip() for line in worker_text.splitlines()
                    if ' running --summary ' in line)
 report_args = shlex.split(report_line)
@@ -271,13 +218,6 @@ run(*report_args[:4], '--summary', 'Reporting without installed PATH launcher', 
 assert status(second)['report']['summary'] == 'Reporting without installed PATH launcher'
 assert 'do not ask for conversational confirmation again' in worker_text
 assert 'report any denial without bypassing it' in worker_text
-# Execute recorded input against the real launch wrapper with only a fake paid CLI.
-run('bash', '-c', keys[-1], extra={'PATH': str(root / 'bin') + ':' + env['PATH']})
-arguments = json.loads((base / 'codex.args').read_text())
-assert arguments[:9] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model]
-assert '--approve-for-me' not in arguments
-assert arguments[-1].startswith(prompt)
-assert arguments[-1] == shell_words(keys[-1])[-1]
 assert not any(primary.glob('injected*'))
 third = launch('feat/model', '--status is a literal prompt', '--model', 'gpt-6-luna',
                '--task-description', '委譲記録の説明を保持する')
@@ -357,17 +297,17 @@ assert (base / 'tmux.log').read_bytes() == tmux_before
 failed = launch('feat/fail-window', extra={'FAIL_TMUX': 'new-window'}, ok=False)
 assert failed['launch'] == 'failed' and failed['pane'] is None and Path(failed['worktree']).is_dir()
 (primary / '.agent-handoff.md').write_text('retained on failure')
-failed = launch('feat/fail-send', extra={'FAIL_TMUX': 'send-keys'}, ok=False)
+failed = launch('feat/fail-send', extra={'FAIL_TMUX': 'set-option'}, ok=False)
 assert failed['launch'] == 'failed' and failed['pane']
 assert (primary / '.agent-handoff.md').read_text() == 'retained on failure'
 assert run(backlog, 'selected', cwd=failed['worktree']).stdout.strip() == ''
 failed = launch('feat/fail-gwt', extra={'FAIL_GWT': '1'}, ok=False)
 assert failed['launch'] == 'failed' and failed['worktree'] is None
 assert 'fixture worktree creation failed' in failed['launch_error']
-# A prompt whose escaped launch command exceeds MAX_ARG_STRLEN is rejected
+# A prompt whose full worker instructions exceed MAX_ARG_STRLEN is rejected
 # before task state, worktree or window exist.
 before, tmux_before = listing(), (base / 'tmux.log').read_bytes()
-result = call('feat/oversized', '\n' * 33000, ok=False)
+result = call('feat/oversized', 'x' * 130000, ok=False)
 assert 'MAX_ARG_STRLEN' in result.stderr, result.stderr
 assert listing() == before and (base / 'tmux.log').read_bytes() == tmux_before
 assert not (base / 'worktrees with spaces' / 'feat/oversized').exists()
@@ -485,9 +425,9 @@ for index, options in enumerate([
 ]):
     literal = '--repo /ignored --status --model literal prompt'
     call(*options, f'feat/selected-grammar-{index}', literal)
-    command = launch_commands([json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()])[-1]
-    assert shell_words(command)[:7] == [str(root / 'bin/codex'), *permissions, '--model', model]
-    assert shell_words(command)[-1].startswith(literal)
+    command = json.loads((base / 'codex.args').read_text())
+    assert command[3:-1] == [*permissions, '--model', model]
+    assert command[-1].startswith(literal)
 
 # A selected linked checkout supplies its own HEAD and note, not the main root.
 git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'worker commit', '--allow-empty', cwd=selected_worker)
@@ -520,7 +460,7 @@ for directory in (plain, ignored):
     assert not (directory / '.git').exists()
     split = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()
              if json.loads(line)[0] == 'split-window'][-1]
-    assert split == ['split-window', '-d', '-b', '-t', '%1', '-c', str(directory), '-P', '-F', '#{pane_id}']
+    assert split[:10] == ['split-window', '-d', '-b', '-t', '%1', '-c', str(directory), '-P', '-F', '#{pane_id}']
 assert listing() == before
 assert (plain / '.agent-handoff.md').read_text() == 'keep here'
 call('--cwd', str(plain), 'default window', cwd=nonrepo)

@@ -111,12 +111,7 @@ launch_dir=$dir
 if [[ -z $directory ]]; then
   launch_dir=$(python3 "$here/../lib/delegate_startup.py" --worktree-directory "$dir" "$worktree_subdir")
 fi
-[[ -n $session ]] || session=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_id}')
-if [[ -n $use_pane ]]; then
-  pane=$(tmux split-window -d -b -t "${TMUX_PANE:?}" -c "$launch_dir" -P -F '#{pane_id}')
-else
-  pane=$(tmux new-window -d -t "$session" -n "$branch" -c "$launch_dir" -P -F '#{pane_id}')
-fi
-echo "bob-delegate: target $branch (pane $pane) at $launch_dir; checking startup"
+[[ -z $use_pane ]] || helper_options+=(--split)
+helper_options+=(--session "$session" --name "$branch")
 [[ -z $status ]] || echo "bob-delegate: completion report (each turn end and session end): $status"
-exec python3 "$here/../lib/delegate_startup.py" ${helper_options[@]+"${helper_options[@]}"} -- "$pane" bob "$prompt"
+exec python3 "$here/../lib/delegate_startup.py" ${helper_options[@]+"${helper_options[@]}"} -- "$launch_dir" bob "$prompt"
