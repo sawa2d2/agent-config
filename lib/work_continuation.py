@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import cockpit_actions
+import gbatch_watch
 import plan_completion as plans
 import plan_progress
 import worker_notifications as notifications
@@ -862,6 +863,8 @@ def recipient_command(api, action, request, name, handoff):
                 optional_recovery(recovery.released, api, folder, flight, request.get('completed') is True)
                 if request.get('completed') is True:
                     record_reconciles(api, folder, flight.get('reconciles', []))
+                    for key in flight.get('gbatch_sends', []):
+                        gbatch_watch.delivery(api, folder, key, 'delivered')
                 release_reserved(path, **(dict(history=history, uncertain=uncertain) if history or uncertain else {}))
             return owns or resolution is not None
         result = dict(items=[], missing=[], status=[])
@@ -878,6 +881,11 @@ def recipient_command(api, action, request, name, handoff):
             result['items'].extend(dict(item, origin=scope['origin']) for item in part['items'])
             result['status'].extend(dict(item, origin=scope['origin']) for item in part['status'])
             result['missing'].extend(part['missing'])
+        # Batch watch ownership never follows an inherited Worker or plan scope.
+        if any(scope['origin'] == name for scope in scopes):
+            for item in gbatch_watch.pending(api, folder, name, result['missing']):
+                item['revision'] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+                result['items'].append(item)
         # Delivered unchanged inspection-only evidence waits until it changes.
         delivered = set(delivered_reconciles(api, folder))
         result['items'] = [i for i in result['items'] if reconcile_key(i) not in delivered]
@@ -909,8 +917,10 @@ def recipient_command(api, action, request, name, handoff):
         if flight or lease or uncertain or closure_pending:
             result['finished'] = False
         expected = request.get('revisions', [])
+        current = [i['revision'] for i in result['items']]
         valid = bool(owns and expected == flight['revisions'] and
-                     any(i['revision'] in expected for i in result['items']) and
+                     any(revision in expected for revision in current) and
+                     set(flight.get('gbatch_revisions', [])).issubset(current) and
                      flight.get('recovery', {}).get('user') == result['recovery'].get('user') and
                      (flight.get('recovery', {}).get('mode') != 'analysis' or
                       flight['recovery']['key'] == result['recovery']['key']))
@@ -920,13 +930,19 @@ def recipient_command(api, action, request, name, handoff):
             if not owns or flight['state'] != 'queued' or not valid:
                 return False
             optional_recovery(recovery.started, api, folder, flight.get('recovery', result['recovery']))
+            if not inspection and result['recovery'].get('mode') != 'analysis':
+                # Fence even an uncertain delivery before handing the prompt to ACP.
+                flight['gbatch_sends'] = [item['gbatch'] for item in result['items']
+                                         if item.get('gbatch') and item['revision'] in expected]
+                for key in flight['gbatch_sends']:
+                    gbatch_watch.delivery(api, folder, key, 'sending')
             start_reserved(path, flight)
             return True
         if action == 'continue-claim':
-            current = [i['revision'] for i in result['items']]
             if flight or not token or not expected or current != expected or (inspection and not execution_processes(request)):
                 return False
             reserve(path, token, revisions=current,
+                                           gbatch_revisions=[i['revision'] for i in result['items'] if i.get('gbatch')],
                                            processes=execution_processes(request), editor_pid=request.get('editor_pid'),
                                            acp_pid=request.get('acp_pid'), history=history, uncertain=uncertain, inspection=inspection,
                                            recovery=result['recovery'], reconciles=reconciles)

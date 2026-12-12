@@ -48,7 +48,7 @@ def decorate(api, folder, result, actions):
     latest = data.get('latest_user', {})
     # Identity/report changes can justify fresh analysis; prose, timestamps of
     # progress, transport success and model-generated wording cannot.
-    identities = [{k: i[k] for k in ('origin', 'worker', 'plan', 'question', 'record', 'reviews') if k in i}
+    identities = [{k: i[k] for k in ('origin', 'worker', 'plan', 'question', 'record', 'reviews', 'gbatch') if k in i}
                   for i in result['items']]
     key = digest(dict(identities=identities, user=latest.get('id')))
     result['recovery'] = dict(key=key, mode='continue', user=latest.get('id'))

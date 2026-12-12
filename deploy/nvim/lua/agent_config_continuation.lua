@@ -124,7 +124,7 @@ function M.watch(target, plan, watch_queue)
   local function available()
     return not stopped and vim.api.nvim_buf_is_loaded(plan) and
       vim.api.nvim_buf_is_valid(target.bufnr) and not target.current_request and
-      not target._cockpit.sending and not target._cockpit.continuation_paused and queue_idle() and
+      not target._cockpit.sending and not clock.paused and not target._cockpit.continuation_paused and queue_idle() and
       target.acp_connection and target.acp_connection:is_connected() and not composing()
   end
   local function failed(message)
@@ -201,7 +201,7 @@ function M.watch(target, plan, watch_queue)
             target._cockpit.continuation.reason = reason .. '; ' .. target._cockpit.continuation.reason
             vim.cmd('redrawtabline')
           end
-          if target._cockpit.continuation_paused then wait_for('Explicitly paused; :CockpitResume'); return end
+          if clock.paused or target._cockpit.continuation_paused then wait_for('Explicitly paused; :CockpitResume'); return end
           -- The exact local ACP execution and its recorded children are gone.
           -- Clear stale UI flags, retain the interrupted message, never replay it.
           if state.recovered_transport and connection and not connection:is_connected() and not target.tool_orchestrator then
@@ -286,7 +286,7 @@ function M.watch(target, plan, watch_queue)
           entry.validate = function()
             local valid = call('continue-check', request)
             valid = valid and not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
-              not target.current_request and not target._cockpit.sending and not target._cockpit.continuation_paused and
+              not target.current_request and not target._cockpit.sending and not clock.paused and not target._cockpit.continuation_paused and
               queue_idle(entry) and target._cockpit.queue[1] == entry and not composing()
             if not valid then release() end
             return valid
@@ -294,7 +294,7 @@ function M.watch(target, plan, watch_queue)
           entry.claim = function()
             assert(call('continue-start', request), 'Continuation reservation expired or state changed')
             assert(not stopped and vim.api.nvim_buf_is_loaded(plan) and same() and
-              not target.current_request and not target._cockpit.continuation_paused and queue_idle(entry) and
+              not target.current_request and not clock.paused and not target._cockpit.continuation_paused and queue_idle(entry) and
               target._cockpit.queue[1] == entry and not composing(), 'Continuation owner became unavailable')
             sending = true
           end

@@ -66,6 +66,39 @@ end
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
 local id = string.rep('a', 32)
 local scenario = vim.env.NOTIFICATION_CASE
+if scenario == 'real-gbatch' then
+  local batch = vim.env.GBATCH_WORKTREE
+  local turns = 0
+  chat:add_callback('on_submitted', function() turns = turns + 1 end)
+  local request = table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/watch-request'), '\n') ..
+    '\nStart the watcher now with codex-delegate --ocp gbatch-watch and this JSON on stdin: ' ..
+    vim.json.encode({ origin = origin, worktree = batch }) ..
+    '. Run the command in the foreground in a persistent execution session. End this first turn after launch, even if it exits immediately. Handle the conflict on automatic notification.'
+  chat:add_message({ role = 'user', content = request })
+  chat:add_buf_message({ role = 'user', content = request })
+  chat:submit({ auto_submit = true })
+  assert(vim.wait(290000, function()
+    local records = vim.fn.glob(origin .. '.actions/.gbatch-*', false, true)
+    if #records ~= 2 then return false end
+    for _, path in ipairs(records) do
+      local watch = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      if watch.delivery == 'watching' and
+          vim.fn.isdirectory(vim.fn.fnamemodify(watch.log, ':h') .. '/gbatch-watch.lock') == 1 and
+          not chat.current_request then return true end
+    end
+  end, 150), vim.inspect(chat._cockpit.continuation) .. '\n' .. table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'))
+  assert(turns == 2, 'Expected initial launch and one automatic delivery, got ' .. turns)
+  local published = vim.trim(command({ 'git', 'rev-parse', 'batch/test' }))
+  local before = command({ 'git', 'rev-parse', 'main', 'change', 'later' })
+  -- Simulate a new commit by the independent source producer after recovery.
+  command({ 'git', 'commit', '--allow-empty', '-qm', 'update after recovery' })
+  local update = vim.trim(command({ 'git', 'rev-parse', 'later' }))
+  assert(vim.wait(18000, function()
+    return vim.trim(command({ 'git', 'rev-parse', 'batch/test^2' })) == update
+  end, 300), 'Restarted watcher did not merge a subsequent source update')
+  vim.fn.writefile({ published, vim.trim(before):gsub('\n', ' '), update }, vim.env.TASK_BASE .. '/watch-result')
+  vim.cmd('qa!'); return
+end
 if scenario == 'real-continuation' then dofile(vim.env.TASK_ROOT .. '/tests/ocp_real_continuation.lua')(chat); vim.cmd('qa!'); return end
 if scenario == 'real-integration' then dofile(vim.env.TASK_ROOT .. '/tests/ocp_real_integration.lua')(chat); vim.cmd('qa!'); return end
 if run_continuation then run_continuation(chat, notify); vim.cmd('qa!'); return end
