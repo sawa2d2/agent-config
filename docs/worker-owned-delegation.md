@@ -101,7 +101,10 @@ Reuse aistats Codex records with explicit Planner, Worker and Reviewer session
 associations. Show request counts and weighted tokens per role and totals per
 task completed through receipt plus archive. Unknown attribution and incomplete
 work remain visible. Running reports cause zero Planner requests; confirmed
-Detached reports also bypass Planner delivery. Managed terminal reports retain
+Detached reports also bypass Planner model delivery. In the originating Planner
+tab, Action Required shows each Detached completion once with the branch, summary
+and reported checks or constraints. Enter or `a` acknowledges that notice.
+Acknowledgment changes only its read status. Managed terminal reports retain
 the existing evidence-review obligation and scoped delivery.
 `worker-usage` reports mode/policy and `completed_groups`, with
 `per_completed_group` counts only after the existing receipt verifier and all

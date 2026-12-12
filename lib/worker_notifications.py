@@ -51,19 +51,19 @@ def current_report(data):
     return data.get('report')
 
 
+def notification_report(data, item):
+    if item.get('report') is not None:
+        return item['report']
+    latest = data.get('report') or {}
+    if item is data['notifications'][-1] and latest.get('state') == item['state']:
+        return latest
+    # Legacy notifications retain only summaries; never invent historical checks.
+    return {key: item[key] for key in ('state', 'summary', 'reported_at')}
+
+
 def review_reports(data):
-    """Legacy notifications retain only summaries; never invent historical checks."""
-    results = []
-    for item in data.get('notifications', []):
-        report = item.get('report')
-        if report is None:
-            latest = data.get('report') or {}
-            report = latest if (item is data['notifications'][-1]
-                                and latest.get('state') == item['state']) else {
-                key: item[key] for key in ('state', 'summary', 'reported_at')}
-        results.append(dict(id=item['id'], report=report, delivery=item['delivery'],
-                            review=item.get('review')))
-    return results
+    return [dict(id=item['id'], report=notification_report(data, item), delivery=item['delivery'],
+                 review=item.get('review')) for item in data.get('notifications', [])]
 
 
 def pending_reviews(data):
@@ -118,6 +118,14 @@ def _command(api, action, request, selected=None):
             item = next((n for n in data.get('notifications', []) if n['id'] == request['id']), None)
             if item is None:
                 raise ValueError('Unknown worker notification')
+            if action == 'acknowledge-notice':
+                if (data.get('finalized') or not worker_execution.transferred(data)
+                        or data.get('ocp_origin') != name or item['state'] != 'completed'):
+                    raise ValueError('Expected a completed Detached Worker notification at its origin')
+                if not item.get('notice_acknowledged'):
+                    item['notice_acknowledged'] = True
+                    api.replace(path, data)
+                return {}
             if action == 'review':
                 if worker_execution.transferred(data):
                     raise ValueError('Planner review is disabled for transferred workers; optional independent review uses --ocp worker-review')
@@ -174,6 +182,10 @@ def command(api, action, request):
     import orchestrator_handoff as handoff
     name = origin(api, request['origin'])
     recipient = origin(api, request.get('recipient', name))
+    if action == 'acknowledge-notice':
+        if recipient != name:
+            raise ValueError('Only the originating Planner can acknowledge a completion notice')
+        return _command(api, action, request)
     with handoff.locked(recipient):
         scopes = handoff.scopes(api, recipient, gate_actions=action not in ('complete', 'fail'))
         if action in ('poll', 'snapshot'):

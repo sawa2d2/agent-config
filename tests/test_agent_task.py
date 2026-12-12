@@ -21,6 +21,17 @@ CLI = ROOT / 'bin/agent-task'
 PLUGIN = Path(os.environ.get('CODECOMPANION_RUNTIME', str(Path.home() / '.local/share/agent-config/nix/codecompanion-nvim')))
 
 
+def seed_previous_planner(workspace, state_home, adapter):
+    workspace = str(workspace)
+    cockpit = Path(state_home) / 'nvim/agent-config/cockpit'
+    defaults = cockpit / 'defaults' / hashlib.sha256(adapter.encode()).hexdigest()
+    defaults.mkdir(parents=True, exist_ok=True)
+    (defaults / (hashlib.sha256(workspace.encode()).hexdigest() + '.json')).write_text(
+        json.dumps(dict(key=workspace, cwd=workspace, sessionId='previous')))
+    (Path(workspace) / 'planner-ledger.json').write_text(json.dumps(dict(workspace=workspace,
+        planners=[dict(adapter=adapter, session='previous', state='active')])))
+
+
 class Tasks(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -805,15 +816,8 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + str(choice) + '-' + scenario))
                 if self.env.get('TASK_SEED_PLANNER'):
                     # These scenarios exercise an existing Planner conversation.
-                    workspace = str(self.workspace)
                     adapter = 'claude_code' if choice == 'claude' else choice
-                    cockpit = Path(selected_env['XDG_STATE_HOME']) / 'nvim/agent-config/cockpit'
-                    defaults = cockpit / 'defaults' / hashlib.sha256(adapter.encode()).hexdigest()
-                    defaults.mkdir(parents=True, exist_ok=True)
-                    (defaults / (hashlib.sha256(workspace.encode()).hexdigest() + '.json')).write_text(
-                        json.dumps(dict(key=workspace, cwd=workspace, sessionId='previous')))
-                    (self.workspace / 'planner-ledger.json').write_text(json.dumps(dict(workspace=workspace,
-                        planners=[dict(adapter=adapter, session='previous', state='active')])))
+                    seed_previous_planner(self.workspace, selected_env['XDG_STATE_HOME'], adapter)
                 selected_env.pop('AGENT_CONFIG_ACP_PLANNER_MODEL', None)
                 if scenario == 'clear-delegate-normal':
                     selected_env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'bob' if choice == 'codex' else 'codex'

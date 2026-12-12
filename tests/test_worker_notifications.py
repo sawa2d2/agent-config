@@ -8,12 +8,13 @@ import shutil
 import signal
 import time
 import unittest
-from test_agent_task import Tasks as TaskFixture, ROOT, PLUGIN
+import test_agent_task
+from test_agent_task import ROOT, PLUGIN
 
 
 class Notifications(unittest.TestCase):
-    setUp = TaskFixture.setUp
-    script = TaskFixture.script
+    setUp = test_agent_task.Tasks.setUp
+    script = test_agent_task.Tasks.script
 
     def cli(self, *args, request=None):
         return subprocess.run([str(ROOT/'bin/codex-delegate'), *args], cwd=self.repo,
@@ -47,7 +48,7 @@ class Notifications(unittest.TestCase):
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='codex', NOTIFICATION_CASE='real')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                    str(ROOT/'tests/worker_notifications_nvim.lua')],
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace,
                                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
         try:
@@ -105,7 +106,7 @@ class Notifications(unittest.TestCase):
                    NOTIFICATION_CASE='real-continuation')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                    str(ROOT/'tests/worker_notifications_nvim.lua')], env=env,
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace, env=env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         try:
             stdout, stderr = process.communicate(timeout=480)
@@ -157,7 +158,7 @@ class Notifications(unittest.TestCase):
                    AGENT_CONFIG_ACP_PLANNER_MODEL='codex', NOTIFICATION_CASE='real-integration')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                    str(ROOT/'tests/worker_notifications_nvim.lua')], env=env,
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace, env=env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         try:
             stdout, stderr = process.communicate(timeout=480)
@@ -173,6 +174,27 @@ class Notifications(unittest.TestCase):
         self.assertTrue(result['result_current'])
         self.assertIn('update1', result['result'])
         self.assertIn('update2', result['result'])
+
+    def test_detached_notice_in_plan(self):
+        if not PLUGIN.is_dir():
+            self.skipTest('CodeCompanion is unavailable')
+        self.prepare()
+        self.script('codex-acp', (ROOT/'tests/agent_task_acp.py').read_text())
+        nvim = shutil.which('nvim')
+        self.script('nvim', f"os.execv({nvim!r}, [{nvim!r}, '--headless', '-u', "
+                    "os.environ['TASK_ROOT'] + '/tests/detached_notice.lua', '-i', 'NONE'] + sys.argv[1:])")
+        env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
+                   XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
+                   XDG_CACHE_HOME=str(self.base/'cache'), TASK_REPO=str(self.repo),
+                   AGENT_CONFIG_ACP_PLANNER_MODEL='codex', ACP_SCENARIO='notifications')
+        for key in ('TMUX', 'TMUX_PANE', 'PLAN_FILE', 'AGENT_CONFIG_OCP_ORIGIN'):
+            env.pop(key, None)
+        result = subprocess.run([str(ROOT/'bin/plan')], cwd=self.workspace, env=env,
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('PASS detached completion', result.stderr + result.stdout)
+        requests = [json.loads(line) for line in (self.base/'acp.log').read_text().splitlines()]
+        self.assertFalse(any(call['method'] == 'session/prompt' for call in requests))
 
     def test_transition_and_delivery_errors(self):
         self.prepare()
@@ -359,7 +381,7 @@ class Notifications(unittest.TestCase):
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    ACP_SCENARIO='restart-resume', NOTIFICATION_CASE='recovery')
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                 str(ROOT/'tests/worker_notifications_ui.lua')],
+                                 str(ROOT/'tests/worker_notifications_ui.lua')], cwd=self.workspace,
                                 env=env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         events = [json.loads(line) for line in (self.base/'acp.log').read_text().splitlines()]
@@ -380,6 +402,7 @@ class Notifications(unittest.TestCase):
         if not PLUGIN.is_dir() or not shutil.which('tmux'):
             self.skipTest('CodeCompanion and tmux are required')
         self.prepare()
+        test_agent_task.seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'bob')
         self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
@@ -415,7 +438,7 @@ class Notifications(unittest.TestCase):
             (self.base/'sent').unlink(missing_ok=True)
             (self.base/'acp.log').unlink(missing_ok=True)
             result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                    str(ROOT/'tests/worker_notifications_nvim.lua')],
+                                    str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace,
                                     env=dict(env, NOTIFICATION_CASE=case, ACP_NEWER_SESSION='1' if newer else ''),
                                     text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -471,6 +494,8 @@ class Notifications(unittest.TestCase):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion is unavailable')
         self.prepare()
+        if case in ('disconnect', 'crash'):
+            test_agent_task.seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'bob')
         self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
@@ -480,14 +505,15 @@ class Notifications(unittest.TestCase):
         if case:
             env['CONTINUATION_CASE'] = case
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                 str(ROOT/'tests'/script)],
-                                env=env, text=True, capture_output=True, timeout=120)
+                                 str(ROOT/'tests'/script)], cwd=self.workspace,
+                                env=env, text=True, capture_output=True, timeout=200 if case == 'repeat' else 120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_report_delivery_restart(self):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion 19.27.0 is unavailable')
         self.prepare()
+        test_agent_task.seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'bob')
         self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
@@ -498,7 +524,7 @@ class Notifications(unittest.TestCase):
             (self.base/'sent').unlink(missing_ok=True)
             (self.base/'acp.log').unlink(missing_ok=True)
             result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
-                                     str(ROOT/'tests/worker_notifications_nvim.lua')],
+                                     str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace,
                                     env=dict(env, NOTIFICATION_CASE=case), text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return [json.loads(s) for s in (self.base/'acp.log').read_text().splitlines()

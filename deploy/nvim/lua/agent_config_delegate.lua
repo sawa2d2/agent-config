@@ -48,6 +48,14 @@ local function active()
   return conversations[vim.api.nvim_get_current_tabpage()]
 end
 
+function M.current_identity()
+  local target = active()
+  local connection = target and target.acp_connection
+  if connection and connection.session_id then
+    return { workspace = connection._agent_config_workspace, adapter = target.adapter.name, session = connection.session_id }
+  end
+end
+
 -- Native tab pages share the plan buffer while retaining independent chat buffers.
 function M.tabline()
   local labels = {}

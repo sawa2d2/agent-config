@@ -12,6 +12,7 @@ function M.refresh()
 end
 function M.watch(workspace, editor)
   local api = vim.api
+  local current_identity = require('agent_config_delegate').current_identity
   local function display(buffer)
     local window
     for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
@@ -96,6 +97,15 @@ function M.watch(workspace, editor)
     local item = selected or rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
     if item.chat then return require('agent_config_prompt_choices').select(item) end
+    if item.category == 'notice' then
+      if not vim.deep_equal(item.destination, current_identity()) then return end
+      local result = vim.system({ 'codex-delegate', '--ocp', 'acknowledge-notice' }, { text = true,
+        stdin = vim.json.encode({ origin = item.origin, worker = item.worker, id = item.id }),
+      }):wait()
+      if result.code ~= 0 then vim.notify('Could not acknowledge completion: ' .. result.stderr) end
+      refresh()
+      return
+    end
     local worker = worker_owned(item)
     if worker and item.delivery and not deferred(item) then return end
     if item.category == 'manual' then close_request(vim.deepcopy(item)); return end
@@ -184,6 +194,7 @@ function M.watch(workspace, editor)
   vim.keymap.set('n', '<Space>', function()
     local item = rows[api.nvim_win_get_cursor(0)[1]]
     if not item then return end
+    if item.category == 'notice' then return end
     if item.chat then
       return require('agent_config_prompt_choices').focus(item)
     end
@@ -216,7 +227,19 @@ function M.watch(workspace, editor)
       table.insert(lines, '')
     end
     for _, item in ipairs(items) do
-      if (item.delivery ~= 'sent' or deferred(item)) and not (delivered[item.origin .. '/' .. item.id] and
+      if item.category == 'notice' then
+        if vim.deep_equal(item.destination, current_identity()) then
+          local first = #lines + 1
+          table.insert(lines, '[Notice] Detached Worker completed: ' .. item.branch)
+          vim.list_extend(lines, vim.split(item.report.summary, '\n', { plain = true }))
+          if type(item.report.checks) == 'string' then
+            vim.list_extend(lines, vim.split(item.report.checks, '\n', { plain = true }))
+          end
+          table.insert(lines, 'Enter: acknowledge')
+          for row = first, #lines do mapped[row] = item end
+          table.insert(lines, '')
+        end
+      elseif (item.delivery ~= 'sent' or deferred(item)) and not (delivered[item.origin .. '/' .. item.id] and
           vim.deep_equal(delivered[item.origin .. '/' .. item.id], item.reply)) then
         local first = #lines + 1
         local worker = worker_owned(item)
@@ -268,7 +291,7 @@ function M.watch(workspace, editor)
     busy = true
     local ok, err = pcall(vim.system, { 'agent-task', 'action' }, {
       text = true, stdin = vim.json.encode({ op = 'list', directory = require('agent_config_progress').directory(),
-        workspace = workspace }),
+        workspace = workspace, notice_destination = current_identity() }),
     }, function(result)
       vim.schedule(function()
         busy = false
@@ -300,6 +323,11 @@ function M.watch(workspace, editor)
     end)
     if not ok then busy = false; show({ 'Actions unavailable: ' .. tostring(err) }) end
   end
+  api.nvim_create_autocmd('TabEnter', { callback = function()
+    if stopped then return true end
+    render(current_items)
+    refresh()
+  end })
   M._refresh = refresh
   show({ 'Loading actions...' })
   timer:start(0, 3000, vim.schedule_wrap(refresh))

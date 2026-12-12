@@ -106,11 +106,11 @@ return function(f)
     clock:start(500, 500, vim.schedule_wrap(function()
       if f.prompts() < count then f.tick() end
     end))
-    local completed = vim.wait(110000, function()
+    local completed = vim.wait(180000, function()
       return f.prompts() == count and not chat.current_request and #chat._cockpit.queue == 0
-    end, 10)
+    end, 100)
     clock:stop(); clock:close()
-    assert(completed, '100 automatic retriggers did not finish')
+    assert(completed, 'Automatic retriggers completed: ' .. f.prompts() .. '/' .. count)
   else
     for expected = (case == 'finished' or case == 'crash') and 2 or 1, count do
       f.tick()

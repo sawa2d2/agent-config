@@ -26,7 +26,6 @@ return function(f)
   f.data.notifications = {}
   f.save()
   vim.env.AGENT_CONFIG_DELEGATE_CONFIRM = '0'
-  vim.keymap.set('x', '<Space>ad', module.visual)
   local checks, sends = 0, 0
   local system = vim.system
   vim.system = function(args, opts, callback)
@@ -38,7 +37,8 @@ return function(f)
     local previous = checks
     api.nvim_set_current_win(chat._cockpit.editor)
     api.nvim_win_set_cursor(0, { 5, 0 })
-    api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>ad', true, false, true), 'xt', false)
+    api.nvim_feedkeys('V', 'xt', false)
+    module.visual()
     f.wait(function() return forwarded and f.prompts() == 1 or not forwarded and checks > previous end)
     f.settle()
   end

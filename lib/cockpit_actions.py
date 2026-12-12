@@ -13,6 +13,7 @@ import uuid
 
 import worker_log
 import worker_execution
+import worker_notifications
 
 CATEGORIES = ('merge', 'permission', 'decision', 'verification', 'manual')
 
@@ -235,6 +236,16 @@ def command(request):
             if not selected and (identity['workspace'] != request['workspace']):
                 continue
             name = worker_log.origin(sys.modules[__name__], str(path))
+            if request.get('notice_destination') == identity:
+                for ref in sorted(Path(name + '.workers').glob('*.json')):
+                    task = worker(name, ref.stem)
+                    if task.get('finalized') or not worker_execution.transferred(task):
+                        continue
+                    for event in task.get('notifications', []):
+                        if event['state'] == 'completed' and not event.get('notice_acknowledged'):
+                            items.append(dict(category='notice', id=event['id'], worker=task['id'],
+                                              branch=task['branch'], report=worker_notifications.notification_report(task, event),
+                                              origin=name, destination=identity))
             for entry in sorted(Path(name + '.actions').glob('*.json')):
                 item = read(entry)
                 if item['origin'] != name:
