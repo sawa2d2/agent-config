@@ -428,6 +428,9 @@ return function(chat, native_notify)
   local entry = { prompt = question, adapter = chat.adapter, session = chat.acp_connection.session_id, state = 'Queued' }
   entry.content = question .. '\n<skill>\n' .. skill .. '\n</skill>\n' .. continuation.selection(chat, entry, question)
   local function assert_research_permit(content)
+    for _, term in ipairs({'Decide', '背景', '解決方法', '変更後の挙動'}) do
+      assert(content:find(term, 1, true), 'Missing Planner instruction: ' .. term)
+    end
     assert(content:find('For implementation-oriented requests explicitly scoped to research/discussion', 1, true))
     assert(content:find('When any investigation identifies a concrete defect requiring implementation', 1, true))
     assert(content:find('Do not mark the selected question done merely because the defect was explained', 1, true))

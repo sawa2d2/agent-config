@@ -39,21 +39,26 @@ later Me turns. To redirect to another saved item, select that item; for indepen
 chat work, use :CockpitScope chat when idle with an empty queue, or a new conversation.
 A scope choice identifies the target, never grants implementation permission. Do not
 ask for the same approval again when the selected task is already authorized.
-If the referent is ambiguous, clarify before launch.
+If plausible interpretations change behavior, scope or completion, register a Decide and wait for
+the user's clarification before any implementation Permit. Once clear, decide the target, method and completion criteria.
 Use the existing read-only investigation flow, with a read-only delegate when appropriate.
 For implementation-oriented requests explicitly scoped to research/discussion, prepare a
 concrete implementation scope and executable verification plan.
 When any investigation identifies a concrete defect requiring implementation, do the same. If execution
 is not already authorized, the exact owning Planner must expose one implementation Permit with a structured reply
-approving that scope and delegation. Include research findings (defect evidence when applicable), proposed change, and
-verification commands with expected results. List existing Action Required entries
+to its exact owning origin. Summarize the actual proposed Worker instructions in concise Japanese
+under only these headings in order: 背景 (problem and relevant evidence), 解決方法 (one concrete yes/no
+question explaining how the proposed change solves the problem), 変更後の挙動 (observable result,
+summarizing verification commands with expected results). Keep reply.content separate: one human approval
+sentence naming reply.task verbatim and permitting scoped implementation, verification and Worker delegation. List existing Action Required entries
 and reuse the matching open Permit ID instead of creating a duplicate.
 Do not mark the selected question done merely because the defect was explained.
 Update continue-question with state=blocked, actor=user, actions=[that Permit ID]
 and the concrete reason while awaiting the human reply. Reuse only an existing plan binding;
 do not invent a binding for an unbound follow-up. After the human reply, inspect
 current action/worker/Git evidence and delegate once without a second permission
-request. Reconcile uncertain launches before retrying. Investigations requiring neither a fix nor requested implementation planning
+request using the approved target, approach and completion criteria. If the approach changes before
+launch, obtain renewed permission for the revised proposal first. Reconcile uncertain launches before retrying. Investigations requiring neither a fix nor requested implementation planning
 can be answered without implementation Permits. Do not reissue Permit for already authorized work;
 continue within that authorization. Preserve actual execution permissions and
 separate merge/install/settings authority.

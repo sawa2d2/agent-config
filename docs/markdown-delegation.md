@@ -731,13 +731,18 @@ fallbacks to bypass editor ownership or socket/permission boundaries.
 
 Implementation-oriented selections initially limited to research/discussion use the
 existing read-only investigation flow, including a read-only delegate when appropriate.
-After producing a concrete implementation scope and executable verification plan,
-if execution is not already authorized, the exact owning Planner lists its
-actions and registers or updates one implementation Permit with a structured reply
-naming that scope, verification and delegation. Keep the selected question blocked on that action ID until the human
+When interpretations change behavior, scope or completion, the Planner asks via
+Decide and waits for the answer. Once clear, it chooses the target, method and
+completion criteria. For work needing permission, the owning Planner lists its
+actions and registers or updates one Permit. Its request summarizes the proposed
+Worker instructions in concise Japanese under 背景, 解決方法 and 変更後の挙動.
+解決方法 asks one concrete yes/no question explaining how the change solves the
+problem. The separate registered reply names the exact task and authorizes its
+scoped implementation, verification and Worker delegation in one sentence. Keep the selected question blocked on that action ID until the human
 reply; pure research answers do not require an implementation Permit. On receipt,
 recheck action/worker/Git evidence, resolve the handled action and delegate once
-without a second permission request. Reconcile uncertain launches before retrying.
+using the approved approach. A changed approach requires renewed permission before
+launch. Reconcile uncertain launches before retrying.
 Retain only explicit existing plan bindings; unbound follow-ups remain unbound.
 This adds no merge, install or settings authority and changes no runtime permissions.
 
@@ -784,7 +789,7 @@ the proposal is withdrawn or its response has been handled.
 For Merge/Permit, register `reply` as structured data; never infer a command from `request` prose:
 
 ```json
-{"op":"set","origin":"/exact/origin.json","title":"Export implementation","category":"permission","request":"Implement CSV export?","reply":{"target":"/exact/origin.json","task":"CSV export","content":"Implement CSV export."}}
+{"op":"set","origin":"/exact/origin.json","title":"Export implementation","category":"permission","request":"背景\nCSV 出力でカンマを含むセルが列に分かれる。\n解決方法\n出力処理で各セルを CSV ライターに渡し、カンマを含む値も一つのセルに収めてよいか？\n変更後の挙動\nカンマを含む値を出力して読み戻し、元のセルと一致することを確認する。","reply":{"target":"/exact/origin.json","task":"CSV 出力のセル修正","content":"CSV 出力のセル修正について、提示された範囲での実装・検証と Worker への委譲を許可する。"}}
 {"op":"set","origin":"/exact/origin.json","title":"Merge export","category":"merge","request":"Merge the reviewed export worktree?","reply":{"target":"/exact/origin.json","worktree":"/worktrees/export task","content":"A \"/worktrees/export task\""}}
 ```
 

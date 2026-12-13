@@ -246,6 +246,9 @@ print('$42 2')
         self.assertIn('read-only delegate when appropriate', text)
         self.assertIn('concrete implementation scope and executable verification plan', text)
         self.assertIn('one implementation Permit with a structured reply', text)
+        self.assertIn('Decide', text)
+        for heading in ('背景', '解決方法', '変更後の挙動'):
+            self.assertIn(heading, text)
         self.assertIn('delegate once without a second permission', text)
         self.assertIn('For implementation-oriented requests explicitly scoped to research/discussion', text)
         self.assertIn('requiring neither a fix nor requested implementation planning', text)
@@ -445,6 +448,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
 
     def test_action_required_waiting(self):
         self.env['TASK_ACTION_CASE'] = 'waiting'
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.test_action_required()
 
     def test_action_required_choices(self):

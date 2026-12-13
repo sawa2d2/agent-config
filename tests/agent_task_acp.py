@@ -28,6 +28,7 @@ available_efforts = ('low', 'medium', 'high')
 if effort_option == 'effort':
     available_efforts += ('default', 'xhigh', 'max')
 sessions_file = os.environ['TASK_BASE'] + '/section-sessions'
+repeat_recovery = scenario == 'notifications' and os.environ.get('CONTINUATION_CASE') == 'repeat'
 def section_sessions():
     return json.load(open(sessions_file)) if os.path.exists(sessions_file) else []
 
@@ -108,7 +109,7 @@ for line in sys.stdin:
         new_count += 1
         session_id = 'first' if scenario == 'new' else 'fresh'
         if (scenario == 'restart-resume' and os.environ.get('TASK_PLANNER_STATES')) or scenario.startswith('finish-') or scenario.startswith('section-navigation-') or scenario in ('tabs', 'tab-refresh-cleanup', 'restart-create', 'notifications', 'worker-logs', 'live-input', 'actions'): session_id = 'fresh-' + str(os.getpid()) + '-' + str(new_count)
-        if scenario == 'restart-create':
+        if scenario == 'restart-create' or repeat_recovery:
             saved = section_sessions() + [session_id]
             with open(sessions_file, 'w') as stream: json.dump(saved, stream)
         result = dict(sessionId=session_id)
@@ -119,7 +120,7 @@ for line in sys.stdin:
         if scenario == 'load-failure' or (scenario == 'restart-failure' and params['sessionId'] != 'previous'):
             print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='load failed'))), flush=True)
             continue
-        if scenario.startswith('restart-') and params['sessionId'] != 'previous':
+        if repeat_recovery or (scenario.startswith('restart-') and params['sessionId'] != 'previous'):
             assert params['sessionId'] in section_sessions()
             session_id = params['sessionId']
         if scenario == 'clear-delegate-success':
