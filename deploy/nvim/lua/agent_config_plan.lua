@@ -35,7 +35,7 @@ function M.setup(buffer)
   vim.keymap.set('n', '<Space>ar', function() M.refresh(buffer) end,
     { buffer = buffer, desc = 'Refresh Plan and select unused idle Planner tabs to close' })
   vim.keymap.set('x', '<Space>af', M.manual_visual,
-    { buffer = buffer, desc = 'Confirm manual completion of one Git-unbound task' })
+    { buffer = buffer, desc = 'Confirm manual completion of one selected plan task' })
   vim.keymap.set('x', '<Space>ad', function()
     require('agent_config_delegate').visual(true)
   end, { buffer = buffer, desc = 'Clear Planner context and delegate selection' })

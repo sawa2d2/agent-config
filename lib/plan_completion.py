@@ -99,31 +99,6 @@ def done_path():
     return Path(os.environ.get('DONE_FILE', str(Path.home() / 'cockpit-workspace/done.md'))).resolve()
 
 
-def manual_unbound(data, task_id):
-    if not any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
-        return
-    receipt = data.get('receipt')
-    pr = data.get('pr')
-    branch = data.get('branch')
-    location = ' in ' + data['repo'] if data.get('repo') else ' in the bound repository'
-    next_step = 'inspect the stored association with agent-task list'
-    if data.get('id') == task_id and not data.get('completed'):
-        if (data.get('merged') is True and isinstance(receipt, dict)
-                and receipt.get('kind') in ('git-squash', 'github-pr') and receipt.get('commit')):
-            next_step = f'retry archival with agent-task complete {task_id}{location}'
-        elif not data.get('merged') and not receipt:
-            if isinstance(pr, dict) and pr.get('url'):
-                next_step = f"check {pr['url']} and run agent-task reconcile{location} after the PR merges"
-            elif not pr and isinstance(branch, str) and branch.startswith('refs/heads/'):
-                name = branch.removeprefix('refs/heads/')
-                next_step = f'run git worktree list{location} and open the worktree for {name}'
-                if data.get('default_push') == 'deny':
-                    next_step += ' to review the PR workflow (default push denied)'
-                else:
-                    next_step += ', then use its Merge action when ready'
-    raise ValueError(f'Manual completion cannot archive Git-bound task {task_id}. Next step: {next_step}')
-
-
 def manual_prepare(request):
     from agent_cockpit import workspace
     from agent_target import scopes
@@ -134,7 +109,6 @@ def manual_prepare(request):
     path = record(task['id'], create=False)
     if path.exists():
         previous = json.loads(path.read_text())
-        manual_unbound(previous, task['id'])
         if previous['source'] != task['source'] or previous['done'] != str(done_path()):
             raise ValueError('Manual completion identity belongs to another plan/done')
         if previous.get('completed'):
@@ -153,9 +127,11 @@ def manual_complete(request):
             task = json.loads(record(request['id'], create=False).read_text())
         path = record(task['id'])
         data = json.loads(path.read_text()) if path.exists() else dict(task)
-        manual_unbound(data, task['id'])
         if any(data.get(key) != task.get(key) for key in ('id', 'source', 'done')):
             raise ValueError('Manual completion identity changed')
+        if legacy_retry and 'outcome' not in data and any(
+                data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
+            raise ValueError('Select the Git-bound task in plan.md and confirm its outcome first')
         outcome = request.get('outcome', data.get('outcome'))
         if outcome not in ('success', 'ended_unresolved') and not (
                 legacy_retry and outcome is None and 'outcome' not in data):
