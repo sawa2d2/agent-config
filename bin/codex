@@ -41,7 +41,10 @@ if [[ ${1:-} == auto-handoff ]]; then
 fi
 
 if (( $# == 0 )); then
-  set -- resume --last
+  thread_id=$(python3 "$wrapper_dir/../scripts/codex-latest-thread" "$real_cli")
+  if [[ -n $thread_id ]]; then
+    set -- resume "$thread_id"
+  fi
 fi
 
 # Codex's worktrees feature expands resume's cwd filter to every linked
@@ -57,7 +60,7 @@ auto_review=true
 no_alt_screen=true
 permission_setting_pattern='^[[:space:]]*(approval_policy|approvals_reviewer|sandbox_mode|sandbox_permissions|default_permissions)[[:space:]]*='
 args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do
+for ((i = 0; i < $#; i++)); do
   arg=${args[i]}
   case $arg in
     --) break ;;

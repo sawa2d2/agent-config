@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Print the latest interactive Codex thread ID in this directory, if any."""
+import json
+import os
+import subprocess
+import sys
+from uuid import UUID
+
+
+def request(server, number, method, params):
+    print(json.dumps({"id": number, "method": method, "params": params}),
+          file=server.stdin, flush=True)
+    for line in server.stdout:
+        reply = json.loads(line)
+        if reply.get("id") == number:
+            if "error" in reply:
+                raise ValueError(reply["error"]["message"])
+            return reply["result"]
+    raise ValueError(f"app-server closed before replying to {method}")
+
+
+def latest_thread(cli):
+    cwd = os.getcwd()
+    with subprocess.Popen([cli, "app-server"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as server:
+        request(server, 1, "initialize", {
+            "clientInfo": {"name": "agent-config", "version": "1"},
+        })
+        # Match the local resume --last query made by the native TUI.
+        threads = request(server, 2, "thread/list", {
+            "cwd": cwd, "sortKey": "updated_at", "limit": 1, "archived": False,
+            "currentAccountOnly": True, "sourceKinds": ["cli", "vscode"],
+            "modelProviders": [], "useStateDbOnly": True,
+        })["data"]
+    if server.returncode:
+        raise ValueError(f"app-server exited with status {server.returncode}")
+    if threads == []:
+        return None
+    thread = threads[0]
+    if thread["cwd"] != cwd:
+        raise ValueError("app-server returned a thread from another directory")
+    return UUID(thread["id"])
+
+
+if __name__ == "__main__":
+    try:
+        thread_id = latest_thread(sys.argv[1])
+        if thread_id:
+            print(thread_id)
+    except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
+        sys.exit(f"codex: conversation lookup failed: {error}")

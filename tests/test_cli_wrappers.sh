@@ -11,10 +11,12 @@ export CODEX_HOME="$tmp/codex-home"
 export XDG_CONFIG_HOME="$HOME/.config"
 unset CODEX_HOME
 
+export TEST_LOOKUP_STUB="$root/tests/codex_thread_list_stub.py"
 # Fake CLIs record their argv and the PATH they were launched with.
 for cli in bob claude codex; do
   cat > "$tmp/real/$cli" <<'CLI'
 #!/usr/bin/env bash
+if [[ ${0##*/} == codex && ${1:-} == app-server ]]; then exec python3 "$TEST_LOOKUP_STUB"; fi
 printf '%s\n' "$@" > "$TEST_ROOT/args"
 printf '%s\n' "$PATH" > "$TEST_ROOT/path"
 printf '%s\n' "${AGENT_APPROVAL_DIR-unset}" > "$TEST_ROOT/approval"
@@ -39,7 +41,7 @@ expect() {
   local expected=$1
   shift
   # Resume stays directory-scoped even when Codex enables linked worktrees.
-  if [[ $1 == codexl || $1 == codexla || ($1 == codex && (${2:-} == resume || $# == 1)) ]]; then
+  if [[ $1 == codexl || $1 == codexla || ($1 == codex && ${2:-} == resume) ]]; then
     expected=${expected/resume/$'-c\nfeatures.worktrees=false\nresume'}
   fi
   case $1 in
@@ -77,7 +79,7 @@ expect '--continue' claude
 cd "$root"
 [[ -f "$HOME/.bob/theme.json" ]] || fail 'bob: theme was not refreshed'
 [[ -f "$HOME/.bob/settings/settings.json" ]] || fail 'bob: settings were not added'
-expect $'--approve-for-me\nresume\n--last' codex
+expect '--approve-for-me' codex
 grep -q '^model_auto_compact_token_limit = 35000$' "$HOME/.codex/config.toml" || fail 'codex: compaction default missing'
 
 # Arguments start a new session.

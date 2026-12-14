@@ -16,8 +16,11 @@ cat > "$tmp/real/bob" <<'BOB'
 printf '%s\n' "$*"
 BOB
 chmod +x "$tmp/real/bob"
+export TEST_LOOKUP_STUB="$root/tests/codex_thread_list_stub.py"
+export TEST_THREAD_ID=11111111-1111-4111-8111-111111111111
 cat > "$tmp/real/codex" <<'CODEX'
 #!/usr/bin/env bash
+if [[ ${1:-} == app-server ]]; then exec python3 "$TEST_LOOKUP_STUB"; fi
 printf 'underlying-codex: %s\n' "$*"
 CODEX
 chmod +x "$tmp/real/codex"
@@ -50,7 +53,7 @@ SCRIPT
   [[ "$output" == *"$root/bin/claude"* ]] || fail "$shell: claude alias missing: $output"
   [[ "$output" == *"$root/bin/codexla"* ]] || fail "$shell: codexla alias missing: $output"
   [[ "$output" == *'chat --auto-approve --resume latest'* ]] || fail "$shell: bob did not use the launcher: $output"
-  local resume='underlying-codex: -c tui.animations=false --no-alt-screen --approve-for-me -c features.worktrees=false resume --last'
+  local resume="underlying-codex: -c tui.animations=false --no-alt-screen --approve-for-me -c features.worktrees=false resume $TEST_THREAD_ID"
   [[ $(printf '%s\n' "$output" | grep -Fxc -- "$resume") == 2 ]] || fail "$shell: Codex resume routing failed: $output"
   [[ "$output" == *$'underlying-codex: -c tui.animations=false --no-alt-screen --approve-for-me hello'* ]] || fail "$shell: Codex prompt routing failed: $output"
   [[ "$output" == *'underlying-codex: -c tui.animations=false --no-alt-screen --approve-for-me exec two words'* ]] || fail "$shell: Codex arguments lost: $output"
