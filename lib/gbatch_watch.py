@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -15,29 +16,45 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).rstrip('\n')
 
 
-def launch(api, request):
+def launch(api, request, mode):
     origin = worker_notifications.origin(api, request['origin'])
     root = Path(request['worktree'])
     if not root.is_absolute() or root.resolve() != Path(git(root, 'rev-parse', '--show-toplevel')):
-        raise ValueError('Supply the exact absolute batch worktree root')
-    branch = git(root, 'symbolic-ref', '--short', 'HEAD')
-    if not branch.startswith('batch/'):
-        raise ValueError('Expected a disposable batch/* worktree')
+        raise ValueError('Supply the exact absolute worktree root')
+    if mode == 'seen-watch':
+        primary = git(root, 'worktree', 'list', '--porcelain', '-z').split('\0', 1)[0]
+        root = Path(primary[len('worktree '):])
+        command = ['git', 'seen', 'watch']
+        lock = 'git-seen.lock'
+        target = dict(branch='seen', mode=mode)
+    else:
+        branch = git(root, 'symbolic-ref', '--short', 'HEAD')
+        if not branch.startswith('batch/'):
+            raise ValueError('Expected a disposable batch/* worktree')
+        sources = root / '.seen-branches.txt'
+        if not sources.exists() and (root / '.gbatch-branches.txt').exists():
+            sources = root / '.gbatch-branches.txt'
+        branches = list(dict.fromkeys(['main', *sources.read_text().splitlines()]))
+        command = ['gbatch-watch', *branches]
+        lock = 'gbatch-watch.lock'
+        target = dict(branch=branch, branches=branches)
     git_dir = Path(git(root, 'rev-parse', '--absolute-git-dir'))
-    branches = list(dict.fromkeys(['main', *(root/'.gbatch-branches.txt').read_text().splitlines()]))
     with orchestrator_handoff.locked(origin), cockpit_actions.locked(origin) as folder:
         if not orchestrator_handoff.scopes(api, origin):
             raise ValueError('Planner is not an active owner')
-        with tempfile.NamedTemporaryFile(dir=git_dir, prefix='gbatch-watch-', suffix='.log', delete=False) as log:
-            record = dict(origin=origin, worktree=str(root), branch=branch, branches=branches,
+        if (git_dir / lock).exists():
+            raise ValueError(f'Inspect the existing watcher lock: {git_dir / lock}')
+        with tempfile.NamedTemporaryFile(dir=git_dir, prefix=mode + '-', suffix='.log', delete=False) as log:
+            record = dict(origin=origin, worktree=str(root), **target,
                           log=log.name, pid=os.getpid(), delivery='watching')
             key = hashlib.sha256(log.name.encode()).hexdigest()
+            # Existing claims and pending deliveries use this key for both watcher types.
             cockpit_actions.save(folder / ('.gbatch-' + key), record)
             print(json.dumps(record), flush=True)
             os.dup2(log.fileno(), 1)
             os.dup2(log.fileno(), 2)
     os.chdir(root)
-    os.execvp('gbatch-watch', ['gbatch-watch', *branches])
+    os.execvp(command[0], command)
 
 
 def conflict(api, path, origin):
@@ -47,6 +64,22 @@ def conflict(api, path, origin):
     if watch['delivery'] != 'watching':
         return
     log = Path(watch['log'])
+    if watch.get('mode') == 'seen-watch':
+        if not log.is_file() or (log.parent / 'git-seen.lock').exists():
+            return
+        if git(watch['worktree'], 'rev-parse', '--absolute-git-dir') != str(log.parent):
+            return
+        with log.open(errors='replace') as stream:
+            for line in stream:
+                failure = re.fullmatch(r'Cannot merge (.+) into the candidate:', line.rstrip())
+                if failure:
+                    return dict(gbatch=path.name, origin=origin, worktree=watch['worktree'], branch='seen',
+                                failed_branch=failure[1], log=watch['log'],
+                                next='Inspect the failed candidate and current primary .seen-branches.txt. '
+                                     'Keep source branches and the published seen tip intact. '
+                                     'After the conflict is addressed within existing authority, restart '
+                                     'codex-delegate --ocp seen-watch with the same origin and worktree.')
+        return
     merge_head = log.parent / 'MERGE_HEAD'
     if not log.is_file() or (log.parent / 'gbatch-watch.lock').exists() or not merge_head.is_file():
         return

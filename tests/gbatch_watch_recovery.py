@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import time
 import unittest
 
 from test_agent_task import Tasks, ROOT
@@ -44,14 +45,87 @@ class Recovery(unittest.TestCase):
         return json.loads(subprocess.check_output([ROOT/'bin/codex-delegate', '--ocp', action],
                           input=json.dumps(data), text=True, cwd=self.repo, env=self.env))
 
-    def test_conflict_delivery(self):
-        self.fixture()
+    def owners(self):
         owners = []
         for session in ('owner', 'neighbor'):
             path = self.base/(session + '.json')
             path.write_text(json.dumps(dict(adapter='codex', session=session, workspace=str(self.workspace))))
             owners.append(str(path))
-        owner, other = owners
+        return owners
+
+    def test_new_disposable_list(self):
+        self.fixture()
+        owner, _ = self.owners()
+        # A stale legacy record must not override the new worktree-local record.
+        (self.batch/'.seen-branches.txt').write_text('change\nmain\nlater\n')
+        (self.batch/'.gbatch-branches.txt').write_text('missing\n')
+        with (self.repo/'.git/info/exclude').open('a') as stream:
+            stream.write('.seen-branches.txt\n')
+        result = subprocess.run([ROOT/'bin/codex-delegate', '--ocp', 'gbatch-watch'], cwd=self.repo,
+                                env=self.env, input=json.dumps(dict(origin=owner, worktree=str(self.batch))),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['branches'], ['main', 'change', 'later'])
+        item, = self.cli('continue', origin=owner)['items']
+        self.assertEqual(item['failed_branch'], 'change')
+
+    def test_fixed_watch(self):
+        self.fixture()
+        owner, other = self.owners()
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        record = self.repo/'.seen-branches.txt'
+        record.write_text('later\n')
+        (self.batch/'.seen-branches.txt').write_text('missing\n')
+        command = [ROOT/'bin/codex-delegate', '--ocp', 'seen-watch']
+        request = json.dumps(dict(origin=owner, worktree=str(self.batch)))
+        with subprocess.Popen(command, cwd=self.batch, env=self.env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True) as watcher:
+            try:
+                watcher.stdin.write(request)
+                watcher.stdin.close()
+                line = watcher.stdout.readline()
+                if not line:
+                    self.fail(watcher.stderr.read())
+                registration = json.loads(line)
+                self.assertEqual(registration['worktree'], str(self.repo))
+                for _ in range(100):
+                    if subprocess.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/seen'],
+                                      cwd=remote).returncode == 0:
+                        break
+                    if watcher.poll() is not None:
+                        self.fail(Path(registration['log']).read_text())
+                    time.sleep(.05)
+                self.assertEqual(self.git('rev-parse', 'seen^{tree}', cwd=remote), self.git('rev-parse', 'later^{tree}'))
+                previous = self.git('rev-parse', 'seen')
+                duplicate = subprocess.run(command, cwd=self.repo, env=self.env,
+                    input=json.dumps(dict(origin=other, worktree=str(self.repo))), capture_output=True, text=True)
+                self.assertNotEqual(duplicate.returncode, 0)
+                self.assertIn('git-seen.lock', duplicate.stderr)
+                self.assertFalse(duplicate.stdout)
+                self.assertEqual(self.cli('continue', origin=owner)['items'], [])
+                record.write_text('change\nbatch/test\n')
+                self.assertEqual(watcher.wait(timeout=15), 1)
+                self.assertEqual(self.git('rev-parse', 'seen'), previous)
+                self.assertEqual(self.git('rev-parse', 'seen', cwd=remote), previous)
+                self.assertEqual(self.cli('continue', origin=other)['items'], [])
+                item, = self.cli('continue', origin=owner)['items']
+                self.assertEqual(item['failed_branch'], 'batch/test')
+                self.assertEqual(item['worktree'], str(self.repo))
+                claim = dict(origin=owner, revisions=[item['revision']], token='fixed')
+                self.assertTrue(self.cli('continue-claim', **claim))
+                self.assertTrue(self.cli('continue-start', **claim))
+                self.assertTrue(self.cli('continue-release', completed=True, **claim))
+                self.assertEqual(self.cli('continue', origin=owner)['items'], [])
+            finally:
+                if watcher.poll() is None:
+                    os.killpg(watcher.pid, signal.SIGTERM)
+
+    def test_conflict_delivery(self):
+        self.fixture()
+        owner, other = self.owners()
         if os.environ.get('GBATCH_PRISTINE') == '1':
             result = subprocess.run(['gbatch-watch', 'main', 'change', 'later'], cwd=self.batch,
                                     env=self.env, capture_output=True, text=True)

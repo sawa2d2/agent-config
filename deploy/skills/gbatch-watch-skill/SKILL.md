@@ -1,16 +1,60 @@
 ---
 name: gbatch-watch
-description: Create and maintain a disposable integration branch with gbatch and gbatch-watch for combined testing of local feature branches.
+description: Create disposable integration worktrees and rebuild or watch the fixed seen branch with git seen.
 ---
 
-# Batch integration monitoring
+# Integration testing with git seen
 
-Use this workflow when asked to assemble or renew a disposable integration branch and monitor its local source branches. Preserve unrelated changes and inspect the worktree and any existing watcher before acting.
+For a named set of branches to test together, run `git seen create <branch>...`.
+Report the disposable `batch/*` worktree path and its printed manual checks.
+The command writes the ordered source list to that worktree's
+`.seen-branches.txt`. Run `git seen create --clean` only when asked.
 
-1. Identify the repository and exact requested local branches. For a new batch, run `gbatch <branch>...`; report its worktree path and printed manual checks. `gbatch` records all requested branches, in order, in the worktree's `.gbatch-branches.txt`, even if a merge conflicts. Treat that file as the authoritative handoff record, not a remembered or previously supplied command line.
-2. For an existing batch, read `.gbatch-branches.txt` from the batch worktree, inspect its Git state, and safely stop any existing watcher before updating it. Run `gbatch-merge` there: the command merges local `main` first, then each recorded entry in order. It fails if the record is missing, warns and skips missing entries, and stops on a merge error. Report warnings; resolve missing targets before starting a watcher rather than silently dropping them from the record. If a merge conflicts, resolve and commit it in the disposable batch worktree, then rerun `gbatch-merge` to process the remaining entries. Do not start a watcher while a merge is unresolved.
-3. In the owning Planner, submit `{"origin":"/exact/owning/origin.json","worktree":"/absolute/batch/worktree"}` on stdin to `codex-delegate --ocp gbatch-watch`. Use the origin supplied by that conversation. Run it in the foreground in a persistent terminal or managed execution session and yield while it runs. It prints its registration and becomes the existing watcher with local `main` and the recorded branches. Inspect the returned PID, log and worktree Git directory's `gbatch-watch.lock` to verify startup. The open cockpit checks for conflicts on its ordinary continuation poll. An explicit cockpit pause defers delivery. A sending or uncertain delivery requires inspection of the owning session and current Git state before further action. Outside a cockpit, run `gbatch-watch <branch>...` directly with local `main` first and every recorded target in order, including `main` only once. This standalone mode requires someone to observe the output. Check for an existing watcher before launch in either mode.
-4. When adding a branch, verify the local branch exists, stop the existing watcher safely, and append the branch to `.gbatch-branches.txt` if it is not already recorded. Preserve the other recorded targets and their order. Run `gbatch-merge`, handle warnings or conflicts as above, then restart the watcher with `main` and the complete updated record. Never launch a duplicate watcher. If a watcher was forcibly killed, remove its `gbatch-watch.lock` directory in the worktree's Git directory only after confirming that no watcher is running.
-5. If the watcher stops on a conflict, inspect and resolve it in the disposable batch branch, commit the merge, rerun `gbatch-merge` until every recorded target has been merged, and verify the batch is clean. Skip tests when the user requests no tests. After all recorded merges, publish only with existing explicit permission for the exact remote and batch ref. Use a normal fast-forward push with a single explicit refspec, verify the remote tip, then restart through the same owning Planner. Leave a rejected push for reconciliation and preserve the remote history.
+## Fixed seen
 
-Follow repository Git rules and exact user authorization for conflicts, push, and cleanup. Never merge a batch branch into the default branch or clean it up unless explicitly authorized.
+Use the primary worktree's `.seen-branches.txt`, even when invoked from a
+linked worktree. Preserve source order when making requested list edits.
+Run `git seen rebuild` from any worktree to rebuild local `seen` from local
+`main` plus the listed local branches. Removing an entry removes its changes
+from the next candidate unless another listed source includes them. A merge
+conflict leaves the previous seen tip intact.
+
+For continuous rebuilding and publication to `origin/seen`, first confirm
+the request authorizes that publication. Run `git seen watch` in a persistent
+foreground terminal. In a cockpit, launch it through the owning Planner:
+
+```sh
+codex-delegate --ocp seen-watch <<'JSON'
+{"origin":"/exact/owning/origin.json","worktree":"/absolute/repository/worktree"}
+JSON
+```
+
+The command prints the registration, then runs the same Git watcher. Yield
+while it runs. Inspect its log and the primary Git directory's `git-seen.lock`.
+The watcher shares this lock with rebuild and rereads the list itself.
+Inspect the process exit and log for startup or push errors. On a candidate conflict, the owning
+Planner receives the log and failed source. Inspect the source and current
+list before taking further action. Restart through that owner once resolved.
+A pending or uncertain send requires inspection of the owning session.
+
+## Disposable batch recovery
+
+For a previously created `batch/*`, use its own list. If `.seen-branches.txt`
+is absent, existing jobs read `.gbatch-branches.txt`. Verify all recorded local
+branches. Before adding an authorized source or running a merge, safely stop
+the batch watcher. Append to the active list only if the exact branch is absent.
+Run `gbatch-merge` in the batch worktree. It merges local `main` then the
+recorded branches in order. Report missing targets. For an authorized conflict
+repair, resolve and commit in the disposable worktree, then rerun
+`gbatch-merge` until all sources have merged. Verify the worktree is clean.
+
+For authorized batch watching and publication, use `codex-delegate --ocp
+gbatch-watch` with the same JSON shape and the exact batch worktree. Outside
+a cockpit run `gbatch-watch` there. The batch CLI retains its per-worktree
+`gbatch-watch.lock` and conflict recovery. Follow repository restrictions
+on publication. An authorized manual push must fast-forward the exact remote
+batch ref. Verify its tip before restarting the watcher through its owner.
+
+In both workflows inspect an existing lock before launch. Only remove a stale
+lock after verifying the owning process has stopped. Keep a single watcher
+for each target and preserve the existing ownership and delivery state.

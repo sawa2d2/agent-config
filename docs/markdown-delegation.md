@@ -2005,3 +2005,12 @@ plus `operation` and `expected`; the request must include the path, each
 commit, operation and expected result. A changed head or dirty worker or
 integration worktree marks that Verify stale and prevents submission as current. Do not create a Verify
 for automated checks. No temporary integration branch is pushed or merged.
+
+For a continuously published `seen` branch, the owning Planner can run
+`codex-delegate --ocp seen-watch` with an exact origin and worktree on
+stdin. It launches `git seen watch` against the primary worktree's
+`.seen-branches.txt`. A failed candidate merge is delivered through the
+existing continuation poll. Existing disposable `batch/*` jobs keep their
+own worktree list and `--ocp gbatch-watch` recovery. See the
+[integration watch skill](../deploy/skills/gbatch-watch-skill/SKILL.md)
+for commands, lock ownership and recovery.
