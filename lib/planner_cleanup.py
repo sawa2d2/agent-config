@@ -9,7 +9,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import tempfile
 import types
 
 from agent_cockpit import workspace as cockpit_workspace
@@ -75,14 +77,18 @@ def load_tasks():
     return tasks, errors
 
 
-def worker_state(origin, ref):
-    """Return (finished, description); raise on unavailable or conflicting evidence."""
+def associated_worker(origin, ref):
     binding = cockpit_actions.read(ref)
     if binding.get('id') != ref.stem or not binding.get('repo'):
         raise ValueError('worker reference identity changed')
     worker = cockpit_actions.read(Path(binding['repo']) / '.codex-tasks' / (ref.stem + '.json'))
     if worker.get('id') != ref.stem or worker.get('ocp_origin') != origin:
         raise ValueError('worker origin association conflicts with this Planner')
+    return worker, binding['repo']
+
+
+def worker_state(origin, ref):
+    worker, repo = associated_worker(origin, ref)
     report = (worker.get('report') or {}).get('state', 'unreported')
     if worker.get('finalized'):
         return True, 'finalized ' + str(worker['finalized'].get('commit'))
@@ -93,10 +99,37 @@ def worker_state(origin, ref):
     progress = worker.get('coordinator_progress')
     if progress and notifications.coordinator_progress(progress)['state'] == 'done':
         return True, 'coordinator progress done: ' + progress['next']
-    successor = work_continuation.superseded_launch(API, worker, binding['repo'], origin, None)
+    successor = work_continuation.superseded_launch(API, worker, repo, origin, None)
     if successor:
         return True, 'failed launch superseded by completed worker ' + successor
     return False, f'report {report}; not finalized'
+
+
+def historical_merge(action, path, origin):
+    worker_id = action.get('worker')
+    if (action.get('category') != 'merge' or action['status'] != 'open'
+            or action.get('delivery') not in (None, 'sent') or action.get('origin') != origin
+            or action['id'] != path.stem or not isinstance(worker_id, str)
+            or not re.fullmatch('[0-9a-f]{32}', worker_id)):
+        return False
+    ref = Path(origin + '.workers') / (worker_id + '.json')
+    worker, repo = associated_worker(origin, ref)
+    receipt = worker.get('finalized')
+    if not receipt or receipt.get('kind') != 'git-squash':
+        return False
+    if 'reply' in action:
+        reply = action['reply']
+        if reply['target'] != origin:
+            return False
+        cockpit_actions.validate_approval_reply('merge', reply, worker)
+    # merge-tree can write objects even during verification. Keep them out of the audited repo.
+    objects = plans.git('rev-parse', '--path-format=absolute', '--git-path', 'objects', cwd=repo).stdout.strip()
+    with tempfile.TemporaryDirectory() as scratch:
+        info = Path(scratch) / 'info'
+        info.mkdir()
+        (info / 'alternates').write_text(objects + '\n')
+        plans.verify_worker_receipt(receipt, cwd=repo, object_env=dict(os.environ, GIT_OBJECT_DIRECTORY=scratch))
+    return True
 
 
 def inspect(identity, tasks, task_errors):
@@ -117,9 +150,11 @@ def inspect(identity, tasks, task_errors):
     for path in sorted(actions.glob('*.json')):
         try:
             action = cockpit_actions.read(path)
-            if action['status'] != 'resolved':
+            if historical_merge(action, path, origin):
+                evidence.append(f"historical merge action {action['id']} for finalized worker {action['worker']}")
+            elif action['status'] != 'resolved':
                 deferred.append(f"unresolved {action.get('category')} action {action['id']} ({action['status']})")
-        except (ValueError, OSError, KeyError, TypeError) as error:
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
             deferred.append(f'action evidence unavailable: {path}: {error}')
     for name, test in (('.execution', lambda v: v is not None),
                        ('.continuations', lambda v: v is not None and not (

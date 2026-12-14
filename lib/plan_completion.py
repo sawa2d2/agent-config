@@ -216,8 +216,8 @@ def register(task):
     return data
 
 
-def git(*args, cwd=None, check=True):
-    return subprocess.run(['git', *args], cwd=cwd, text=True, capture_output=True, check=check)
+def git(*args, cwd=None, check=True, env=None):
+    return subprocess.run(['git', *args], cwd=cwd, text=True, capture_output=True, check=check, env=env)
 
 
 def context(cwd=None):
@@ -627,7 +627,7 @@ def worker_description(data):
     return 'description unavailable; branch: ' + data['branch']
 
 
-def verify_worker_receipt(receipt, cwd=None):
+def verify_worker_receipt(receipt, cwd=None, *, object_env=None):
     commit, feature, default_ref = (receipt[k] for k in ('commit', 'feature', 'default_ref'))
     if (not re.fullmatch('[0-9a-f]{40,64}', commit)
             or not re.fullmatch('[0-9a-f]{40,64}', feature)
@@ -637,7 +637,7 @@ def verify_worker_receipt(receipt, cwd=None):
     parents = git('rev-list', '--parents', '-n', '1', commit, cwd=cwd).stdout.split()
     if len(parents) != 2:
         raise ValueError('worker receipt requires a single-parent squash')
-    expected = git('merge-tree', '--write-tree', parents[1], feature, cwd=cwd).stdout.splitlines()[0]
+    expected = git('merge-tree', '--write-tree', parents[1], feature, cwd=cwd, env=object_env).stdout.splitlines()[0]
     actual = git('rev-parse', commit + '^{tree}', cwd=cwd).stdout.strip()
     if actual != expected or actual == git('rev-parse', parents[1] + '^{tree}', cwd=cwd).stdout.strip():
         raise ValueError('worker receipt does not integrate the recorded feature')

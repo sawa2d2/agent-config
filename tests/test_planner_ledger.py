@@ -200,6 +200,70 @@ class PlannerCleanup(unittest.TestCase):
         self.assertEqual(rows['clean']['comment'], 'Section clean')
         self.assertEqual(self.ledger.read_text(), before, 'Inventory must not modify the ledger')
 
+    def test_only_exact_finalized_worker_merge_is_historical(self):
+        origin = str(self.origin('finished'))
+        folder = Path(origin + '.actions')
+        folder.mkdir()
+        action_id, worker_id = 'a' * 32, 'e' * 32
+        action_path = folder / (action_id + '.json')
+        worker_path = self.repo / '.codex-tasks' / (worker_id + '.json')
+        worker = json.loads(worker_path.read_text())
+
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=self.repo, check=True, text=True,
+                                  capture_output=True, env=self.env).stdout.strip()
+
+        git('init', '-b', 'main')
+        git('config', 'user.name', 'Test')
+        git('config', 'user.email', 'test@example.org')
+        git('commit', '--allow-empty', '-m', 'base')
+        git('checkout', '-b', 'feature')
+        (self.repo / 'change').touch()
+        git('add', 'change')
+        git('commit', '-m', 'feature')
+        feature = git('rev-parse', 'HEAD')
+        git('checkout', 'main')
+        git('merge', '--squash', 'feature')
+        git('commit', '-m', 'squash')
+        receipt = dict(kind='git-squash', commit=git('rev-parse', 'HEAD'), feature=feature,
+                       default_ref='refs/heads/main')
+        worktree = str(self.repo / 'feature')
+        reply = dict(target=origin, worktree=worktree, content=f'A "{worktree}"')
+        action = dict(id=action_id, worker=worker_id, status='open', category='merge', origin=origin, reply=reply)
+        worker.update(finalized=receipt, worktree=worktree)
+
+        def inspect(action_record, worker_record):
+            action_path.write_text(json.dumps(action_record))
+            worker_path.write_text(json.dumps(worker_record))
+            result = self.plan('planners')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(action_path.read_text()), action_record)
+            return next(r for r in json.loads(result.stdout)['planners'] if r['origin'] == origin)
+
+        for delivery in ({}, dict(delivery='sent')):
+            row = inspect(dict(action, **delivery), worker)
+            self.assertTrue(row['candidate'], row['deferred'])
+            self.assertIn(action_id, ' '.join(row['evidence']))
+            self.assertTrue(row['unknown'])
+
+        for changes in (dict(origin=str(self.origin('clean'))), dict(worker='d' * 32),
+                        dict(worker=None), dict(category='permission'), dict(delivery='pending'),
+                        dict(reply=dict(reply, target=str(self.origin('clean')))),
+                        dict(reply=dict(reply, worktree='/another'))):
+            with self.subTest(changes=changes):
+                self.assertFalse(inspect(dict(action, **changes), worker)['candidate'])
+        for changes in (dict(ocp_origin=str(self.origin('clean'))), dict(finalized=None),
+                        dict(finalized=dict(commit='abc')), dict(finalized=dict(receipt, commit=feature))):
+            with self.subTest(changes=changes):
+                self.assertFalse(inspect(action, dict(worker, **changes))['candidate'])
+        decision = dict(action, id='b' * 32, category='decision')
+        (folder / (decision['id'] + '.json')).write_text(json.dumps(decision))
+        (folder / '.execution').write_text(json.dumps(dict(token='busy')))
+        row = inspect(action, worker)
+        self.assertFalse(row['candidate'])
+        self.assertIn(decision['id'], ' '.join(row['deferred']))
+        self.assertIn('execution lease held', ' '.join(row['deferred']))
+
     def test_only_selected_candidate_is_marked_done(self):
         result = self.plan('planner-done', 'bob', 'clean')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
