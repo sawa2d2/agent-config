@@ -104,17 +104,44 @@ local marked = vim.deepcopy(original)
 marked[2] = marked[2] .. ' <!-- agent-task:' .. id .. ' -->'
 local records = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks'
 vim.fn.mkdir(records, 'p')
-for _, field in ipairs({ 'binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr' }) do
+local branch = 'refs/heads/feature/test'
+local repo = '/example/repo'
+local url = 'https://github.com/example/repo/pull/7'
+local pr = { url = url, id = 7, repository = 'example/repo', branch = 'feature/test', head = string.rep('1', 40) }
+local receipt = { kind = 'git-squash', default_ref = 'refs/heads/main', commit = string.rep('2', 40),
+  parent = string.rep('3', 40), feature = pr.head }
+local complete = 'agent-task complete ' .. id
+for _, case in ipairs({
+  { { binding = 'fixture' }, { 'agent-task list' } },
+  { { branch = branch, repo = repo }, { repo, 'git worktree list', 'feature/test', 'Merge' } },
+  { { branch = branch, default_push = 'deny' }, { 'feature/test', 'PR' }, { 'Merge' } },
+  { { bound_ids = { id } }, { 'agent-task list' } },
+  { { merged = true }, { 'agent-task list' } },
+  { { receipt = receipt }, { 'agent-task list' } },
+  { { pr = 'fixture' }, { 'agent-task list' } },
+  { { branch = branch, pr = pr }, { url, 'agent-task reconcile' }, { 'Merge' } },
+  { { merged = true, receipt = receipt }, { complete } },
+  { { merged = true, pr = pr, receipt = { kind = 'github-pr', id = 7, url = url,
+        commit = receipt.commit, merged_at = '2026-01-01T00:00:00Z' } }, { complete }, { 'agent-task reconcile' } },
+}) do
   vim.fn.writefile(marked, plan)
   vim.cmd('edit!')
   local data = { id = id, source = plan, done = done }
-  data[field] = field == 'bound_ids' and { id } or 'fixture'
+  data = vim.tbl_extend('force', data, case[1])
   vim.fn.writefile({ vim.json.encode(data) }, records .. '/' .. id .. '.json')
+  local count = #notices
   invoke('V')
-  assert(vim.deep_equal(vim.fn.readfile(plan), marked), field)
-  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), marked), field)
-  assert(vim.deep_equal(vim.fn.readfile(done), { '# Done' }), field)
-  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(b, 0, -1, false), { '# Done' }), field)
+  assert(#notices > count, 'Missing refusal notice')
+  local message = notices[#notices]
+  for _, expected in ipairs(vim.list_extend({ 'Git-bound', id }, case[2])) do
+    assert(message:find(expected, 1, true), 'Expected ' .. expected .. ' in ' .. message)
+  end
+  for _, unexpected in ipairs(case[3] or {}) do assert(not message:find(unexpected, 1, true), message) end
+  if not (data.merged and data.receipt) then assert(not message:find(complete, 1, true), message) end
+  assert(vim.deep_equal(vim.fn.readfile(plan), marked), message)
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), marked), message)
+  assert(vim.deep_equal(vim.fn.readfile(done), { '# Done' }), message)
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(b, 0, -1, false), { '# Done' }), message)
 end
 assert(confirmations == 1, 'Git-bound tasks must reject before confirmation')
 vim.fn.delete(records .. '/' .. id .. '.json')
