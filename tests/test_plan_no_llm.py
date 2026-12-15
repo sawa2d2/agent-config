@@ -10,9 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class NoModel(unittest.TestCase):
     def test_cli_editor_with_task_addition(self):
+        self.check_editor(None)
+
+    def test_custom_workspace(self):
+        self.check_editor('custom workspace')
+
+    def check_editor(self, selected):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            workspace = base / 'cockpit-workspace'
+            workspace = base / (selected or 'cockpit-workspace')
             workspace.mkdir()
             (workspace / 'plan.md').write_text('# Original\n')
             config = base / 'init.lua'
@@ -23,11 +29,13 @@ class NoModel(unittest.TestCase):
             # Remote RPC uses the real executable too; startup alone gets the isolated init.
             wrapper.write_text('#!/bin/sh\ncase "$1" in --server) exec "' + shutil.which('nvim') + '" "$@";; esac\nexec "' + shutil.which('nvim') + '" --headless -u "' + str(config) + '" -i NONE "$@"\n')
             wrapper.chmod(0o755)
-            env = dict(os.environ, HOME=tmp, XDG_STATE_HOME=str(base / 'state'),
-                       AGENT_CONFIG_DELEGATE_WORKSPACE=str(workspace), TASK_ROOT=str(ROOT),
+            env = dict(os.environ, HOME=str(base), XDG_STATE_HOME=str(base / 'state'),
+                       EXPECTED_PLAN=str(workspace / 'plan.md'), TASK_ROOT=str(ROOT),
                        PATH=str(base) + os.pathsep + str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
-            for key in ('TMUX', 'TMUX_PANE', 'PLAN_FILE'):
+            for key in ('TMUX', 'TMUX_PANE', 'PLAN_FILE', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'PLAN_WORKSPACE'):
                 env.pop(key, None)
+            if selected:
+                env['PLAN_WORKSPACE'] = '~/' + selected
             result = subprocess.run([str(ROOT / 'bin/plan'), '--no-llm'], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

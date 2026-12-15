@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 
 import cockpit_actions
+from agent_cockpit import workspace
 
 REVALIDATION_FIELDS = ('origin', 'id', 'worker', 'destination', 'category', 'title', 'request',
                        'candidates', 'reply', 'delivery', 'response', 'response_revision', 'execution')
@@ -46,7 +47,7 @@ def status():
             list(entries)
     except FileNotFoundError:
         return 0
-    args = SimpleNamespace(origins=str(origins), workspace=str((Path.home() / 'cockpit-workspace').resolve()))
+    args = SimpleNamespace(origins=str(origins), workspace=str(workspace()))
     count = len(listing(args, include_prompts=True))
     if count:
         print(f'● {count}')

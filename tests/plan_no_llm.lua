@@ -4,6 +4,7 @@ package.path = vim.env.TASK_ROOT .. '/deploy/nvim/lua/?.lua;' .. package.path
 package.preload.codecompanion = function() error('Unexpected model startup') end
 local delegate = require('agent_config_delegate')
 local notes, editor = api.nvim_get_current_buf(), api.nvim_get_current_win()
+assert(api.nvim_buf_get_name(notes) == vim.env.EXPECTED_PLAN, 'Wrong plan buffer: ' .. api.nvim_buf_get_name(notes))
 assert(vim.fn.maparg('iw', 'o', false, true).buffer == 1, 'Preserve plan text objects in notes-only mode')
 assert(_G.plan_test_timers == 0, 'No action display timer')
 assert(not package.loaded.agent_config_cockpit and not package.loaded.agent_config_input)

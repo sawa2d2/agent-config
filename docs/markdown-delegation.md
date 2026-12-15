@@ -9,7 +9,7 @@ the loaded-plan 30-second watcher, exact owner routing and existing completion
 receipts; a failed Worker scan cannot suppress unrelated Managed restoration.
 
 `plan` opens the existing CodeCompanion.nvim ACP client on the left
-and the shared `~/cockpit-workspace/plan.md` buffer on the right. The ACP chat hides line numbers
+and the workspace’s `plan.md` buffer on the right. The ACP chat hides line numbers
 and uses Ctrl+C in Normal, Insert and Visual mode to cancel a queued submission
 or current response and return to Normal mode without closing the chat or
 session. While idle it only returns to Normal mode; typed text is kept.
@@ -163,12 +163,15 @@ See [the short sample](markdown-delegation-sample.md). No configuration block
 is needed for a conversation. Optional `path` sets the eventual worker's
 working directory; the orchestration agent stays in the cockpit.
 
-The workspace is fixed at `~/cockpit-workspace`. Its `plan.md` can be a symlink to an existing
-cloud note, so neither this integration nor dotfiles needs a cloud-specific path:
+The workspace defaults to `~/cockpit-workspace` when `PLAN_WORKSPACE` is unset or empty.
+Set it to an absolute path or a path beginning with `~/`. Export it in shells running
+`plan` and `agent-task` to use the same plan, completion history and Action Required status.
+For example, to use an existing cloud note in a custom workspace:
 
 ```bash
-mkdir -p "$HOME/cockpit-workspace"
-ln -s "/absolute/cloud/path/my-plan.md" "$HOME/cockpit-workspace/plan.md"
+export PLAN_WORKSPACE="$HOME/my-plans"
+mkdir -p "$PLAN_WORKSPACE"
+ln -s "/absolute/cloud/path/my-plan.md" "$PLAN_WORKSPACE/plan.md"
 plan
 ```
 
@@ -211,7 +214,7 @@ not establish branch mappings: explicitly associate a task with its authorized
 worker before delegation. The coordinator may implement several items together
 and explicitly associate their IDs with one branch. Sending items together never
 creates that association; finalization cannot archive unassociated items. The selected item's originating
-canonical plan path, `DONE_FILE` destination (or `~/cockpit-workspace/done.md`), repository and
+canonical plan path, `DONE_FILE` destination (or `done.md` in the workspace), repository and
 editor address are retained under the existing XDG state directory. No whole
 plan snapshot is stored. IDs distinguish even identical task text.
 
@@ -300,11 +303,10 @@ paths, branch bindings and receipts after chat clear or restart. Inspect the
 explicit ID; listing does not select a task or authorize any operation. A normal
 cockpit restart reuses the plan's socket path, so completion still reaches live
 unsaved buffers. No conversation memory is required. `DONE_FILE` is captured at
-selection time, defaults to `~/cockpit-workspace/done.md`, and is not plan-adjacent automatically.
+selection time and defaults to `done.md` in the selected workspace, even when `plan.md` links elsewhere.
 
 
-Completion timestamps include the local UTC offset. The history destination is
-independent of the plan workspace. To migrate pending registrations using the
+Completion timestamps include the local UTC offset. To migrate pending registrations using the
 former `~/e/done.md` default (including its resolved Cryptomator location), run
 `agent-task migrate-history`. For a specifically configured former history, run
 `agent-task migrate-history /absolute/old/done.md`. Set `DONE_FILE` only when
@@ -888,8 +890,8 @@ python3 tests/test_agent_task.py Tasks.test_action_required -q
 
 Use the [Plan Web HTTP UI](#standalone-plan-web-http-ui) or its local
 `agent-task action-web --workspace ABSOLUTE_WORKSPACE` JSON interface.
-The former Action Required fzf commands (`actions` and `actions-status`) and their
-tmux status/popup entry points have been removed. Unrelated fzf features remain.
+The legacy `agent-task actions-status` command prints the open action count for the
+selected workspace. The interactive `actions` command has been removed.
 Existing user tmux configuration is not modified automatically.
 
 The dotfiles tmux **prefix+a** entry point opens its Action Required fzf picker.

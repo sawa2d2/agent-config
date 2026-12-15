@@ -34,7 +34,7 @@ class Completion(unittest.TestCase):
         self.done.write_text('# Done\n')
         self.bin = self.base / 'bin'
         self.bin.mkdir()
-        self.env = dict(os.environ, HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
+        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
                         AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace), DONE_FILE=str(self.done),
                         PATH=str(self.bin) + os.pathsep + str(ROOT / 'bin') + os.pathsep + os.environ['PATH'],
                         AGENT_CONFIG_ACP_WORKER_MODEL='codex', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
@@ -792,6 +792,21 @@ git('branch', '-D', branch)
         self.assertEqual(json.loads(path.read_text())['finalized']['commit'], self.git('rev-parse', 'main'))
         self.assertEqual(self.done.read_text().count('agent-task:' + task['id']), 1)
         self.assertNotIn(task['id'], self.plan.read_text())
+
+    def test_workspace_registration(self):
+        custom = self.base / 'selected workspace'
+        custom.mkdir()
+        self.plan = self.plan.rename(custom / 'plan.md')
+        self.env['PLAN_WORKSPACE'] = str(custom)
+        del self.env['DONE_FILE']
+        for destination in (custom / 'done.md', self.done):
+            if destination == self.done:
+                self.env['DONE_FILE'] = str(self.done)
+            _, data = self.selected()
+            record = self.base / 'state/agent-config/plan-tasks' / (data['id'] + '.json')
+            saved = json.loads(record.read_text())
+            self.assertEqual(saved['source'], str(self.plan))
+            self.assertEqual(saved['done'], str(destination))
 
     def test_default_registration_and_pending_history_migration(self):
         self.env.pop('DONE_FILE')

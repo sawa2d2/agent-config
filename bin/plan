@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_target import read_view, path_inventory
-from agent_cockpit import plan_text, plan_add
+from agent_cockpit import plan_text, plan_add, workspace
 import worker_log
 import planner_cleanup
 
@@ -80,7 +80,9 @@ def main():
         description="Open or inspect a Markdown plan.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Paths:
-  The cockpit plan is $HOME/cockpit-workspace/plan.md.
+  PLAN_WORKSPACE selects the cockpit directory (absolute path or ~/, default ~/cockpit-workspace).
+  The cockpit plan is plan.md in that directory. Completion history defaults to done.md
+  in the same directory. DONE_FILE overrides the history destination.
   PLAN_FILE overrides the plan for show, path, read, inventory and add.
   Launching always uses the cockpit plan: a different PLAN_FILE is rejected,
   unless both paths resolve to the same symlink target. Unset PLAN_FILE
@@ -89,10 +91,10 @@ def main():
 Cockpit setup (run these yourself; plan does not perform setup):
   Put agent-config's plan and agent-task on PATH and have Neovim with CodeCompanion.nvim
   available. tmux is not required just to edit the plan.
-  To use an existing cloud note, create a symlink in the cockpit workspace:
-    workspace="$HOME/cockpit-workspace"
-    mkdir -p "$workspace"
-    ln -s /path/to/existing/cloud/plan.md "$workspace/plan.md"
+  To use an existing cloud note in a custom workspace:
+    export PLAN_WORKSPACE="$HOME/my-plans"
+    mkdir -p "$PLAN_WORKSPACE"
+    ln -s /path/to/existing/cloud/plan.md "$PLAN_WORKSPACE/plan.md"
   Use an unused destination for ln -s; keep the existing note in place.
   plan invokes agent-task edit, which opens Neovim with an internal
   CodeCompanion.nvim side chat. agent-config owns chat setup and selection
@@ -123,10 +125,9 @@ Cockpit setup (run these yourself; plan does not perform setup):
         parser.error("--web requires launching the cockpit")
     if args.no_llm and args.command is not None:
         parser.error("--no-llm requires launching plan without a subcommand")
-    workspace = Path.home() / "cockpit-workspace"
-    cockpit_plan = workspace / "plan.md"
-    plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
     try:
+        cockpit_plan = workspace() / "plan.md"
+        plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
         if args.command == "worker-log":
             return print_worker_logs(args.task_id)
         elif args.command == "show":

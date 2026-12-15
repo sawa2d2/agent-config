@@ -15,6 +15,8 @@ import re
 import subprocess
 import uuid
 
+from agent_cockpit import workspace
+
 ITEM = re.compile(r"^- (?:\[ \] |(?!\[[xX]\] ))")
 MARKER = re.compile(r" <!-- agent-task:([0-9a-f]{32}) -->$")
 
@@ -96,11 +98,11 @@ def timestamp():
 
 def done_path():
     # DONE_FILE remains an explicit override, including isolated test notes.
-    return Path(os.environ.get('DONE_FILE', str(Path.home() / 'cockpit-workspace/done.md'))).resolve()
+    path = Path(os.environ['DONE_FILE']) if 'DONE_FILE' in os.environ else workspace() / 'done.md'
+    return path.resolve()
 
 
 def manual_prepare(request):
-    from agent_cockpit import workspace
     from agent_target import scopes
     task = selection(request, workspace(), scopes(request['lines'])[3])
     if not isinstance(task, dict):

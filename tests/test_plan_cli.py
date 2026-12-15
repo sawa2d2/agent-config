@@ -21,7 +21,7 @@ class PlanCLI(unittest.TestCase):
         self.workspace.mkdir()
         self.plan = self.workspace / 'plan.md'
         self.done = self.base / 'done.md'
-        self.env = dict(os.environ, HOME=str(self.base), PLAN_FILE=str(self.plan),
+        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), PLAN_FILE=str(self.plan),
                         XDG_STATE_HOME=str(self.base / "state"),
                         DONE_FILE=str(self.done), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace),
                         PATH=str(self.base) + os.pathsep + os.environ['PATH'])
@@ -41,6 +41,22 @@ class PlanCLI(unittest.TestCase):
         self.assertEqual(self.plan.read_text(), '# Plan\n')
         self.env['PLAN_FILE'] = str(self.base / 'different.md')
         self.assertNotEqual(self.call().returncode, 0)
+
+    def test_workspace_path_and_launch_validation(self):
+        del self.env['PLAN_FILE']
+        self.env['PLAN_WORKSPACE'] = ''
+        self.assertEqual(self.call('path').stdout.strip(), str(self.plan))
+        self.env['PLAN_WORKSPACE'] = '~/custom workspace'
+        custom = self.base / 'custom workspace'
+        self.assertEqual(self.call('path').stdout.strip(), str(custom / 'plan.md'))
+        custom.mkdir()
+        self.plan.write_text('# Linked plan\n')
+        (custom / 'plan.md').symlink_to(self.plan)
+        self.env['PLAN_FILE'] = str(self.plan)
+        self.assertEqual(self.call().returncode, 0)
+        self.env['PLAN_FILE'] = str(self.base / 'other.md')
+        self.assertEqual(self.call('path').stdout.strip(), self.env['PLAN_FILE'])
+        self.assertIn('differs from cockpit plan', self.call().stderr)
 
     def test_show_and_path_allow_override_without_writing(self):
         other = self.base / 'other.md'
