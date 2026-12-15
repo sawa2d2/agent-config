@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Duplicate plan launches, using real concurrent owners and isolated UI commands."""
+import http.client
 import json
 import os
 import pty
+import shlex
 import shutil
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -211,6 +214,91 @@ elif os.environ.get('SWITCH_FAILURE'):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
         self.assertEqual(len(set((self.base / 'sockets').read_text().splitlines())), 2)
+
+    def test_web_collision_on_private_tmux_server(self):
+        for tool in ('tmux', 'nvim'):
+            if not shutil.which(tool):
+                self.skipTest(tool + ' is unavailable')
+        env = dict(PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'],
+                   HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
+                   TERM='xterm-256color', SHELL='/bin/sh')
+        tmux = ['tmux', '-f', '/dev/null', '-S', str(self.base / 'private.sock')]
+
+        def launch(session, port, home=None):
+            command = shlex.join(['plan', '--web', '--port', str(port), '--no-llm'])
+            if home:
+                command = shlex.join(['env', 'HOME=' + str(home)]) + ' ' + command
+            subprocess.run(tmux + ['new-session', '-d', '-s', session,
+                           f'{command} 2>{session}.err; code=$?; '
+                           f'tmux capture-pane -p -t "$TMUX_PANE" >{session}.out; echo $code >{session}.exit'],
+                           cwd=self.base, env=env, check=True)
+
+        def wait(check, session):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                result = check()
+                if result:
+                    return result
+                if (self.base / (session + '.exit')).exists():
+                    break
+                time.sleep(.05)
+            output = self.base / (session + '.out')
+            self.fail(session + ': ' + (self.base / (session + '.err')).read_text()
+                      + (output.read_text() if output.exists() else ''))
+
+        def editor(session):
+            pane = subprocess.check_output(tmux + ['display-message', '-p', '-t', session,
+                                           '#{pane_id}'], env=env, text=True).strip()
+            for lock in (self.base / 'state/agent-config/cockpit').glob('*.lock'):
+                try:
+                    record = json.loads(lock.read_text())
+                except json.JSONDecodeError:
+                    continue
+                if record['pane'] == pane and Path(record['server']).is_socket():
+                    result = subprocess.run(['nvim', '--server', record['server'], '--remote-expr',
+                                             'expand("%:p")'], capture_output=True, env=env, text=True)
+                    if result.returncode == 0 and Path(result.stdout.strip()).resolve() == self.plan:
+                        return record
+
+        def page(port):
+            connection = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            try:
+                connection.request('GET', '/')
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return response.read()
+            finally:
+                connection.close()
+
+        launch('first', 0)
+        self.addCleanup(lambda: subprocess.run(tmux + ['kill-server'], env=env, capture_output=True))
+        first = wait(lambda: editor('first'), 'first')
+        bind, port = first['web']
+        self.assertEqual(bind, '127.0.0.1')
+        self.assertGreater(port, 0)
+        original = page(port)
+        other_home = self.base / 'other'
+        other_workspace = other_home / 'cockpit-workspace'
+        other_workspace.mkdir(parents=True)
+        launch('other_plan', port, other_home)
+        wait(lambda: (self.base / 'other_plan.exit').exists(), 'other_plan')
+        self.assertNotEqual((self.base / 'other_plan.exit').read_text().strip(), '0')
+        self.assertIn('Address already in use', (self.base / 'other_plan.out').read_text())
+        (other_workspace / 'plan.md').unlink()
+        (other_workspace / 'plan.md').symlink_to(self.plan)
+        launch('second', port, other_home)
+        second = wait(lambda: editor('second'), 'second')
+        self.assertNotEqual(first['server'], second['server'])
+        self.assertFalse(second['web'])
+        self.assertEqual((self.base / 'second.err').read_text().count('Plan Web is already listening'), 1)
+        self.assertEqual(page(port), original)
+        with socket.socket() as foreign:
+            foreign.bind(('127.0.0.1', 0))
+            foreign.listen()
+            launch('foreign', foreign.getsockname()[1])
+            wait(lambda: (self.base / 'foreign.exit').exists(), 'foreign')
+            self.assertNotEqual((self.base / 'foreign.exit').read_text().strip(), '0')
+            self.assertIn('Address already in use', (self.base / 'foreign.out').read_text())
 
     def test_switch_failure_is_reported_without_editor(self):
         self.start_owner()

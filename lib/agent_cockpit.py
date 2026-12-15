@@ -1,4 +1,5 @@
 """Plan workspace, deterministic routing and reviewed CodeCompanion payloads."""
+import errno
 import fcntl
 import hashlib
 import json
@@ -287,6 +288,23 @@ def send(task, completion=None):
                                     ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))
 
 
+def has_web_owner(state, own_lock, source, bind, port):
+    for path in state.glob('*.lock'):
+        if path == own_lock:
+            continue
+        with path.open('r') as candidate:
+            try:
+                fcntl.flock(candidate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                try:
+                    record = json.load(candidate)
+                except json.JSONDecodeError:
+                    continue  # Owner has not published its launch yet.
+                if record.get('source') == source and record.get('web') == [bind, port]:
+                    return True
+    return False
+
+
 def edit(no_llm=False, web=None):
     home = workspace()
     note = home / "plan.md"
@@ -314,6 +332,8 @@ def edit(no_llm=False, web=None):
             if web and not running.get("web"):
                 raise ValueError("The owning cockpit is already open without --web")
             return existing_pane(running, session)
+        owner.seek(0)
+        owner.truncate()
         if session is not None:
             # A live owner may have moved panes since taking its session lock.
             # Inspect only held locks on this server; stale records do not own UI.
@@ -347,16 +367,24 @@ def edit(no_llm=False, web=None):
                 stream.write("# Plan\n\n")
         if not note.is_file():
             raise ValueError(f"plan.md is not a file: {note}")
-        owner.seek(0)
-        owner.truncate()
         server = str(state / (identity[:16] + ".sock"))
-        json.dump(dict(running, source=str(note.resolve()), server=server, web=bool(web)), owner)
-        owner.flush()
-        # Keep the lock for the editor's lifetime; process exit releases it.
+        source = str(note.resolve())
+        host = None
         if web:
             import plan_web_server
             import threading
-            host = plan_web_server.Server(web.bind, web.port, web.host, home)
+            try:
+                host = plan_web_server.Server(web.bind, web.port, web.host, home)
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or not has_web_owner(
+                        state, Path(owner.name), source, web.bind, web.port):
+                    raise
+                print(f"Warning: Plan Web is already listening on {web.bind}:{web.port} "
+                      "for this plan; opening the editor only.", file=sys.stderr)
+        json.dump(dict(running, source=source, server=server,
+                       web=host.server_address if host else False), owner)
+        owner.flush()
+        if host:
             host.editor = server
             plan_web_server.announce(host)
             thread = threading.Thread(target=host.serve_forever, daemon=True)
