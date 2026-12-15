@@ -1,5 +1,5 @@
 ---
-name: gbatch-watch
+name: gbatch-watch-skill
 description: Create disposable integration worktrees and rebuild or watch the fixed seen branch with git seen.
 ---
 

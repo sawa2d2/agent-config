@@ -141,7 +141,7 @@ it is not blanket authorization to implement or delegate every idea.
 
 
 def workspace():
-    return directory(os.environ.get("PLAN_WORKSPACE") or "~/cockpit-workspace")
+    return directory(os.environ.get("COCKPIT_WORKSPACE") or "~/cockpit-workspace")
 
 
 def directory(raw):

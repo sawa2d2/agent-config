@@ -127,7 +127,7 @@ Use `codex -c tui.animations=true` to explicitly restore animations for a run.
 
 Installed by `./install` (`scripts/`):
 
-- Skills from `deploy/skills/` (`a`, `delegate`, `handoff`, `takeover`, `backlog`, `loop`, `tweak`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
+- Skills from `deploy/skills/` (`delegate`, `handoff`, `takeover`, `backlog`, `loop`, `tweak`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
 - Agent settings and themes (`install-claude-settings`, `install-bob-settings`, `install-bob-theme`, `install-codex-theme`, `install-codex-compaction`, `install-codex-subagent-model`).
   Bob task cost is unlimited by default (`session.maxCost: 0`). The next normal
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
@@ -655,9 +655,10 @@ fields are preserved; an explicit policy choice is left byte-for-byte intact.
 When adding the default, YAML comments/formatting may change. Invalid YAML,
 duplicate keys or a non-mapping policy fail before replacing that Codex copy.
 Bob/Claude copies and upstream sources are unchanged by the conversion.
-The explicitly invoked `$loop` skill replaces `autonomous-development`. After
-an authorized reinstall, remove the old installed skill only if its
-`.agent-config-managed` marker confirms agent-config ownership.
+The explicitly invoked `$loop` skill replaces `autonomous-development`. On the next
+install, the installer removes copies of `a` and `autonomous-development`
+marked with `.agent-config-managed` from the Bob, Claude and Codex skill
+directories. Unmanaged copies are preserved.
 Managed installed skills need a separate authorized reinstall to receive it;
 repository changes alone do not rewrite real user settings. This does not
 guarantee removal of skill metadata from the initial model context.

@@ -21,7 +21,7 @@ class PlanCLI(unittest.TestCase):
         self.workspace.mkdir()
         self.plan = self.workspace / 'plan.md'
         self.done = self.base / 'done.md'
-        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), PLAN_FILE=str(self.plan),
+        self.env = dict(os.environ, COCKPIT_WORKSPACE='', HOME=str(self.base), PLAN_FILE=str(self.plan),
                         XDG_STATE_HOME=str(self.base / "state"),
                         DONE_FILE=str(self.done), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace),
                         PATH=str(self.base) + os.pathsep + os.environ['PATH'])
@@ -44,9 +44,9 @@ class PlanCLI(unittest.TestCase):
 
     def test_workspace_path_and_launch_validation(self):
         del self.env['PLAN_FILE']
-        self.env['PLAN_WORKSPACE'] = ''
+        self.env['PLAN_WORKSPACE'] = '~/legacy'
         self.assertEqual(self.call('path').stdout.strip(), str(self.plan))
-        self.env['PLAN_WORKSPACE'] = '~/custom workspace'
+        self.env['COCKPIT_WORKSPACE'] = '~/custom workspace'
         custom = self.base / 'custom workspace'
         self.assertEqual(self.call('path').stdout.strip(), str(custom / 'plan.md'))
         custom.mkdir()

@@ -108,6 +108,17 @@ if [[ -L "$stale" ]] && is_managed_source "$(readlink "$stale")" deploy/codex/ru
   printf 'Removed: %s\n' "$stale"
 fi
 
+# install-skill creates marked directories. Leave user copies and links in place.
+for target in "$HOME/.bob/skills" "$HOME/.claude/skills" "${CODEX_HOME:-$HOME/.codex}/skills"; do
+  for name in a autonomous-development; do
+    stale="$target/$name"
+    if [[ ! -L "$stale" && -f "$stale/.agent-config-managed" ]]; then
+      rm -rf -- "$stale"
+      printf 'Removed: %s\n' "$stale"
+    fi
+  done
+done
+
 # Skills authored in this repository; install-tools adds upstream skills.
 for source in "$repo_dir/deploy/skills"/*/; do
   [[ -f "$source/SKILL.md" ]] || continue

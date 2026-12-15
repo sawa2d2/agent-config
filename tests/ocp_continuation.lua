@@ -424,7 +424,7 @@ return function(chat, native_notify)
   -- text. Fake ACP cannot establish a model-semantic fix.
   json(record, { id = task, completed = true })
   local question = 'Can another tab attach to the existing plan?'
-  local skill = table.concat(vim.fn.readfile(vim.env.TASK_ROOT .. '/deploy/skills/a/SKILL.md'), '\n')
+  local skill = table.concat(vim.fn.readfile(vim.env.TASK_ROOT .. '/tests/fixtures/legacy-a/SKILL.md'), '\n')
   local entry = { prompt = question, adapter = chat.adapter, session = chat.acp_connection.session_id, state = 'Queued' }
   entry.content = question .. '\n<skill>\n' .. skill .. '\n</skill>\n' .. continuation.selection(chat, entry, question)
   local function assert_research_permit(content)

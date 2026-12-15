@@ -163,15 +163,16 @@ See [the short sample](markdown-delegation-sample.md). No configuration block
 is needed for a conversation. Optional `path` sets the eventual worker's
 working directory; the orchestration agent stays in the cockpit.
 
-The workspace defaults to `~/cockpit-workspace` when `PLAN_WORKSPACE` is unset or empty.
-Set it to an absolute path or a path beginning with `~/`. Export it in shells running
+Set `COCKPIT_WORKSPACE` to select the workspace. When it is unset or empty,
+the workspace defaults to `~/cockpit-workspace`. Use an absolute path or a path
+beginning with `~/`. Export the variable in shells running
 `plan` and `agent-task` to use the same plan, completion history and Action Required status.
 For example, to use an existing cloud note in a custom workspace:
 
 ```bash
-export PLAN_WORKSPACE="$HOME/my-plans"
-mkdir -p "$PLAN_WORKSPACE"
-ln -s "/absolute/cloud/path/my-plan.md" "$PLAN_WORKSPACE/plan.md"
+export COCKPIT_WORKSPACE="$HOME/my-plans"
+mkdir -p "$COCKPIT_WORKSPACE"
+ln -s "/absolute/cloud/path/my-plan.md" "$COCKPIT_WORKSPACE/plan.md"
 plan
 ```
 

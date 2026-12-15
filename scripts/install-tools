@@ -50,7 +50,7 @@ install_skill "$tmp/drawio-mcp/plugins/claude-code/skills/drawio" drawio
 # The rest get disable-model-invocation: their descriptions ("You MUST use this
 # before any creative work") sit in every session's skill list and push heavy
 # process over the global instructions' simplicity rules. They stay available
-# by name (/brainstorming) and through autonomous-development.
+# by name (/brainstorming) and through the loop skill.
 meta_skills=(using-superpowers diagnosing-superpowers)
 for source in "$tmp/superpowers/skills/"*; do
   [[ -f "$source/SKILL.md" ]] || continue

@@ -19,7 +19,7 @@ class Status(unittest.TestCase):
         self.state = self.base / 'state'
         self.origins = self.state / 'nvim/agent-config/cockpit/origins'
         # No external programs (fzf, editor, tmux or model) are available.
-        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.state),
+        self.env = dict(os.environ, COCKPIT_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.state),
                         NVIM_APPNAME='nvim', AGENT_CONFIG_OCP_ORIGINS='', PATH='')
 
     def run_status(self):
@@ -72,7 +72,7 @@ class Status(unittest.TestCase):
         self.add_action(other, 8)
         before = {p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}
         self.assert_status('● 4\n')
-        self.env['PLAN_WORKSPACE'] = str(self.base / 'other-workspace')
+        self.env['COCKPIT_WORKSPACE'] = str(self.base / 'other-workspace')
         self.assert_status('● 1\n')
         self.assertEqual({p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}, before)
 

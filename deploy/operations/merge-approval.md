@@ -32,6 +32,6 @@ GFINISH_TEST_EXECUTABLE=/absolute/path/to/gfinish node tests/test_bob_approval_r
 
 The fixture runs Bob's clear, Enter, skill expansion, submission and command-hook
 code. Authentication, storage and model execution are outside the fixture.
-After clearing, `A` reaches the hook literally. Bob expands `$a` before the hook.
+After clearing, `A` reaches the hook literally. With the legacy skill fixture, Bob expands `$a` before the hook.
 With hooks disabled, even `A` produces no marker. The temporary repository has
 no remote so a valid grant can pass the approval gate without completing a merge.

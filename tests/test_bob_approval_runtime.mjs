@@ -71,7 +71,7 @@ try {
       return state = { rootTaskId: 'after-clear', rootTask: cleared, currentTask: cleared };
     },
   });
-  const skill = fs.readFileSync(join(root, 'deploy/skills/a/SKILL.md'), 'utf8');
+  const skill = fs.readFileSync(join(root, 'tests/fixtures/legacy-a/SKILL.md'), 'utf8');
   const session = Object.assign(new YOr(), {
     currentMode: { id: 'agent' }, activeTaskState: state,
     cliRunContext: { taskManager: manager, harness: {}, config: { directory: wt, userConfig: { values: { session: {} } } }, runtime: { getSkills: () => [

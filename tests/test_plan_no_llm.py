@@ -32,10 +32,10 @@ class NoModel(unittest.TestCase):
             env = dict(os.environ, HOME=str(base), XDG_STATE_HOME=str(base / 'state'),
                        EXPECTED_PLAN=str(workspace / 'plan.md'), TASK_ROOT=str(ROOT),
                        PATH=str(base) + os.pathsep + str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
-            for key in ('TMUX', 'TMUX_PANE', 'PLAN_FILE', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'PLAN_WORKSPACE'):
+            for key in ('TMUX', 'TMUX_PANE', 'PLAN_FILE', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'COCKPIT_WORKSPACE'):
                 env.pop(key, None)
             if selected:
-                env['PLAN_WORKSPACE'] = '~/' + selected
+                env['COCKPIT_WORKSPACE'] = '~/' + selected
             result = subprocess.run([str(ROOT / 'bin/plan'), '--no-llm'], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

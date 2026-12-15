@@ -4,7 +4,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/home"
-unset CODEX_HOME
+unset CODEX_HOME XDG_STATE_HOME XDG_CONFIG_HOME
 mkdir -p "$HOME"
 
 python3 "$root/tests/task_editor_test.py"
@@ -51,17 +51,20 @@ git -C "$package" push -qu origin HEAD
 # remain copies until reinstall. An old a skill must still find the procedure.
 mkdir -p "$HOME/.local/share/agent-config"
 ln -s "$package/deploy/operations" "$HOME/.local/share/agent-config/operations"
-python3 - "$HOME" "$package" <<'PYTHON'
+python3 - "$HOME" "$root" <<'PYTHON'
 import pathlib, re, sys
-home, package = map(pathlib.Path, sys.argv[1:])
+home, root = map(pathlib.Path, sys.argv[1:])
 canonical = home / '.local/share/agent-config/operations/merge-approval.md'
 assert canonical.is_file(), 'neutral merge procedure missing from distribution'
 for agent in ('.bob', '.claude', '.codex'):
     skill = home / agent / 'skills/a'
     skill.mkdir(parents=True)
-    old = (package / 'deploy/skills/a/SKILL.md').read_text().replace('merge-approval.md', 'codex-git.md')
+    old = (root / 'tests/fixtures/legacy-a/SKILL.md').read_text()
     (skill / 'SKILL.md').write_text(old)
     (skill / '.agent-config-managed').touch()
+    retired = skill.parent / 'autonomous-development'
+    retired.mkdir()
+    (retired / '.agent-config-managed').touch()
     reference, = re.findall(r'`\$HOME/([^`]+\.md)`', old)
     compatibility = home / reference
     assert compatibility.is_file(), 'deployed old a skill reference broken'
@@ -73,17 +76,24 @@ PYTHON
 mkdir -p "$HOME/.codex"
 ln -s "$package/deploy/AGENTS.md" "$HOME/.codex/AGENTS.md"
 "${INSTALL_TEST_BASH:-bash}" "$package/install" > /dev/null
+for agent in .bob .claude .codex; do
+  for skill in a autonomous-development; do
+    dest="$HOME/$agent/skills/$skill"
+    [[ ! -e "$dest" && ! -L "$dest" ]] || { echo "Retired skill remains: $dest" >&2; exit 1; }
+    mkdir "$dest"
+    printf 'user-owned %s\n' "$dest" > "$dest/SKILL.md"
+  done
+  cmp "$root/deploy/skills/backlog/SKILL.md" "$HOME/$agent/skills/backlog/SKILL.md"
+  [[ -f "$HOME/$agent/skills/backlog/.agent-config-managed" ]]
+done
+"${INSTALL_TEST_BASH:-bash}" "$package/install" --force > /dev/null
 "${INSTALL_TEST_BASH:-bash}" "$package/install" > /dev/null
 for agent in .bob .claude .codex; do
-  for skill in backlog a; do
-    cmp "$root/deploy/skills/$skill/SKILL.md" "$HOME/$agent/skills/$skill/SKILL.md"
-    [[ -f "$HOME/$agent/skills/$skill/.agent-config-managed" ]]
-    if [[ "$skill" == a ]]; then
-      grep -q 'operations/merge-approval.md' "$HOME/$agent/skills/$skill/SKILL.md"
-    fi
+  for skill in a autonomous-development; do
+    dest="$HOME/$agent/skills/$skill"
+    [[ $(cat "$dest/SKILL.md") == "user-owned $dest" && ! -e "$dest/.agent-config-managed" ]]
   done
 done
-cmp "$root/deploy/skills/a/agents/openai.yaml" "$HOME/.codex/skills/a/agents/openai.yaml"
 cmp "$root/deploy/AGENTS.md" "$HOME/.bob/rules/agent-config.md"
 cmp "$root/deploy/AGENTS.md" "$HOME/.claude/CLAUDE.md"
 cmp "$root/deploy/codex/AGENTS.md" "$HOME/.codex/AGENTS.md"

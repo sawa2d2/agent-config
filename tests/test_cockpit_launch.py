@@ -26,7 +26,7 @@ class Launch(unittest.TestCase):
         self.plan = self.workspace / 'plan.md'
         self.plan.write_text('# Unchanged plan\n')
         (self.base / 'agent-task').symlink_to(ROOT / 'bin/agent-task')
-        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
+        self.env = dict(os.environ, COCKPIT_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
                         AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace),
                         PATH=str(self.base) + os.pathsep + os.environ['PATH'],
                         TMUX='/isolated/socket,123,0', TMUX_PANE='%17', TEST_BASE=str(self.base))
@@ -158,11 +158,11 @@ elif os.environ.get('SWITCH_FAILURE'):
         alias = self.base / 'alias'
         alias.mkdir()
         (alias / 'plan.md').symlink_to(self.plan)
-        result = self.launch('n\n', PLAN_WORKSPACE=str(alias))
+        result = self.launch('n\n', COCKPIT_WORKSPACE=str(alias))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('[Y/n]', result.stdout)
         other = self.base / 'other'
-        result = self.launch(PLAN_WORKSPACE=str(other))
+        result = self.launch(COCKPIT_WORKSPACE=str(other))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(other.exists(), 'Reusing a pane must not create another workspace')
         self.assertEqual((self.base / 'editors').read_text().splitlines(), [str(self.workspace)])

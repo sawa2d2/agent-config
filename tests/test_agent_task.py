@@ -45,7 +45,7 @@ class Tasks(unittest.TestCase):
         (self.repo / '.gitignore').write_text('scratch/\n')
         self.workspace = self.base / 'cockpit-workspace'
         self.workspace.mkdir()
-        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), PATH=str(self.base) + os.pathsep + os.environ['PATH'],
+        self.env = dict(os.environ, COCKPIT_WORKSPACE='', HOME=str(self.base), PATH=str(self.base) + os.pathsep + os.environ['PATH'],
                         XDG_STATE_HOME=str(self.base / 'state'), AGENT_CONFIG_ACP_WORKER_MODEL='codex',
                         TMUX='fake', TMUX_PANE='%1', TASK_ROOT=str(ROOT), TASK_BASE=str(self.base),
                         TASK_LOG=str(self.base / 'sent'), AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace))
@@ -215,7 +215,7 @@ print('$42 2')
         self.assertEqual(self.good(r)['path'], str(self.workspace))
         self.env['AGENT_CONFIG_DELEGATE_WORKSPACE'] = str(self.base / 'ignored-workspace')
         self.assertEqual(self.good(r)['path'], str(self.base / 'cockpit-workspace'))
-        self.env['PLAN_WORKSPACE'] = str(self.repo)
+        self.env['COCKPIT_WORKSPACE'] = str(self.repo)
         self.assertEqual(self.good(r)['path'], str(self.repo))
 
     def test_exact_character_selection(self):

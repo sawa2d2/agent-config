@@ -34,7 +34,7 @@ class Completion(unittest.TestCase):
         self.done.write_text('# Done\n')
         self.bin = self.base / 'bin'
         self.bin.mkdir()
-        self.env = dict(os.environ, PLAN_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
+        self.env = dict(os.environ, COCKPIT_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
                         AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.workspace), DONE_FILE=str(self.done),
                         PATH=str(self.bin) + os.pathsep + str(ROOT / 'bin') + os.pathsep + os.environ['PATH'],
                         AGENT_CONFIG_ACP_WORKER_MODEL='codex', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
@@ -797,7 +797,7 @@ git('branch', '-D', branch)
         custom = self.base / 'selected workspace'
         custom.mkdir()
         self.plan = self.plan.rename(custom / 'plan.md')
-        self.env['PLAN_WORKSPACE'] = str(custom)
+        self.env['COCKPIT_WORKSPACE'] = str(custom)
         del self.env['DONE_FILE']
         for destination in (custom / 'done.md', self.done):
             if destination == self.done:

@@ -80,7 +80,7 @@ def main():
         description="Open or inspect a Markdown plan.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Paths:
-  PLAN_WORKSPACE selects the cockpit directory (absolute path or ~/, default ~/cockpit-workspace).
+  COCKPIT_WORKSPACE selects the cockpit directory (absolute path or ~/, default ~/cockpit-workspace).
   The cockpit plan is plan.md in that directory. Completion history defaults to done.md
   in the same directory. DONE_FILE overrides the history destination.
   PLAN_FILE overrides the plan for show, path, read, inventory and add.
@@ -92,9 +92,9 @@ Cockpit setup (run these yourself; plan does not perform setup):
   Put agent-config's plan and agent-task on PATH and have Neovim with CodeCompanion.nvim
   available. tmux is not required just to edit the plan.
   To use an existing cloud note in a custom workspace:
-    export PLAN_WORKSPACE="$HOME/my-plans"
-    mkdir -p "$PLAN_WORKSPACE"
-    ln -s /path/to/existing/cloud/plan.md "$PLAN_WORKSPACE/plan.md"
+    export COCKPIT_WORKSPACE="$HOME/my-plans"
+    mkdir -p "$COCKPIT_WORKSPACE"
+    ln -s /path/to/existing/cloud/plan.md "$COCKPIT_WORKSPACE/plan.md"
   Use an unused destination for ln -s; keep the existing note in place.
   plan invokes agent-task edit, which opens Neovim with an internal
   CodeCompanion.nvim side chat. agent-config owns chat setup and selection
