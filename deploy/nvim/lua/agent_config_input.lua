@@ -9,6 +9,10 @@ function M.message(chat)
   return readers[chat]()
 end
 
+function M.has_cleanup_input(chat)
+  return readers[chat](true) ~= nil
+end
+
 function M.clear(chat)
   history_resets[chat]()
   vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { '' })
@@ -25,12 +29,32 @@ function M.attach(chat)
   local live, draft = false, { '' }
   local response = {}
   local restore
+  local rule_rows, snapshot_rule_rows = {}, {}
+  local rendering_context = false
   if chat.parsers then
-    readers[chat] = function()
+    -- Track rows written by the context renderer. User edits can have exactly
+    -- the same text, and the submission parser strips leading Markdown quotes.
+    for _, name in ipairs({ 'add', 'render' }) do
+      local original = chat.context[name]
+      chat.context[name] = function(self, ...)
+        rendering_context = true
+        local ok, result = pcall(original, self, ...)
+        rendering_context = false
+        if not ok then error(result) end
+        return result
+      end
+    end
+    readers[chat] = function(for_cleanup)
       restore()
       if not body then return nil end
       local lines = api.nvim_buf_get_lines(buffer, body, -1, false)
-      lines = require('codecompanion.interactions.chat.helpers').strip_context(lines)
+      if for_cleanup then
+        for i in ipairs(lines) do
+          if rule_rows[body + i - 1] then lines[i] = '' end
+        end
+      else
+        lines = require('codecompanion.interactions.chat.helpers').strip_context(lines)
+      end
       -- Leading whitespace distinguishes Markdown code from approval commands.
       local content = table.concat(lines, '\n'):gsub('%s+$', '')
       return vim.trim(content) ~= '' and { content = content } or nil
@@ -109,6 +133,7 @@ function M.attach(chat)
     local ok, err = pcall(api.nvim_buf_call, buffer, function() vim.cmd('undojoin') end)
     if not ok and not tostring(err):find('E790:', 1, true) then error(err) end
     api.nvim_buf_set_lines(buffer, 0, -1, false, snapshot)
+    rule_rows = snapshot_rule_rows
     vim.bo[buffer].modifiable = modifiable
     trusted = trusted - 1
     highlight()
@@ -159,7 +184,20 @@ function M.attach(chat)
 
   -- on_lines runs under textlock. Keep the last valid contents there, and
   -- restore at the next safe point; never use :undo (it may undo valid input).
-  api.nvim_buf_attach(buffer, false, { on_lines = function()
+  api.nvim_buf_attach(buffer, false, { on_lines = function(_, _, _, first, last, new_last)
+    local remaining = {}
+    for row in pairs(rule_rows) do
+      if row < first then remaining[row] = true
+      elseif row >= last then remaining[row + new_last - last] = true end
+    end
+    rule_rows = remaining
+    if rendering_context then
+      for i, line in ipairs(api.nvim_buf_get_lines(buffer, first, new_last, false)) do
+        if line == chat.context.HEADER or line:match('^> %- <rules>.+</rules>$') then
+          rule_rows[first + i - 1] = true
+        end
+      end
+    end
     if trusted > 0 then return end
     local lines = api.nvim_buf_get_lines(buffer, 0, -1, false)
     local valid = body ~= nil and #lines >= body
@@ -171,6 +209,7 @@ function M.attach(chat)
         chat._cockpit.input_revision = (chat._cockpit.input_revision or 0) + 1
       end
       snapshot = lines
+      snapshot_rule_rows = rule_rows
       pending = false
       if #lines == body then
         -- Deleting the entire draft still needs one empty composition line.
@@ -272,6 +311,7 @@ function M.attach(chat)
       trusted = trusted - 1
       if trusted == 0 and api.nvim_buf_is_valid(buffer) then
         snapshot = api.nvim_buf_get_lines(buffer, 0, -1, false)
+        snapshot_rule_rows = rule_rows
         highlight()
       end
       if not result[1] then error(result[2]) end

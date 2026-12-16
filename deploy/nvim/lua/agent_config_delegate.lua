@@ -154,13 +154,10 @@ end
 -- that would be lost; nil means the layout can close.
 local function live_work(target)
   local cockpit = target._cockpit
-  local message = require('agent_config_input').message(target)
-  local input = message and vim.trim(message.content)
-  if input == '> Context:\n> - <rules>AGENTS.md</rules>' then input = nil end
   if target.current_request or target.tool_orchestrator or cockpit.sending or cockpit.execution
       or cockpit.handoff_staging or cockpit.recovery_pending or #cockpit.queue > 0
       or #(cockpit.cancelled or {}) > 0 or vim.trim(table.concat(cockpit.draft or {}, '\n')) ~= ''
-      or input then
+      or require('agent_config_input').has_cleanup_input(target) then
     return 'unsaved or active work'
   end
   for _, win in ipairs(vim.api.nvim_list_wins()) do

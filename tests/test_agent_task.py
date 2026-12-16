@@ -665,6 +665,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', case) for case in ('finish-success', 'finish-failure', 'finish-protect', 'finish-view', 'finish-last')])
 
     def test_cleanup_planners(self):
+        rules = self.base / '.claude/CLAUDE.md'
+        rules.parent.mkdir()
+        rules.write_text('Fixture rule.\n')
         (self.base / 'plan').symlink_to(ROOT / 'bin/plan')
         self.headless_nvim([('bob', 'finish-cleanup')])
 
@@ -807,7 +810,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                     entry = ['-c', 'lua local ok, err = xpcall(function() dofile(' + json.dumps(str(script)) +
                              ') end, debug.traceback); if not ok then vim.api.nvim_err_writeln(err); vim.cmd("cquit") end']
                 result = run_editor(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', *entry],
-                                        env=selected_env,
+                                        cwd=self.repo if scenario == 'finish-cleanup' else None, env=selected_env,
                                         capture_output=True, text=True, timeout=60 if scenario == 'actions' else 30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 if scenario == 'editor-prefix':
@@ -888,7 +891,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                         self.assertCountEqual(loaded, expected)
                     continue
                 if scenario == 'finish-cleanup':
-                    self.assertEqual(methods.count('session/new'), 6)
+                    self.assertEqual(methods.count('session/new'), 7)
                     continue
                 if scenario.startswith('finish-'):
                     self.assertEqual(methods.count('session/new'), 1 if scenario == 'finish-last' else 2)

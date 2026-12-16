@@ -155,7 +155,14 @@ if scenario == 'finish-cleanup' then
   local third, third_identity = opened()
   local drafted, drafted_identity = opened()
   local queued, queued_identity = opened()
-  vim.api.nvim_buf_set_lines(drafted.bufnr, drafted.header_line, -1, false, { 'unsaved draft' })
+  local typed, typed_identity = opened()
+  local body = vim.api.nvim_buf_get_lines(idle.bufnr, idle.header_line, -1, false)
+  local rule = '> - <rules>' .. vim.env.HOME .. '/.claude/CLAUDE.md</rules>'
+  assert(vim.trim(table.concat(body, '\n')) == '> Context:\n' .. rule, vim.inspect(body))
+  -- Paste a verbatim copy of the rendered context into an empty composer.
+  require('agent_config_input').clear(typed)
+  vim.api.nvim_buf_set_lines(typed.bufnr, typed.header_line, -1, false, body)
+  vim.api.nvim_buf_set_lines(drafted.bufnr, -1, -1, false, { '> unsaved draft' })
   local entry = { state = 'Failed', content = 'kept queue entry' }
   table.insert(queued._cockpit.queue, entry)
   local select, seen = vim.ui.select, {}
@@ -174,11 +181,12 @@ if scenario == 'finish-cleanup' then
   end
   vim.api.nvim_set_current_win(chat.ui.winnr)
   keys('<Space>aF')
+  assert(seen[1][idle_identity.session]:find('^candidate'), vim.inspect(seen[1]))
   wait_for(function() return #seen == 5 end)
   vim.ui.select = select
-  assert(seen[1][idle_identity.session]:find('^candidate'), vim.inspect(seen[1]))
   assert(seen[1].all == 'all 4 listed candidates', vim.inspect(seen[1]))
   assert(seen[1][drafted_identity.session]:find('^deferred.*unsaved or active work'), vim.inspect(seen[1]))
+  assert(seen[1][typed_identity.session]:find('^deferred.*unsaved or active work'), vim.inspect(seen[1]))
   assert(seen[1][queued_identity.session]:find('^deferred.*unsaved or active work'), vim.inspect(seen[1]))
   assert(seen[2][idle_identity.session] == nil and seen[2].all == 'all 3 listed candidates', vim.inspect(seen[2]))
   assert(seen[3].all == 'all 3 listed candidates', 'Declined confirmation must not clean anything')
@@ -188,11 +196,12 @@ if scenario == 'finish-cleanup' then
     assert(state.get(cleaned[2]) == 'done', 'Selected candidate must be marked done')
     assert(not vim.api.nvim_tabpage_is_valid(cleaned[1]._cockpit.tab), 'Selected candidate tab must close')
   end
-  for _, kept in ipairs({ { drafted, drafted_identity }, { queued, queued_identity } }) do
+  for _, kept in ipairs({ { drafted, drafted_identity }, { queued, queued_identity }, { typed, typed_identity } }) do
     assert(state.get(kept[2]) == 'active', 'Retained Planner must stay active')
     assert(vim.api.nvim_tabpage_is_valid(kept[1]._cockpit.tab), 'Retained Planner tab must stay open')
   end
-  assert(vim.api.nvim_buf_get_lines(drafted.bufnr, drafted.header_line, -1, false)[1] == 'unsaved draft')
+  assert(vim.api.nvim_buf_get_lines(drafted.bufnr, -2, -1, false)[1] == '> unsaved draft')
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(typed.bufnr, typed.header_line, -1, false), body))
   assert(queued._cockpit.queue[1] == entry)
   assert(table.concat(messages, '\n'):find('Planner retained: open tab: unsaved or active work', 1, true))
   queued._cockpit.queue = {}
