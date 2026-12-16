@@ -887,8 +887,13 @@ python3 tests/test_agent_task.py Tasks.test_action_required -q
 
 Use the [Plan Web HTTP UI](#standalone-plan-web-http-ui) or its local
 `agent-task action-web --workspace ABSOLUTE_WORKSPACE` JSON interface.
-The legacy `agent-task actions-status` command prints the open action count for the
-selected workspace. The interactive `actions` command has been removed.
+The legacy `agent-task actions-status` command prints a tmux badge with the
+total visible Action Required count for the workspaces listed in
+`AGENT_CONFIG_ACTIONS_WORKSPACES`. Set it in the badge command's environment
+to colon-separated absolute paths, for example
+`AGENT_CONFIG_ACTIONS_WORKSPACES=/work/a:/work/b`. Each workspace counts once,
+including durable entries and live prompts from its connected cockpit. An unset
+or empty list, or a total count of zero, produces no output. The interactive `actions` command has been removed.
 Existing user tmux configuration is not modified automatically.
 
 The dotfiles tmux **prefix+a** entry point opens its Action Required fzf picker.

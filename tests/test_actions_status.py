@@ -3,10 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+
+import test_action_web
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,6 +23,7 @@ class Status(unittest.TestCase):
         self.origins = self.state / 'nvim/agent-config/cockpit/origins'
         # No external programs (fzf, editor, tmux or model) are available.
         self.env = dict(os.environ, COCKPIT_WORKSPACE='', HOME=str(self.base), XDG_STATE_HOME=str(self.state),
+                        AGENT_CONFIG_ACTIONS_WORKSPACES=str(self.base / 'cockpit-workspace'),
                         NVIM_APPNAME='nvim', AGENT_CONFIG_OCP_ORIGINS='', PATH='')
 
     def run_status(self):
@@ -72,8 +76,13 @@ class Status(unittest.TestCase):
         self.add_action(other, 8)
         before = {p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}
         self.assert_status('● 4\n')
+        self.env.pop('AGENT_CONFIG_ACTIONS_WORKSPACES')
+        self.assert_status('')
+        self.env['AGENT_CONFIG_ACTIONS_WORKSPACES'] = ':'.join(str(self.base / name) for name in
+            ('cockpit-workspace', 'other-workspace', 'cockpit-workspace'))
+        self.assert_status('● 5\n')
         self.env['COCKPIT_WORKSPACE'] = str(self.base / 'other-workspace')
-        self.assert_status('● 1\n')
+        self.assert_status('● 5\n')
         self.assertEqual({p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}, before)
 
     @unittest.skipIf(os.geteuid() == 0, 'Root bypasses directory permissions')
@@ -100,6 +109,44 @@ class Status(unittest.TestCase):
         result = self.run_status()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Expecting', result.stdout + result.stderr)
+
+
+class CockpitBadge(test_action_web.Cockpit):
+    def exercise_prompts(self, base, env, tmux, wait, rpc, web, submit):
+        live_workspace = base / 'cockpit-workspace'
+        other = base / 'other'
+        other.mkdir()
+        origin = Path(env['AGENT_CONFIG_OCP_ORIGINS']) / 'other.json'
+        origin.write_text(json.dumps(dict(workspace=str(other), adapter='codex', session='other')))
+
+        def action(**request):
+            return json.loads(subprocess.check_output([ROOT / 'bin/agent-task', 'action'],
+                input=json.dumps(dict(request, origin=str(origin))), text=True, env=env))
+
+        def badges(*configured):
+            output = base / 'badge'
+            values = []
+            for workspace in (live_workspace, other):
+                command = ['env', 'HOME='+str(base), 'XDG_STATE_HOME='+env['XDG_STATE_HOME'],
+                           'AGENT_CONFIG_ACTIONS_WORKSPACES='+':'.join(map(str, configured)),
+                           'COCKPIT_WORKSPACE='+str(workspace), 'AGENT_CONFIG_OCP_ORIGINS='+str(origin.parent),
+                           str(ROOT / 'bin/agent-task'), 'actions-status']
+                tmux('run-shell', shlex.join(command) + ' > ' + shlex.quote(str(output)))
+                values.append(output.read_text())
+            return values
+
+        decision = action(op='set', category='decision', title='Choose', request='Pick one')
+        rpc('luaeval(' + json.dumps(
+            "require('codecompanion.interactions.chat.helpers.question_prompt').ask(action_web_targets[1], "
+            "{index=1,total=1,question={question='Format?',options={{label='CSV'}}},callback=function() end})") + ')')
+        prompt, = web(op='list')['items']
+        self.assertEqual(badges(), ['', ''])
+        self.assertEqual(badges(other), ['● 1\n', '● 1\n'])
+        self.assertEqual(badges(live_workspace), ['● 1\n', '● 1\n'])
+        self.assertEqual(badges(live_workspace, other), ['● 2\n', '● 2\n'])
+        self.assertEqual(submit(prompt, 'candidate', 'CSV'), dict(ok=True))
+        action(op='resolve', id=decision['id'], resolution='Handled')
+        self.assertEqual(badges(live_workspace, other), ['', ''])
 
 
 if __name__ == '__main__':

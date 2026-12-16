@@ -20,7 +20,8 @@ class Prompts(fixture.Cockpit):
 
         def status():
             return subprocess.check_output([fixture.ROOT/'bin/agent-task', 'actions-status'],
-                                           env=env, text=True).strip()
+                                           env=dict(env, AGENT_CONFIG_ACTIONS_WORKSPACES=str(base/'cockpit-workspace')),
+                                           text=True).strip()
 
         def rows():
             return web(op='list')['items']

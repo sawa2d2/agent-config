@@ -6,7 +6,6 @@ from pathlib import Path
 import subprocess
 
 import cockpit_actions
-from agent_cockpit import workspace
 
 REVALIDATION_FIELDS = ('origin', 'id', 'worker', 'destination', 'category', 'title', 'request',
                        'candidates', 'reply', 'delivery', 'response', 'response_revision', 'execution')
@@ -16,12 +15,16 @@ def clean(value):
     return ' '.join(str(value).split()).translate({n: None for n in range(32)})
 
 
+def visible(item):
+    return item.get('delivery') != 'sent' or (
+        item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))
+
+
 def listing(args, include_sent=False, include_prompts=False):
     items = cockpit_actions.command(dict(op='list', directory=args.origins, workspace=args.workspace))
     if include_prompts:
         items.extend(live_prompts(args))
-    return [item for item in items if include_sent or item.get('delivery') != 'sent' or (
-        item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))]
+    return [item for item in items if include_sent or visible(item)]
 
 
 def live_prompts(args):
@@ -36,6 +39,15 @@ def live_prompts(args):
 def status():
     """Print the legacy tmux badge without opening any action interface."""
     from types import SimpleNamespace
+    workspaces = set()
+    for entry in os.environ.get('AGENT_CONFIG_ACTIONS_WORKSPACES', '').split(os.pathsep):
+        if entry:
+            path = Path(entry)
+            if not path.is_absolute():
+                raise ValueError('AGENT_CONFIG_ACTIONS_WORKSPACES requires absolute paths')
+            workspaces.add(str(path.resolve()))
+    if not workspaces:
+        return 0
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     app = os.environ.get('NVIM_APPNAME') or 'nvim'
     origins = Path(os.environ.get('AGENT_CONFIG_OCP_ORIGINS') or
@@ -44,11 +56,18 @@ def status():
         # Unlike glob, scandir reports inaccessible directories. Only an unused
         # host's absent origins directory means there is nothing to display.
         with os.scandir(origins) as entries:
-            list(entries)
+            paths = [Path(entry.path) for entry in entries if entry.name.endswith('.json')]
     except FileNotFoundError:
         return 0
-    args = SimpleNamespace(origins=str(origins), workspace=str(workspace()))
-    count = len(listing(args, include_prompts=True))
+    count = 0
+    for path in paths:
+        if cockpit_actions.read(path)['workspace'] not in workspaces:
+            continue
+        items = cockpit_actions.command(dict(op='list', origin=str(path)))
+        count += sum(visible(item) for item in items)
+    for workspace in workspaces:
+        args = SimpleNamespace(origins=str(origins), workspace=workspace)
+        count += sum(visible(item) for item in live_prompts(args))
     if count:
         print(f'● {count}')
     return 0
