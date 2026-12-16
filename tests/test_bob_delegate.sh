@@ -75,6 +75,7 @@ task_id=$("$root/bin/agent-backlog" add "Shared fixture")
 printf note | "$root/bin/agent-backlog" save "$task_id"
 note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
+[[ $(cat .seen-branches.txt) == feat/x ]] || fail 'verified branch missing from primary list'
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -Fq "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
 grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
@@ -174,10 +175,13 @@ printf tracked > 'docs with spaces/readme'
 git add 'docs with spaces/readme'
 git -c user.name=t -c user.email=t@t commit -qm docs
 : > "$tmp/tmux.log"
+printf '%s\n' feat/subdir >> .seen-branches.txt
 delegate --worktree-subdir 'docs with spaces' feat/subdir task > /dev/null
+[[ $(grep -Fxc feat/subdir .seen-branches.txt) == 1 ]] || fail 'duplicated existing branch'
 grep -Fq -- "-c $tmp/worktrees/feat/subdir/docs with spaces -P" "$tmp/tmux.log" || fail 'lost worker subdirectory'
 : > "$tmp/tmux.log"
 if delegate --worktree-subdir missing feat/missing-dir task 2>/dev/null; then fail 'accepted missing subdirectory'; fi
+if grep -Fxq feat/missing-dir .seen-branches.txt; then fail 'registered failed delegation'; fi
 if delegate --worktree-subdir ../escape feat/escape task 2>/dev/null; then fail 'accepted escaping subdirectory'; fi
 if delegate --cwd "$tmp/repo" --worktree-subdir docs task 2>/dev/null; then fail 'accepted directory/subdir mix'; fi
 ! grep -Eq '^(new-window|split-window)' "$tmp/tmux.log" || fail 'created pane with invalid subdirectory'

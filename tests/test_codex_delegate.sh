@@ -162,7 +162,10 @@ backlog = str(root / 'bin/agent-backlog')
 note_id = run(backlog, 'add', 'Shared handoff').stdout.strip()
 run(backlog, 'select', note_id)
 note = Path(run(backlog, 'path').stdout.strip())
+seen = primary / '.seen-branches.txt'
+seen.write_bytes(b'feat/handoff-longer')
 call('feat/handoff')
+assert seen.read_bytes() == b'feat/handoff-longer\nfeat/handoff\n'
 first = listing()[0]
 first_argv = json.loads((base / 'codex.args').read_text())
 assert '--model' not in first_argv[:-1]
@@ -288,6 +291,7 @@ assert status(first)['branch_head'] is None
 assert not all(status(first)['reported_commits_on_branch'].values())
 (fake / 'tmux.off').rename(fake / 'tmux')
 
+seen_before = seen.read_bytes()
 # Partial failure retains identifiable state and moved handoff, never cleanup.
 tmux_before = (base / 'tmux.log').read_bytes()
 failed = launch('feat/fail-trust', extra={'FAIL_TRUST': '1'}, ok=False)
@@ -304,6 +308,7 @@ assert run(backlog, 'selected', cwd=failed['worktree']).stdout.strip() == ''
 failed = launch('feat/fail-gwt', extra={'FAIL_GWT': '1'}, ok=False)
 assert failed['launch'] == 'failed' and failed['worktree'] is None
 assert 'fixture worktree creation failed' in failed['launch_error']
+assert seen.read_bytes() == seen_before
 # A prompt whose full worker instructions exceed MAX_ARG_STRLEN is rejected
 # before task state, worktree or window exist.
 before, tmux_before = listing(), (base / 'tmux.log').read_bytes()

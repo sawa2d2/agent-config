@@ -744,8 +744,26 @@ def complete_worker(worker_id, recovery=True, delegate=None):
 def finish(args):
     # Older gfinish has no pre-cleanup hook. Capture feature identity in advance
     # and verify the resulting squash only after its successful return.
+    caller = Path.cwd()
+    records = git('worktree', 'list', '--porcelain', '-z').stdout.split('\0\0')
+    roots = [entry.split('\0', 1)[0][len('worktree '):] for entry in records if entry]
+    primary = roots[0]
+    # Keep -m's value and everything after -- literal, as in gfinish.
+    options = iter(args)
+    target = None
+    for option in options:
+        if option == '--':
+            break
+        if option == '-m':
+            next(options, None)
+        if option == '--worktree':
+            value = next(options, None)
+            if target is not None or value not in roots:
+                raise ValueError('--worktree requires one exact absolute worktree root in this repository')
+            target = value
+    if target is not None:
+        os.chdir(target)
     task_id = finish_binding()
-    primary = git('worktree', 'list', '--porcelain').stdout.splitlines()[0][9:]
     branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
@@ -755,7 +773,7 @@ def finish(args):
         str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)
     evidence = dict(id=task_id, branch=branch, feature=feature, refs=before)
     environment = dict(os.environ, AGENT_TASK_FINISH_CONTEXT=json.dumps(evidence))
-    status = subprocess.run(['gfinish', *args], env=environment).returncode
+    status = subprocess.run(['gfinish', *args], cwd=caller, env=environment).returncode
     os.chdir(primary)
     if status:
         return status

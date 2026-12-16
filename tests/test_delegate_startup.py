@@ -100,10 +100,16 @@ class StartupTests(unittest.TestCase):
                             expected += ['--model', 'sonnet', prompt]
                         with patch('sys.argv', argv), patch('builtins.print'), \
                              patch.object(startup, 'launch_pane', return_value=nullcontext('%9')) as launch, \
+                             patch.object(startup, 'primary_worktree', return_value=Path('/primary')), \
+                             patch.object(startup, 'register_seen_branch') as register, \
                              patch.object(startup, 'verify_process') as verify, \
                              patch.object(startup, 'bob_prompt') as paste:
                             self.assertEqual(startup.main(), 0)
                         launch.assert_called_once_with(['new-window', '-d', '-t', '$7', '-n', 'worker'], '/cwd', expected)
+                        if directory:
+                            register.assert_not_called()
+                        else:
+                            register.assert_called_once_with(Path('/primary'), 'worker')
                         verify.assert_called_once_with('%9', agent)
                         if agent == 'bob':
                             paste.assert_called_once_with('%9', prompt)

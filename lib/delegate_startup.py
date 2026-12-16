@@ -186,6 +186,27 @@ def bob_prompt(pane, prompt):
     pane_alive(pane)
 
 
+def primary_worktree(directory):
+    entries = subprocess.check_output(
+        ['git', 'worktree', 'list', '--porcelain', '-z'], cwd=directory)
+    return Path(os.fsdecode(entries.split(b'\0', 1)[0][len(b'worktree '):]))
+
+
+def register_seen_branch(primary, branch):
+    name = os.fsencode(branch)
+    record = primary / '.seen-branches.txt'
+    if record.is_symlink():
+        raise OSError(f'refusing symlink: {record}')
+    with record.open('a+b') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.seek(0)
+        contents = stream.read()
+        if name not in contents.split(b'\n'):
+            separator = b'\n' if contents and not contents.endswith(b'\n') else b''
+            stream.write(separator + name + b'\n')
+            stream.flush()
+
+
 def worktree_directory(root, subdir):
     relative = Path(subdir)
     if relative.is_absolute() or ".." in relative.parts:
@@ -259,6 +280,12 @@ def main():
         print(f"{label}: startup unconfirmed: {error}; inspect the target pane and working directory. "
               "No automatic retry; inspect the pane before retrying to avoid duplicate agents.", file=sys.stderr)
         return 1
+    if not args.directory:
+        try:
+            register_seen_branch(primary_worktree(args.cwd), args.name)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"{label}: worker started but branch registration failed: {error}", file=sys.stderr)
+            return 1
     return 0
 
 

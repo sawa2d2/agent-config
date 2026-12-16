@@ -23,7 +23,7 @@ import plan_completion
 import worker_notifications
 import worker_log
 import worker_execution
-from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model
+from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
 
 
 def run(*args, cwd=None):
@@ -476,13 +476,17 @@ def launch(args, context):
                 replace(path, candidate)
         else:
             update(context, task_id, launch="verified")
-        print(f"codex-delegate: verified worker startup for {args.branch} (pane {pane}) at {launch_dir}; review --status for progress/results")
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             detail += ": " + error.stderr.strip()
         update(context, task_id, launch="failed", launch_error=detail)
         raise ValueError(f"task {task_id}: partial launch failed: {detail}; inspect --status; retained worktree/window/handoff are not removed. No automatic retry: inspect --status and the pane before retrying to avoid duplicate agents") from error
+    try:
+        register_seen_branch(root, args.branch)
+    except OSError as error:
+        raise ValueError(f"worker {task_id} started but branch registration failed: {error}") from error
+    print(f"codex-delegate: verified worker startup for {args.branch} (pane {pane}) at {launch_dir}; review --status for progress/results")
 
 
 def launch_directory(args):

@@ -1749,6 +1749,75 @@ print(pathlib.Path(os.environ['PR_RESPONSE']).read_text())
         self.assertNotIn(data['id'], self.plan.read_text())
         self.assertIn(data['id'], self.done.read_text())
 
+    @unittest.skipUnless(os.environ.get('REAL_GFINISH'), 'set REAL_GFINISH to the matching dotfiles gfinish')
+    def test_real_external_finish_explicit_worktree(self):
+        (self.bin / 'gfinish').unlink()
+        (self.bin / 'gfinish').symlink_to(os.environ['REAL_GFINISH'])
+        self.real_remote()
+        linked = self.base / 'linked feature'
+        data = self.bound()
+        worker = self.worker(data['id'])
+        worker.write_text(json.dumps(dict(json.loads(worker.read_text()), worktree=str(linked))))
+        self.git('switch', '-q', 'main')
+        self.git('worktree', 'add', '-q', str(linked), 'fix/fixture')
+        seen = self.repo / '.seen-branches.txt'
+        with (self.repo / '.git/info/exclude').open('a') as stream:
+            stream.write('/.seen-branches.txt\n')
+        seen.write_bytes(b'fix/fixture-other\nfix/fixture\n')
+        args = ['finish', '--worktree', str(linked), '-y', '-m', 'targeted squash']
+        self.env['AGENT_APPROVAL_DIR'] = str(self.base / 'missing-approval')
+        denied = self.cli(*args, ok=False)
+        self.assertIn('exactly A', denied.stderr)
+        self.assertIn(str(linked), denied.stderr)
+        self.assertIn(data['id'], self.plan.read_text())
+        self.assertFalse((self.base / 'cleanup.json').exists())
+        self.assertEqual(seen.read_bytes(), b'fix/fixture-other\nfix/fixture\n')
+        # Exercise success in disposable human CLI mode, without issuing an agent grant.
+        self.env.pop('AGENT_APPROVAL_DIR')
+        self.cli(*args)
+        self.assertFalse(linked.exists())
+        self.assertEqual(self.git('rev-parse', 'main'), self.git('rev-parse', 'origin/main'))
+        self.assertEqual(json.loads(worker.read_text())['finalized']['commit'], self.git('rev-parse', 'main'))
+        self.assertEqual(self.done.read_text().count(data['id']), 1)
+        self.assertEqual(seen.read_bytes(), b'fix/fixture-other\n')
+        self.assertEqual(json.loads(worker.read_text())['cleanup'], 'closed')
+
+    def test_finish_explicit_worktree_from_primary(self):
+        primary = self.repo
+        linked = self.base / 'linked feature'
+        self.git('switch', '-q', 'main')
+        self.git('worktree', 'add', '-q', str(linked), 'fix/fixture')
+        self.repo = linked
+        data = self.bound()
+        self.repo = primary
+        command = self.bin / 'gfinish'
+        script = command.read_text().replace("if '--fail' in sys.argv:", """assert sys.argv[1:3] == ['--worktree', os.environ['EXPECTED_TARGET']]
+assert os.getcwd() == os.environ['EXPECTED_PRIMARY']
+os.chdir(sys.argv[2])
+if '--fail' in sys.argv:""")
+        command.write_text(script)
+        self.env.update(EXPECTED_TARGET=str(linked), EXPECTED_PRIMARY=str(primary))
+        self.cli('finish', '--worktree', str(linked), '--fail', ok=False)
+        self.assertIn(data['id'], self.plan.read_text())
+        self.cli('finish', '--worktree', str(linked), '-y')
+        self.assertFalse(linked.exists())
+        self.assertIn(data['id'], self.done.read_text())
+        self.assertNotIn(data['id'], self.plan.read_text())
+
+    def test_finish_rejects_ambiguous_or_foreign_worktree_before_gfinish(self):
+        foreign = self.base / 'foreign'
+        self.git('init', '-q', str(foreign))
+        linked = self.base / 'linked'
+        self.git('worktree', 'add', '-qb', 'topic', str(linked))
+        (linked / 'subdir').mkdir()
+        command = self.bin / 'gfinish'
+        log = self.base / 'called'
+        command.write_text('#!/bin/sh\ntouch ' + shlex.quote(str(log)) + '\nexit 7\n')
+        for args in [[], [str(foreign)], [str(linked / 'subdir')], ['../linked'],
+                     [str(linked), '--worktree', str(foreign)]]:
+            self.cli('finish', '--worktree', *args, ok=False)
+            self.assertFalse(log.exists(), args)
+
     def test_branch_name_can_be_reused_without_inheriting_completed_task(self):
         data = self.bound()
         self.cli('finish', '-y')
