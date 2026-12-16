@@ -148,14 +148,16 @@ The orchestration/delegation instructions accompany a submitted selection only.
 No tmux pane is created to open the editor/chat. tmux is still needed for actual
 downstream delegation or explicit `session` validation.
 
-Inside tmux, one plan editor belongs to each tmux server/session. Running `plan`
-again in that session validates and switches to its existing live pane without
-a y/n prompt, even if a different workspace was requested. Different tmux
-sessions can open separate editors, with separate locks and Neovim sockets.
-A pane moved to another session is not followed from its original session;
-launching from its destination session reuses it. Unavailable owners are reported
-instead of navigating to an unvalidated pane. Outside tmux the canonical-plan singleton is
-unchanged. Each editor still supports independent conversation tabs.
+Inside tmux, each workspace can open its own plan editor in each session, with
+a separate lock and Neovim socket. From two panes in the same directory, run
+`COCKPIT_WORKSPACE="$PWD/a" plan` in one and `COCKPIT_WORKSPACE="$PWD/b" plan`
+in the other. Relaunching either workspace in that session focuses its live pane
+without a prompt. Workspace directory symlinks resolve to the same cockpit.
+Distinct workspaces can share a `plan.md` symlink target and still open separate editors.
+After a pane moves to another session, launching its workspace in the destination
+session focuses it. A launch in the original session reports the move. Outside
+tmux, the resolved plan file identifies the singleton editor. Each editor still
+supports independent conversation tabs.
 
 ## Start with a small note
 

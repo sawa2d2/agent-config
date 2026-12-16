@@ -147,25 +147,26 @@ elif os.environ.get('SWITCH_FAILURE'):
 
     def test_owner_without_tmux_errors_before_editor(self):
         self.start_owner(TMUX='', TMUX_PANE='')
-        result = self.launch(TMUX='', TMUX_PANE='')
+        alias = self.base / 'shared-plan'
+        alias.mkdir()
+        (alias / 'plan.md').symlink_to(self.plan)
+        result = self.launch(TMUX='', TMUX_PANE='', COCKPIT_WORKSPACE=str(alias))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('tmux pane is unavailable', result.stdout)
         self.assertFalse((self.base / 'tmux.log').exists())
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 1)
 
-    def test_same_session_reuses_editor_even_for_another_plan(self):
+    def test_moved_owner_lookup_distinguishes_workspace_from_plan_target(self):
         self.start_owner()
-        alias = self.base / 'alias'
-        alias.mkdir()
-        (alias / 'plan.md').symlink_to(self.plan)
-        result = self.launch('n\n', COCKPIT_WORKSPACE=str(alias))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('[Y/n]', result.stdout)
         other = self.base / 'other'
-        result = self.launch(COCKPIT_WORKSPACE=str(other))
+        other.mkdir()
+        (other / 'plan.md').symlink_to(self.plan)
+        result = self.launch(TEST_SESSION='$8', TMUX_PANE='%18', MOVED_PANE='1',
+                             COCKPIT_WORKSPACE=str(other))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(other.exists(), 'Reusing a pane must not create another workspace')
-        self.assertEqual((self.base / 'editors').read_text().splitlines(), [str(self.workspace)])
+        self.assertEqual((self.base / 'editors').read_text().splitlines(),
+                         [str(self.workspace), str(other)])
+        self.assertFalse(any(command[0] == 'select-pane' for command in self.commands()))
 
     def test_exit_releases_lock_and_preserves_editor_exit_code(self):
         for code in ('3', '0'):
@@ -214,6 +215,53 @@ elif os.environ.get('SWITCH_FAILURE'):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len((self.base / 'editors').read_text().splitlines()), 2)
         self.assertEqual(len(set((self.base / 'sockets').read_text().splitlines())), 2)
+
+    def test_workspace_relaunch_on_private_tmux_server(self):
+        if not all(shutil.which(tool) for tool in ('tmux', 'nvim')):
+            self.skipTest('tmux and nvim are required')
+        env = dict(PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'],
+                   HOME=str(self.base), XDG_STATE_HOME=str(self.base / 'state'),
+                   TERM='xterm-256color', SHELL='/bin/sh')
+        tmux = ['tmux', '-f', '/dev/null', '-S', str(self.base / 'private.sock')]
+
+        def run(*args):
+            return subprocess.check_output(tmux + list(args), env=env, text=True).strip()
+
+        with subprocess.Popen(tmux + ['-C', 'new-session', '-c', str(self.base), '-s', 'plan'], env=env,
+                              cwd=self.base, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as client:
+            try:
+                while not client.stdout.readline().startswith('%session-changed'):
+                    self.assertIsNone(client.poll())
+                launcher = run('display-message', '-p', '-t', 'plan', '#{pane_id}')
+                owners = {}
+                for name in ('a', 'b'):
+                    pane = run('new-window', '-c', str(self.base), '-P', '-F', '#{pane_id}', '-t', 'plan',
+                               f'COCKPIT_WORKSPACE="$PWD/{name}" plan --no-llm')
+                    workspace = self.base / name
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        for sock in (self.base / 'state/agent-config/cockpit').glob('*.sock'):
+                            result = subprocess.run(['nvim', '--server', str(sock), '--remote-expr',
+                                                     'expand("%:p")'], env=env, capture_output=True, text=True, timeout=5)
+                            if result.returncode == 0 and result.stdout.strip() == str(workspace / 'plan.md'):
+                                owners[name] = (pane, sock)
+                                break
+                        if name in owners:
+                            break
+                        time.sleep(.05)
+                    self.assertIn(name, owners, f'{name}/plan.md did not open in its own editor')
+                self.assertNotEqual(owners['a'][1], owners['b'][1])
+                (self.base / 'alias').symlink_to(self.base / 'a')
+                for path, name in [('a', 'a'), ('b', 'b'), ('alias', 'a')]:
+                    run('select-window', '-t', launcher)
+                    run('send-keys', '-t', launcher,
+                        f'COCKPIT_WORKSPACE="$PWD/{path}" plan && tmux wait-for -S focused', 'Enter')
+                    subprocess.run(tmux + ['wait-for', 'focused'], env=env, check=True, timeout=5)
+                    self.assertEqual(run('display-message', '-p', '-t', 'plan', '#{pane_id}'), owners[name][0])
+            finally:
+                client.terminate()
+                subprocess.run(tmux + ['kill-server'], env=env, capture_output=True)
 
     def test_web_collision_on_private_tmux_server(self):
         for tool in ('tmux', 'nvim'):

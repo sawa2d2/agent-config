@@ -314,8 +314,8 @@ def edit(no_llm=False, web=None):
     session = None
     if running['tmux']:
         _, session = pane_session(running)
-        # One editor per server/session, even when another workspace is requested.
-        key = json.dumps([running['tmux'].split(',')[:2], session]).encode()
+        running['workspace'] = str(home)
+        key = json.dumps([running['tmux'].split(',')[:2], session, str(home)]).encode()
     else:
         # Outside tmux retain the canonical-plan singleton (including symlinks).
         key = os.fsencode(note.resolve())
@@ -348,6 +348,8 @@ def edit(no_llm=False, web=None):
                             other = json.load(candidate)
                         except json.JSONDecodeError:
                             continue  # Another launch has not written its pane yet.
+                        if other.get('workspace') != str(home):
+                            continue
                         if (other.get('tmux') or '').split(',')[:2] != running['tmux'].split(',')[:2]:
                             continue
                         try:
