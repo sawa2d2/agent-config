@@ -5,7 +5,6 @@ Protocol and supported Markdown: docs/markdown-delegation.md.
 """
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -18,23 +17,6 @@ from agent_target import Invalid, require, scopes, default_push
 
 def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
-
-
-def resolve_session(configs):
-    requested = {config.get("session") for config in configs}
-    if requested == {None}:
-        return None
-    require(None not in requested, "Multi-repository selection has conflicting sessions")
-    listing = subprocess.check_output(["tmux", "list-sessions", "-F", "#{session_id} #{session_name}"], text=True)
-    sessions = [row.split(" ", 1) for row in listing.rstrip("\n").split("\n")]
-    resolved = set()
-    for value in requested:
-        by_id = re.fullmatch(r"\$[0-9]+", value)
-        session = next((sid for sid, name in sessions if value == (sid if by_id else name)), None)
-        require(session is not None, f"tmux session {value} is unavailable; no fallback")
-        resolved.add(session)
-    require(len(resolved) == 1, "Multi-repository selection has conflicting sessions")
-    return resolved.pop()
 
 
 def prepare(request):
@@ -71,12 +53,11 @@ def prepare(request):
     config = configs[0]
     path = directory(config["path"]) if "path" in config else workspace()
     route = routing(path)
-    session = resolve_session(configs)
     branch = config.get("branch")
     if branch is not None:
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
         require(not branch.startswith(("-", "@")) and branch != "HEAD" and git(path, "check-ref-format", "--branch", branch).returncode == 0, "Invalid branch name")
-    task = dict(default_push=default_push(nodes, sorted(target_ids)[0]), prompt=prompt, path=str(path), branch=branch, session=session,
+    task = dict(default_push=default_push(nodes, sorted(target_ids)[0]), prompt=prompt, path=str(path), branch=branch,
                 completion=plan_completion.selection(request, workspace(), fenced_lines),
                 **route, source=request.get("source", "[unsaved buffer]"),
                 start=start, end=end, kind=kind,

@@ -284,7 +284,7 @@ def send(task, completion=None):
                        "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
     return dict(plan_targets=[item['id'] for item in selected], content=(intro + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
-                                     ("path", "mode", "repo", "subdir", "session", "branch", "git_authorization", "default_push")},
+                                     ("path", "mode", "repo", "subdir", "branch", "git_authorization", "default_push")},
                                     ensure_ascii=False) + association + "\n\nSelected text:\n" + task["prompt"]))
 
 

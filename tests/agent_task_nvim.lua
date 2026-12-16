@@ -1334,20 +1334,13 @@ assert(not logged:find('Previous workspace', 1, true), 'Resumed history must not
 assert(logged:find('Selected text:\nbefore 日本語 after\nsecond line\n\nOCP worker notification origin:', 1, true))
 assert(logged:find(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE, 1, true))
 vim.fn.delete(vim.env.TASK_LOG)
--- A session-only block uses the cockpit, while retaining delegate routing.
+-- Reject the unsupported session field before review or submission.
 source()
-vim.cmd('lcd ' .. vim.fn.fnameescape(vim.env.TASK_REPO))
 vim.api.nvim_buf_set_lines(0, 2, 4, false, { 'session: 2' })
 vim.api.nvim_win_set_cursor(0, { 5, 0 })
 keys('VgD')
-prompt('before 日本語 after')
-assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('Session: $42', 1, true))
-keys('yes')
-wait_for(function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end)
-wait_for(function() return not chat.current_request end)
-logged = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_LOG), '\n'))
-assert(logged:find('"session": "$42"', 1, true))
-vim.fn.delete(vim.env.TASK_LOG)
+wait_for(function() return messages[#messages]:find('Malformed agent-target field at line 3', 1, true) end)
+assert(vim.fn.filereadable(vim.env.TASK_LOG) == 0)
 -- Missing branch is left to the orchestration conversation, never prompted here.
 local asked = 0
 vim.ui.input = function() asked = asked + 1 end

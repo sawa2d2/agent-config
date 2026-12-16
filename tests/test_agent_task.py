@@ -54,9 +54,7 @@ class Tasks(unittest.TestCase):
 a = sys.argv[1:]
 with open(os.environ['TASK_BASE'] + '/tmux.log', 'a') as stream:
     stream.write(json.dumps(a) + '\\n')
-assert a == ['list-sessions', '-F', '#{session_id} #{session_name}'], a
-print('$41 other')
-print('$42 2')
+sys.exit(1)
 """)
 
     def script(self, name, body):
@@ -93,10 +91,11 @@ print('$42 2')
         self.assertEqual(self.good(r)['path'], str(self.workspace))
         r.update(start=[10, 0], end=[12, 12])
         self.bad(r, 'different target scopes')
-        r['lines'] += ['```agent-target', 'session: $42', '```', 'session-only task']
-        r.update(start=[16, 0], end=[16, 17])
-        self.assertEqual(self.good(r)['session'], '$42')
-        self.assertEqual(self.good(r)['path'], str(self.workspace))
+
+    def test_session_field_is_unsupported(self):
+        for value in ('2', '$42'):
+            self.bad(self.request(['session: ' + value]), 'Malformed agent-target field at line 3')
+        self.assertFalse((self.base / 'tmux.log').exists())
 
     def test_live_tmux_session_routing(self):
         (self.base / 'tmux').unlink()  # Use the real tmux binary.
@@ -108,57 +107,26 @@ print('$42 2')
         pane = tmux('-f', '/dev/null', 'new-session', '-d', '-s', '0', '-P', '-F', '#{pane_id}')
         self.addCleanup(tmux, 'kill-server')
         self.env.update(TMUX=tmux('display-message', '-p', '-t', pane, '#{socket_path},#{pid},0'), TMUX_PANE=pane)
-        tmux('new-session', '-d', '-s', '2')
-        tmux('new-session', '-d', '-s', 'other session')
-        self.assertEqual(tmux('display-message', '-p', '-t', pane, '#{session_name}'), '0')
-        self.assertEqual(set(tmux('list-sessions', '-F', '#{session_id} #{session_name}').splitlines()),
-                         {'$0 0', '$1 2', '$2 other session'})
+        other = tmux('new-session', '-d', '-s', 'other', '-P', '-F', '#{session_id}')
+        current = tmux('display-message', '-p', '-t', pane, '#{session_id}')
+        request = self.request()
+        task = self.good(request)
+        self.assertNotIn('session', task)
+        code, sent = self.call(request, 'send', confirmed=True, reviewed=task)
+        self.assertEqual(code, 0, sent)
+        route = json.loads(sent['content'].split('Routing (keep the specified working directory):\n')[1].splitlines()[0])
+        self.assertNotIn('session', route)
 
         delegate = runpy.run_path(str(ROOT / 'bin/codex-delegate'))
-        for value, expected in [('2', '$1'), ('$2', '$2'), ('other session', '$2'), (None, '$0')]:
-            with self.subTest(value=value):
-                request = self.request(['session: ' + value]) if value else self.request()
-                task = self.good(request)
-                self.assertEqual(task['session'], expected if value else None)
-                code, sent = self.call(request, 'send', confirmed=True, reviewed=task)
-                self.assertEqual(code, 0, sent)
-                route = json.loads(sent['content'].split('Routing (keep the specified working directory):\n')[1].splitlines()[0])
-                self.assertEqual(route['session'], task['session'])
-                args = SimpleNamespace(session=route['session'], pane=False)
-                with patch.dict(os.environ, self.env):
-                    delegate['validate_session'](args)
-                    options = delegate['pane_options'](False, route['session'], 'worker')
-                    command = ['tmux', 'wait-for', '-S', 'worker-started']
-                    with delegate['launch_pane'](options, route['path'], command) as worker_pane:
-                        subprocess.run(['tmux', '-S', socket, 'wait-for', 'worker-started'],
-                                       env=self.env, check=True, timeout=5)
-                        self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
-
-        for missing in ('other', 'other*', '1', '$9'):
-            self.bad(self.request(['session: ' + missing]), 'unavailable')
-
-        request = self.request(['session: 2'])
-        reviewed = self.good(request)
-        tmux('kill-session', '-t', '$1')
-        tmux('new-session', '-d', '-s', '2')
-        code, result = self.call(request, 'send', confirmed=True, reviewed=reviewed)
-        self.assertNotEqual(code, 0)
-        self.assertIn('Reviewed task changed', result['error'])
-
-    def test_multi_repository_session_names(self):
-        other = self.base / 'other'
-        subprocess.run(['git', 'init', '-q', str(other)], check=True)
-        request = self.request([f'path: {self.repo}', 'session: 2'])
-        request['lines'] += ['# Other', '```agent-target', f'path: {other}', 'session: $42', '```', 'other task']
-        request['end'] = [len(request['lines']) - 1, 0]
-        task = self.good(request)
-        self.assertEqual(task['session'], '$42')
-        self.assertEqual([target['path'] for target in task['targets']], [str(self.repo), str(other)])
-        request['lines'][-3] = 'session: $41'
-        self.bad(request, 'conflicting sessions')
-        del request['lines'][-3]
-        request['end'][0] -= 1
-        self.bad(request, 'conflicting sessions')
+        for session, expected in [(None, current), (other, other)]:
+            with self.subTest(session=session), patch.dict(os.environ, self.env):
+                delegate['validate_session'](SimpleNamespace(session=session, pane=False))
+                options = delegate['pane_options'](False, session, 'worker')
+                command = ['tmux', 'wait-for', '-S', 'worker-started']
+                with delegate['launch_pane'](options, route['path'], command) as worker_pane:
+                    subprocess.run(['tmux', '-S', socket, 'wait-for', 'worker-started'],
+                                   env=self.env, check=True, timeout=5)
+                    self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
 
     def test_target_whitespace_and_default_push_deny(self):
         request = self.request(['', f'  path : {self.repo}  ', ' \t', ' push : deny ', ''])
@@ -177,8 +145,7 @@ print('$42 2')
 
     def test_config_validation(self):
         for config in (['repo: /tmp'], ['mode: directory'], ['cwd: /tmp'], ['path: relative'],
-                       ['path: /tmp/$HOME'], ['unknown: nope'], ['path: /tmp', 'path: /tmp'],
-                       ['session: name'], ['session: $40']):
+                       ['path: /tmp/$HOME'], ['unknown: nope'], ['path: /tmp', 'path: /tmp']):
             self.assertNotEqual(self.call(self.request(config))[0], 0, config)
         r = self.request()
         r.update(start=[2, 0], end=[2, 5])
@@ -929,7 +896,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                 self.assertEqual(methods.count('session/new'), (7 if scenario == 'tab-refresh-cleanup' else 2 if scenario.startswith('close-plan-tabs') or scenario in ('tab-navigation', 'tab-plan-view', 'panel-layout') else 4 if scenario == 'tabs' else int(scenario in ('clear-delegate-success', 'clear-delegate-failure', 'new', 'reset', 'reset-failure', 'worker-logs', 'live-input', 'tab-usage', 'tab-bob-usage'))))
                 self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
-                expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario in ('resume', 'tabs') else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('reset', 'activity', 'prompt-error'))
+                expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario == 'tabs' else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('resume', 'reset', 'activity', 'prompt-error'))
                 if scenario == 'approval':
                     expected_prompts = 9
                 if scenario == 'next-message':
