@@ -1,6 +1,7 @@
 """Read explicit assigned work and serialize in-flight continuation requests."""
 import hashlib
 import json
+import os
 import time
 import re
 import subprocess
@@ -93,7 +94,8 @@ def completed_worker_step(api, folder, worker, worker_steps, task_revisions, han
 def worker_tick(api, request):
     """Plan-open polling, independent of a Planner conversation's lifetime."""
     results = []
-    if request.get('paused'):
+    if request.get('paused') or (os.environ.get('AGENT_CONFIG_AUTO_CONTINUE') != '1'
+                                 and not request.get('scan_only') and 'set_paused' not in request):
         return results
     for origin_path in sorted(Path(request['directory']).glob('*.json')):
         try:

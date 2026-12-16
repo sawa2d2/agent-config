@@ -103,13 +103,13 @@ class Notifications(unittest.TestCase):
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_CONFIG_HOME=str(self.base/'config'), XDG_DATA_HOME=str(self.base/'data'),
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='codex',
-                   NOTIFICATION_CASE='real-continuation')
+                   AGENT_CONFIG_AUTO_CONTINUE='1', NOTIFICATION_CASE='real-continuation')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                     str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace, env=env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         try:
-            stdout, stderr = process.communicate(timeout=480)
+            stdout, stderr = process.communicate(timeout=550)
         finally:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -128,7 +128,7 @@ class Notifications(unittest.TestCase):
                 if payload.get('type') in ('function_call', 'custom_tool_call'):
                     calls.append(payload.get('arguments', payload.get('input', '')))
         self.assertTrue(any('answer-outcome' in call for call in calls), 'No actual outcome tool execution')
-        print('Real isolated cockpit: two independent research TODOs answered across', result['turns'],
+        print('Real isolated cockpit: unset and 0 each sent zero turns over 31 seconds; two independent research TODOs answered across', result['turns'],
               'automatic turns at 30 seconds; inconsistent progress reconciled; superseded launch stayed quiet for 65 seconds; uncertain worker triggered reconciliation; no archival.')
 
     @unittest.skipUnless(os.environ.get('OCP_REAL_MODEL') == '1', 'Opt-in isolated real Codex integration tester')
@@ -155,7 +155,7 @@ class Notifications(unittest.TestCase):
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    TMPDIR=str(self.base), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CACHE_HOME=str(self.base/'cache'),
-                   AGENT_CONFIG_ACP_PLANNER_MODEL='codex', NOTIFICATION_CASE='real-integration')
+                   AGENT_CONFIG_ACP_PLANNER_MODEL='codex', AGENT_CONFIG_AUTO_CONTINUE='1', NOTIFICATION_CASE='real-integration')
         env.pop('OPENAI_API_KEY', None)
         process = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                     str(ROOT/'tests/worker_notifications_nvim.lua')], cwd=self.workspace, env=env,
@@ -468,6 +468,13 @@ class Notifications(unittest.TestCase):
     def test_superseded_launch_failure(self):
         self.continuation_queue('worker_notifications_nvim.lua', 'superseded')
 
+    def test_planner_requires_opt_in(self):
+        for value in (None, '0'):
+            with self.subTest(value=value):
+                if value is not None:
+                    self.setUp()
+                self.continuation_queue('worker_notifications_nvim.lua', 'disabled', value)
+
     def test_continuation_queue(self):
         self.continuation_queue('worker_notifications_nvim.lua')
 
@@ -475,7 +482,7 @@ class Notifications(unittest.TestCase):
         self.continuation_queue('worker_notifications_nvim.lua', 'integration')
 
     def test_bound_task_reselection(self):
-        self.continuation_queue('worker_notifications_nvim.lua', 'reselect')
+        self.continuation_queue('worker_notifications_nvim.lua', 'reselect', '0')
 
     def test_continuation_ui(self):
         self.continuation_queue('worker_notifications_ui.lua')
@@ -490,7 +497,7 @@ class Notifications(unittest.TestCase):
                     self.setUp()
                 self.continuation_queue('worker_notifications_nvim.lua', case)
 
-    def continuation_queue(self, script, case=None):
+    def continuation_queue(self, script, case=None, auto_continue='1'):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion is unavailable')
         self.prepare()
@@ -502,6 +509,10 @@ class Notifications(unittest.TestCase):
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
                    ACP_SCENARIO='notifications', NOTIFICATION_CASE='continuation')
+        if auto_continue is None:
+            env.pop('AGENT_CONFIG_AUTO_CONTINUE', None)
+        else:
+            env['AGENT_CONFIG_AUTO_CONTINUE'] = auto_continue
         if case:
             env['CONTINUATION_CASE'] = case
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
@@ -518,7 +529,8 @@ class Notifications(unittest.TestCase):
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_CACHE_HOME=str(self.base/'cache'), TASK_REPO=str(self.repo),
-                   AGENT_CONFIG_ACP_PLANNER_MODEL='bob', AGENT_CONFIG_DELEGATE_CONFIRM='0', ACP_SCENARIO='notifications')
+                   AGENT_CONFIG_ACP_PLANNER_MODEL='bob', AGENT_CONFIG_DELEGATE_CONFIRM='0',
+                   AGENT_CONFIG_AUTO_CONTINUE='0', ACP_SCENARIO='notifications')
 
         def nvim(case):
             (self.base/'sent').unlink(missing_ok=True)

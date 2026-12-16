@@ -14,6 +14,15 @@ return function(f)
   if case == 'malformed' then task.id = 'wrong-record-id' end
   if case == 'reconcile-once' then task.progress.state = 'blocked' end
   f.json(path, task)
+  if case == 'disabled' then
+    f.tick()
+    f.settle()
+    assert(f.prompts() == 0, 'Disabled timer sent ' .. f.prompts() .. ' prompts')
+    vim.cmd('CockpitResume')
+    f.settle()
+    assert(f.prompts() == 0, 'Resume sent ' .. f.prompts() .. ' prompts without opt-in')
+    return
+  end
   local uncertain
   if case == 'legacy' or case == 'sending' or case == 'legacy-resolved' then
     uncertain = (case == 'legacy' or case == 'legacy-resolved') and { 'old-uncertain-revision' } or {

@@ -31,7 +31,7 @@ fi
 
 automatic_handoff=false
 handoff_mode=--default
-if [[ -t 0 && -t 1 ]]; then
+if [[ ${AGENT_CONFIG_AUTO_CONTINUE:-} == 1 && -t 0 && -t 1 ]]; then
   automatic_handoff=true
 fi
 if [[ ${1:-} == auto-handoff ]]; then

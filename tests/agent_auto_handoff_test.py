@@ -265,15 +265,18 @@ class LifecycleTests(unittest.TestCase):
 
 
 class TerminalTests(unittest.TestCase):
-    def test_bob_and_codex_default_to_handoff_claude_requires_opt_in(self):
+    def test_interactive_handoff_opt_in(self):
         for agent in ("claude", "bob", "codex"):
-            for explicit in (False, True):
+            modes = [(False, None), (True, None)]
+            if agent == "codex":
+                modes.extend([(False, "0"), (False, "1")])
+            for explicit, auto_continue in modes:
                 for args in ([], ["chat"] if agent == "bob" else ["hello"], ["chat", "--resume", "latest"] if agent == "bob" else ["resume"]):
-                    with self.subTest(agent=agent, explicit=explicit, args=args), tempfile.TemporaryDirectory() as directory:
+                    with self.subTest(agent=agent, explicit=explicit, auto_continue=auto_continue, args=args), tempfile.TemporaryDirectory() as directory:
                         base = Path(directory)
                         (base / "bin").mkdir()
                         fake = base / "bin" / agent
-                        fake.write_text('#!/bin/sh\necho NATIVE_CLI\nprintf "arg:%s\\n" "$@"\n')
+                        fake.write_text('#!/bin/sh\nif [ "$1" = app-server ]; then exec python3 "$TEST_LOOKUP_STUB"; fi\necho NATIVE_CLI\nprintf "arg:%s\\n" "$@"\n')
                         fake.chmod(0o755)
                         # Observe routing without starting a real CLI or provider.
                         python = base / "bin/python3"
@@ -282,8 +285,13 @@ class TerminalTests(unittest.TestCase):
                         python.chmod(0o755)
                         env = {**os.environ, "HOME": str(base / "home"), "CODEX_HOME": str(base / "codex"),
                                "XDG_CONFIG_HOME": str(base / "config"), "PATH": str(base / "bin") + ":/usr/bin:/bin"}
+                        env["TEST_LOOKUP_STUB"] = str(ROOT / "tests/codex_thread_list_stub.py")
+                        if auto_continue is None:
+                            env.pop("AGENT_CONFIG_AUTO_CONTINUE", None)
+                        else:
+                            env["AGENT_CONFIG_AUTO_CONTINUE"] = auto_continue
                         master, slave = pty.openpty()
-                        command = ["bash", str(ROOT / "bin" / agent), *(["auto-handoff"] if explicit else []), *args]
+                        command = [os.environ.get("CLI_TEST_BASH", "bash"), str(ROOT / "bin" / agent), *(["auto-handoff"] if explicit else []), *args]
                         child = subprocess.Popen(command, env=env, stdin=slave, stdout=slave, stderr=slave)
                         os.close(slave)
                         output = b""
@@ -299,10 +307,10 @@ class TerminalTests(unittest.TestCase):
                                     break
                             self.assertEqual(child.wait(timeout=2), 0, output.decode(errors="replace"))
                             # Bob's automatic handoff is temporarily disabled in bin/bob.
-                            automatic = agent != "bob" and (explicit or agent == "codex")
+                            automatic = agent != "bob" and (explicit or auto_continue == "1")
                             self.assertIn(b"AUTO_HANDOFF" if automatic else b"NATIVE_CLI", output)
                             self.assertNotIn(b"NATIVE_CLI" if automatic else b"AUTO_HANDOFF", output)
-                            if agent == "codex":
+                            if agent == "codex" and automatic:
                                 self.assertIn(b"arg:--explicit" if explicit else b"arg:--default", output)
                             self.assertNotIn(b"arg:auto-handoff", output)
                         finally:

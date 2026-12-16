@@ -52,7 +52,10 @@ nor permission. Uncertain delivery is not replayed.
 
 ## Continuation and recovery
 
-The existing plan-loaded timer scans every 30 seconds, including when the
+Launch `AGENT_CONFIG_AUTO_CONTINUE=1 plan` for unattended Planner and Worker turns.
+With any other value, the watcher sends zero turns, including after a Worker
+reports completion. Manual action replies and completion notices still work.
+When enabled, the existing plan-loaded timer scans every 30 seconds, including when the
 Planner conversation is closed and after UI restart. The whole editor must be
 open; no background daemon or LLM polling is introduced. Reuse the existing
 state, snapshot, claim, start and release mechanisms, not a second store.
@@ -159,7 +162,7 @@ reservation/start/release primitives with Planner continuation. Handoff and
 transfer share the routing lock; transfer also holds the action/ledger locks.
 
 `codex-delegate --ocp worker-tick` consumes JSON with `directory`, `workspace` and
-`editor_pid`. The plan calls it every 30 seconds; `scan_only` only reads ownership.
+`editor_pid`. The enabled plan calls it every 30 seconds; `scan_only` only reads ownership.
 `set_paused` persists pause for the transferred workers currently in that plan.
 It checks exact task/binding/progress, repository registry and Git common directory,
 branch, tmux server/pane tag/pane PID, native process PID/start identity, thread

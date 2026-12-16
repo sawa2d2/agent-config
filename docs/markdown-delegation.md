@@ -1407,9 +1407,15 @@ the policy or installing these changes remains a separate operation.
 
 ### Continuation polling
 
-While the plan buffer is loaded, each open OCP conversation checks its exact
-origin every 30 seconds. The timer stops when the plan unloads or that conversation
-closes. Normal polling is state-only. It reads workers registered to that
+Start `AGENT_CONFIG_AUTO_CONTINUE=1 plan` to enable unattended continuation for
+all Planner conversations and transferred Workers. With any other value, including
+unset and `0`, the watcher sends zero continuation turns. Manual submissions,
+explicit reselection of existing work and Worker completion notifications retain
+their usual behavior. `:CockpitResume` clears a pause within the launch policy.
+
+When enabled, each open conversation checks its exact origin every 30 seconds.
+Closing a conversation removes its callback. The plan timer continues checking
+Workers until the plan buffer unloads. Normal polling is state-only. It reads workers registered to that
 origin, their existing report/review state, explicit plan bindings and progress,
 open Action Required records, selected requests awaiting an answer, and explicitly owned coordinator progress records.
 It does not read plan prose or select legacy items. Existing event notifications retain priority and their delivery protocol.

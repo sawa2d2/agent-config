@@ -2,6 +2,10 @@
 local M = {}
 local plans = {}
 
+function M.enabled()
+  return vim.env.AGENT_CONFIG_AUTO_CONTINUE == '1'
+end
+
 -- The plan owns the existing 30-second clock. Closing a conversation removes
 -- its callback, not the clock or the explicitly transferred workers.
 function M.plan_watch(plan, workspace)
@@ -10,7 +14,7 @@ function M.plan_watch(plan, workspace)
   plans[plan] = state
   local timer = vim.uv.new_timer()
   function state.tick()
-    if state.paused then return end
+    if state.paused or not M.enabled() then return end
     for _, callback in pairs(state.callbacks) do callback() end
     if state.polling or state.paused or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
     state.polling = true

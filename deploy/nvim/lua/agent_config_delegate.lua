@@ -264,7 +264,8 @@ function M.queue()
   if not target then return end
   local lines = { 'Queued requests: ' .. #target._cockpit.queue,
     'Scope: ' .. (#scope_targets(target) > 0 and table.concat(scope_targets(target), ', ') or 'independent chat'),
-    'Watcher: ' .. (target._cockpit.continuation_paused and 'paused (:CockpitResume)' or 'enabled') }
+    'Watcher: ' .. (not require('agent_config_continuation').enabled() and 'off (AGENT_CONFIG_AUTO_CONTINUE=1 to enable)' or
+      target._cockpit.continuation_paused and 'paused (:CockpitResume)' or 'enabled') }
   if (target._cockpit.recovered_workers or 0) > 0 then
     table.insert(lines, 'Recovered workers: ' .. target._cockpit.recovered_workers ..
       '. Workers run independently; pending notifications use this queue. ' ..
@@ -771,7 +772,9 @@ function M.open(fresh, section_key, resume_origin, section_title)
       local selected = active()
       if not selected then return end
       selected._cockpit.continuation_paused = false
-      if selected._cockpit.continuation_poll then vim.schedule(selected._cockpit.continuation_poll) end
+      if require('agent_config_continuation').enabled() and selected._cockpit.continuation_poll then
+        vim.schedule(selected._cockpit.continuation_poll)
+      end
       vim.cmd('redrawtabline')
     end, {})
   end

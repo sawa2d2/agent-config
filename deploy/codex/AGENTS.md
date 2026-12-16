@@ -78,6 +78,8 @@ These govern all coding and maintenance work and override the process any skill,
 
 ## Mandatory deterministic TODO continuation
 
+Enable unsolicited Planner and Worker continuation with `AGENT_CONFIG_AUTO_CONTINUE=1` at launch. With any other value, manual submissions and completion notifications remain available. The following control flow applies when enabled.
+
 ```mermaid
 flowchart TD
     A[Watcher: 30秒周期] --> B{実行対象の未完了TODOあり?}

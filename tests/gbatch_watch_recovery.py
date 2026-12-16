@@ -180,7 +180,7 @@ class Recovery(unittest.TestCase):
                         PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                         XDG_CONFIG_HOME=str(self.base/'config'), XDG_DATA_HOME=str(self.base/'data'),
                         XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='codex',
-                        NOTIFICATION_CASE='real-gbatch', GBATCH_WORKTREE=str(self.batch))
+                        AGENT_CONFIG_AUTO_CONTINUE='1', NOTIFICATION_CASE='real-gbatch', GBATCH_WORKTREE=str(self.batch))
         self.env.pop('OPENAI_API_KEY', None)
         proc = subprocess.Popen(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  ROOT/'tests/worker_notifications_nvim.lua'], cwd=self.workspace, env=self.env,

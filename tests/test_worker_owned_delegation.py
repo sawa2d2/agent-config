@@ -20,7 +20,7 @@ class WorkerOwned(unittest.TestCase):
         self.repo.mkdir()
         subprocess.run(['git', 'init', '-qb', 'feat/worker', str(self.repo)], check=True)
         self.socket = str(self.base / 'tmux.sock')
-        self.env = dict(os.environ, TMUX=self.socket + ',0,0',
+        self.env = dict(os.environ, AGENT_CONFIG_AUTO_CONTINUE='1', TMUX=self.socket + ',0,0',
                         XDG_STATE_HOME=str(self.base / 'state'))
         self.thread = '11111111-2222-3333-4444-555555555555'
         self.rollout = self.base / 'codex-home/sessions/2026/12/07' / ('rollout-test-' + self.thread + '.jsonl')
@@ -113,6 +113,17 @@ class WorkerOwned(unittest.TestCase):
         self.save(task_path, task)
         return task_path, task
 
+    def test_worker_tick_requires_opt_in(self):
+        self.bind_todo()
+        for value in (None, '0'):
+            with self.subTest(value=value):
+                if value is None:
+                    self.env.pop('AGENT_CONFIG_AUTO_CONTINUE')
+                else:
+                    self.env['AGENT_CONFIG_AUTO_CONTINUE'] = value
+                self.assertEqual(self.tick(), [])
+                self.assertEqual(self.received(), 0)
+
     def test_closed_planner_100_retriggers_and_wait_fences(self):
         task_path, task = self.bind_todo()
         # No Planner process or ACP exists. Only the plan watcher invokes ticks.
@@ -196,6 +207,7 @@ class WorkerOwned(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_manual_response_uses_exact_worker_and_remains_open(self):
+        self.env.pop('AGENT_CONFIG_AUTO_CONTINUE')
         item = self.action(dict(op='set', worker=self.identity, title='Inspect result',
                                 category='manual', request='Report the actual result'))
         listed = self.action(dict(op='list'))[0]

@@ -45,6 +45,14 @@ return function(chat, messages)
     chat._cockpit.handoff_poll()
     assert(state() == vim.NIL)
   end
+  -- A successful manual turn with high context pressure must not start a
+  -- handoff solely because its separate nomination policy is enabled.
+  if vim.env.HANDOFF_CASE == 'disabled' then
+    local before = #prompts()
+    submit('Pressure request')
+    assert(#prompts() == before + 1 and state() == vim.NIL, 'Handoff ran without continuation opt-in')
+    return
+  end
   -- A saved/visible draft must survive a pressure-producing queued turn.
   chat.ui:unlock_buf()
   api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { 'Keep this draft' })

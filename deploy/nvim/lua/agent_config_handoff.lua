@@ -125,6 +125,7 @@ function M.attach(chat, plan, enqueue, stage, activate)
   end
   local function poll()
     if stopped or attempt or chat._cockpit.handoff_error or vim.env.AGENT_CONFIG_OCP_HANDOFF ~= '1'
+      or not require('agent_config_continuation').enabled()
       or not vim.api.nvim_buf_is_loaded(plan) or not idle(chat) then return end
     local pressure = require('agent_config_usage').pressure(chat)
     if not pressure then return end

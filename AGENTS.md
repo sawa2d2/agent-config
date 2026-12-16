@@ -22,6 +22,8 @@
 
 ## Normative TODO Continuation Specification
 
+With `AGENT_CONFIG_AUTO_CONTINUE=1`, the following watcher contract applies. All other values disable unsolicited Planner and Worker turns. Manual submissions and completion notifications remain available.
+
 ```mermaid
 flowchart TD
     A[Watcher: 30秒周期] --> B{実行対象の未完了TODOあり?}

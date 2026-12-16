@@ -140,7 +140,7 @@ Send `A` in the intended development worktree, or `A "/absolute/worktree"` from 
 Further documentation:
 
 - [Project roadmap](ROADMAP.md)
-- Bob Shell and Codex default to [automatic handoff](docs/automatic-handoff.md) in supported interactive chats (Codex resume with permission overrides remains native). Claude Code defaults to [native compaction](docs/native-compaction.md), with automatic handoff available via `<cli> auto-handoff`. Manual handoff/takeover remains available.
+- Codex supports [automatic handoff](docs/automatic-handoff.md) with `AGENT_CONFIG_AUTO_CONTINUE=1` in supported interactive chats (Codex resume with permission overrides remains native). Claude Code defaults to [native compaction](docs/native-compaction.md), with automatic handoff available via `<cli> auto-handoff`. Manual handoff/takeover remains available.
 - [Codex skill metadata audit](docs/codex-skill-metadata.md)
 - [Codex rtk coverage](docs/codex-rtk-coverage.md)
 - [Codex session management and language tooling](docs/codex-session-language.md)
@@ -398,7 +398,10 @@ inspection. A crash can leave `starting`; report/storage permission failure may
 prevent the final launch update. Inspect the recorded paths and tmux before any
 manual recovery; do not blindly relaunch the same branch. Worker reports must be
 made before deleting the worker checkout. No standalone daemon, cross-agent management, or automatic merge is provided.
-The running OCP plan checks assigned actionable state every 30 seconds without
+Start the cockpit with `AGENT_CONFIG_AUTO_CONTINUE=1 plan` to enable automatic
+Planner and Worker continuation. With the variable unset or set to `0`, manual
+submissions and Worker completion notifications still use their usual routes.
+When enabled, the running OCP plan checks assigned actionable state every 30 seconds without
 a model call and may continue its exact idle owner through the existing queue
 (see [continuation polling](docs/markdown-delegation.md#continuation-polling)).
 

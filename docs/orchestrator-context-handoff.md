@@ -24,7 +24,7 @@ ACP supplies no request ID on usage updates: association is by receipt during th
 active turn. A provider delivering an old update during a later turn cannot be
 distinguished; no stronger freshness guarantee is claimed.
 
-Automatic nomination is opt-in with `AGENT_CONFIG_OCP_HANDOFF=1` at editor launch.
+Automatic nomination is opt-in with both `AGENT_CONFIG_AUTO_CONTINUE=1` and `AGENT_CONFIG_OCP_HANDOFF=1` at editor launch.
 No installation or settings change is part of this implementation. The provisional
 threshold is 80%; it is not a measured reserve. Handoff itself consumes context and
 native compaction/exhaustion can happen first. Bob without usage stays disabled;

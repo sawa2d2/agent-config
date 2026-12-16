@@ -3,6 +3,7 @@ import os
 import json
 import subprocess
 import unittest
+from test_agent_task import seed_previous_planner
 from test_worker_notifications import Notifications, ROOT, PLUGIN
 
 
@@ -15,6 +16,7 @@ class Integration(unittest.TestCase):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion is unavailable')
         self.prepare()
+        seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'bob')
         self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
         for args in (['init', '-q'], ['config', 'user.name', 'Fixture'],
                      ['config', 'user.email', 'fixture@example.invalid'], ['commit', '--allow-empty', '-qm', 'fixture']):
@@ -26,7 +28,9 @@ class Integration(unittest.TestCase):
                    PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'), TASK_REPO=str(self.repo),
                    XDG_DATA_HOME=str(self.base/'data'), XDG_CONFIG_HOME=str(self.base/'config'),
                    XDG_CACHE_HOME=str(self.base/'cache'), AGENT_CONFIG_ACP_PLANNER_MODEL='bob',
-                   ACP_SCENARIO='notifications', HANDOFF_CASE=case, HANDOFF_TASK=task, AGENT_CONFIG_OCP_HANDOFF='1')
+                   ACP_SCENARIO='notifications', NOTIFICATION_CASE='handoff', HANDOFF_CASE=case,
+                   HANDOFF_TASK=task, AGENT_CONFIG_OCP_HANDOFF='1',
+                   AGENT_CONFIG_AUTO_CONTINUE='0' if case == 'disabled' else '1')
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  str(ROOT/'tests/worker_notifications_nvim.lua')],
                                 env=env, text=True, capture_output=True, timeout=35)
@@ -44,6 +48,7 @@ class Integration(unittest.TestCase):
                                     env=dict(env, HANDOFF_RESTART='1'), text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_requires_auto_continue(self): self.run_case('disabled')
     def test_success(self): self.run_case('success')
     def test_draft_change(self): self.run_case('draft')
     def test_report_arrival(self): self.run_case('arrival')

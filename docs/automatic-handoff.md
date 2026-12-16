@@ -2,8 +2,10 @@
 
 > Bob's automatic handoff is currently disabled: `bin/bob` runs the real Bob CLI directly.
 
-Ordinary interactive `bob` and `codex` launches use automatic handoff, including
-`new` and supported resume launches. Their `auto-handoff` prefix remains accepted.
+Set `AGENT_CONFIG_AUTO_CONTINUE=1` to enable automatic handoff on ordinary
+interactive Codex launches, including `new` and supported resume launches.
+Without this opt-in, Codex uses the native CLI. An explicit `codex auto-handoff`
+selects handoff for that invocation.
 Codex resume/fork with permission overrides uses native compaction; this includes
 the wrapper's default `--approve-for-me`, so ordinary no-argument Codex resume
 currently stays native. Ordinary
@@ -70,7 +72,7 @@ Commit `f6a9a6c` fixed an immediate Codex resume failure: the remote TUI with
 `tui.resume_cwd = "current"` needs an explicit `--cd`. The launcher supplies
 its current directory unless the user already supplied one. Five minutes
 later, `da6a67d` switched normal launches to native compaction; it did not
-remove that resume fix. Codex now restores the existing default-mode relay,
+remove that resume fix. With automatic continuation enabled, Codex uses the default-mode relay,
 including native fallback for unsupported versions or launch options.
 The audit also reproduced another startup incompatibility in 0.167.0:
 remote resume/fork rejects explicit permission overrides, including the
