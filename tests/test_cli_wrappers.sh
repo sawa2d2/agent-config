@@ -95,6 +95,7 @@ expect $'chat\n--max-turns\n0\n--resume\nlatest' bob chat --no-limit --resume la
 expect $'run\n--max-turns\n0\ntwo words' bob --no-limit run 'two words'
 expect $'run\n--max-turns\n0\n--auto-approve\ntwo words' bob run --no-limit --auto-approve 'two words'
 # Native arguments, option values and prompts remain literal.
+expect $'chat\n--max-turns\n10' bob chat --max-turns 10
 expect $'run\n--auto-approve\ntwo words' bob run --auto-approve 'two words'
 expect $'run\n--\n--no-limit' bob run -- --no-limit
 expect $'run\n--prompt\n--no-limit' bob run --prompt --no-limit

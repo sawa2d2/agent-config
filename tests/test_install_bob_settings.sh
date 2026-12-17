@@ -16,7 +16,7 @@ executors="[{\"toolId\": \"execute_command\", \"approvedCommands\": $bob_command
 
 # Creates the file with the defaults when missing.
 bash "$root/scripts/install-bob-settings" > /dev/null
-check "d == {'isCommandSecurityEnabled': False, 'session': {'limitWarnings': True, 'respectGitIgnore': True, 'compactionThresholdPercent': 50, 'maxCost': 0}, 'approval': {'outsideWorkspaceAllowed': True, 'allowed_permissions': ['read', 'execute'], 'allowedExecutors': $executors, 'permissionOptions': [{'groupId': 'read', 'enableOutsideWorkspace': True}]}}"
+check "d == {'isCommandSecurityEnabled': False, 'session': {'limitWarnings': True, 'respectGitIgnore': True, 'compactionThresholdPercent': 50, 'maxCost': 0, 'maxTurns': 0}, 'approval': {'outsideWorkspaceAllowed': True, 'allowed_permissions': ['read', 'execute'], 'allowedExecutors': $executors, 'permissionOptions': [{'groupId': 'read', 'enableOutsideWorkspace': True}]}}"
 
 # Keeps unrelated settings and values the user set; adds only missing keys.
 printf '%s\n' '{"approval": {"forbiddenApprovalGroups": []}, "session": {"maxTurns": 50, "respectGitIgnore": false, "compactionThresholdPercent": 90}}' > "$settings"
@@ -30,10 +30,10 @@ printf '%s\n' '{"isCommandSecurityEnabled": true}' > "$settings"
 bash "$root/scripts/install-bob-settings" > /dev/null
 check 'd["isCommandSecurityEnabled"] is True'
 
-# The 300-turn limit of earlier installs goes back to Bob's default.
+# The former repository default is indistinguishable from an explicit limit.
 printf '%s\n' '{"session": {"maxTurns": 300}}' > "$settings"
 bash "$root/scripts/install-bob-settings" > /dev/null
-check '"maxTurns" not in d["session"] and d["session"]["maxCost"] == 0'
+check 'd["session"]["maxTurns"] == 300 and d["session"]["maxCost"] == 0'
 # The earlier repository cost cap is removed; other explicit values are kept.
 printf '%s\n' '{"session": {"maxCost": 20}}' > "$settings"
 bash "$root/scripts/install-bob-settings" > /dev/null

@@ -129,7 +129,9 @@ Installed by `./install` (`scripts/`):
 
 - Skills from `deploy/skills/` (`delegate`, `handoff`, `takeover`, `backlog`, `loop`, `tweak`) plus upstream skills, Spec Kit, rtk and Claude Code plugins (`install-tools`, `install-skill`, `install-rtk`, `install-claude-plugins`).
 - Agent settings and themes (`install-claude-settings`, `install-bob-settings`, `install-bob-theme`, `install-codex-theme`, `install-codex-compaction`, `install-codex-subagent-model`).
-  Bob task cost is unlimited by default (`session.maxCost: 0`). The next normal
+  Bob defaults to unlimited turns (`session.maxTurns: 0`) and unlimited task cost
+  (`session.maxCost: 0`). Explicit turn limits, including `300`, are preserved.
+  Use `bob chat --max-turns 10` to limit a chat to ten turns. The next normal
   `bob` wrapper launch migrates the old repository default of `20` to `0`,
   preserving other explicit values. To clear an existing task limit and resume
   immediately, run `bob chat --resume latest --max-cost 0`.

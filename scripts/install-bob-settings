@@ -7,7 +7,7 @@ set -euo pipefail
 # Bob stops the task; file tools
 # that skip ignored files such as dependencies and build output; compaction
 # at half the context window, which keeps each turn smaller while leaving the
-# retained context room below the threshold; and unlimited task cost
+# retained context room below the threshold; and unlimited turns and task cost
 # (keys observed in Bob Shell 2.0.6; Bob compacts at 90% and has no cost limit
 # by default). Reads outside the workspace are always auto-approved, replacing
 # any other value, so a task started by `bobtask handoff` can read the earlier
@@ -44,7 +44,7 @@ import tempfile
 
 settings_file = Path.home() / ".bob/settings/settings.json"
 defaults = {"session": {"limitWarnings": True, "respectGitIgnore": True,
-                        "compactionThresholdPercent": 50, "maxCost": 0},
+                        "compactionThresholdPercent": 50, "maxCost": 0, "maxTurns": 0},
             "approval": {}}
 # Outside the workspace, only the read group goes through: Bob still asks
 # before edits and commands there.
@@ -64,10 +64,6 @@ RTK_APPROVED_COMMANDS = ["rtk read", "rtk git diff", "rtk git log", "rtk git sho
 # launch path used for user-authorized delegation, not arbitrary shells or
 # other agent-task subcommands. Neither grants implementation or merge authority.
 COORDINATION_APPROVED_COMMANDS = ["agent-task action", "bob-delegate"]
-# Earlier installs raised maxTurns to 300. A long task resends a growing
-# context on every turn, and the handoff note lets a new task continue, so
-# that value goes back to Bob's default of 100; any other value is the user's.
-OLD_MAX_TURNS = 300
 # Remove the repository's earlier task cost cap; Bob uses 0 for unlimited.
 OLD_MAX_COST = 20
 # Bob Shell 2.0.9 reads this native session setting as percent / 100,
@@ -91,9 +87,6 @@ if not isinstance(settings, dict) or not all(isinstance(settings.get(section, {}
 changed = False
 if settings.get("session", {}).get("maxCost") == OLD_MAX_COST:
     del settings["session"]["maxCost"]
-    changed = True
-if settings.get("session", {}).get("maxTurns") == OLD_MAX_TURNS:
-    del settings["session"]["maxTurns"]
     changed = True
 if settings.get("session", {}).get("compactionThresholdPercent") in OLD_COMPACTION_PERCENTS:
     del settings["session"]["compactionThresholdPercent"]
