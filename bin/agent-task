@@ -182,7 +182,8 @@ def main():
                 require(stored['source'] == original['source'] and stored['repo'] == original.get('repo', task['repo']),
                         'task identity belongs to a different source or repository')
                 target = next((item for item in task.get('targets', [task]) if item['repo'] == stored['repo']), task)
-                require(not target.get('branch') or not stored.get('binding') or stored['branch'] == 'refs/heads/' + target['branch'],
+                require(not target.get('branch') or (target['branch'] in stored['branches'] if stored.get('branches')
+                        else not stored.get('binding') or stored['branch'] == 'refs/heads/' + target['branch']),
                         'Selected task belongs to a different branch')
         for original, stored in zip(selected, saved):
             if original.get('default_push') == 'deny' and stored.get('id') and (stored.get('binding') or stored.get('continuation_origin')):
@@ -199,7 +200,7 @@ def main():
         metadata = [dict(old, start=new['start'], end=new['end']) for old, new in zip(saved, selected)]
         routed = route_existing(task, metadata)
         if routed:
-            if selected and all(item.get('binding') for item in saved):
+            if selected and all(item.get('binding') or item.get('branches') for item in saved):
                 routed['completion'] = metadata if isinstance(task['completion'], list) else metadata[0]
             print(json.dumps(routed, ensure_ascii=False))
             return 0

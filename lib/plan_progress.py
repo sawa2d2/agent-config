@@ -18,7 +18,7 @@ def answered(data):
         return False
     if (not isinstance(value, dict) or value.get('research_only') is not True or
             value.get('origin') != data.get('continuation_origin') or not value.get('origin') or
-            any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'completed')) or
+            any(data.get(key) for key in ('branches', 'binding', 'branch', 'bound_ids', 'merged', 'completed')) or
             any(not isinstance(value.get(key), str) or not value[key].strip() for key in ('answer', 'evidence'))):
         raise ValueError('Invalid read-only answer outcome; inspect original authorization and response evidence')
     return True
@@ -32,7 +32,7 @@ def answer_outcome(request):
         owner = cockpit_actions.origin(request)
         if owner != data.get('continuation_origin'):
             raise ValueError('Answer outcome requires the existing exact continuation owner')
-        if any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'completed')):
+        if any(data.get(key) for key in ('branches', 'binding', 'branch', 'bound_ids', 'merged', 'completed')):
             raise ValueError('Answer outcome cannot finish implementation or finalized tasks')
         previous = data.get('progress') or {}
         if previous.get('authorized') is not True or previous.get('actor') != 'coordinator':
@@ -63,7 +63,7 @@ def close_research(request):
         owner = cockpit_actions.origin(request)
         if data.get('id') != request['id'] or (data.get('continuation_origin') not in (None, owner)):
             raise ValueError('Research closure requires the exact plan ID and existing continuation owner')
-        if any(data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
+        if any(data.get(key) for key in ('branches', 'binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
             raise ValueError('Research closure cannot archive Git-bound tasks; use existing finalization')
         closure = dict(origin=owner, no_development=True, user_request=request['user_request'])
         question_id = request.get('question')
@@ -122,6 +122,7 @@ def progress(data):
             action = available[identity]
             if action.get('worker'):
                 worker = cockpit_actions.worker(value['origin'], action['worker'])
+                plans.worker_task(data, worker)
                 if not set(plans.worker_plan_ids(worker)).intersection(data.get('bound_ids', [data['id']])):
                     raise ValueError('Action worker belongs to a different plan task')
             selected.append(action)

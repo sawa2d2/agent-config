@@ -578,5 +578,25 @@ assert all(records[i]['bound_ids'] == ids and not records[i].get('completed') fo
 assert json.loads(Path(records[ids[0]]['binding']).read_text())['ids'] == ids
 assert plan.read_bytes() == before
 call('--cwd', str(cockpit), '--plan-task', identity, 'task', ok=False)
+
+plan.write_text(plan.read_text() + '- parallel\n')
+request.update(lines=plan.read_text().splitlines(), start=[9, 0], end=[9, 0])
+prepared = task_command('prepare', dict(request=request))
+identity = task_command('send', dict(request=request, reviewed=prepared, confirmed=True))['completion']['id']
+plan.write_text(plan.read_text().rstrip() + ' <!-- agent-task:' + identity + ' -->\n')
+lease_path.write_text(json.dumps(dict(lease, plan_targets=[identity])))
+branches = ['feat/first', 'feat/second', 'feat/third']
+options = ['--repo', str(plan_repo), '--ocp-origin', str(origin), '--plan-task', identity]
+for branch in branches:
+    options.extend(['--plan-branch', branch])
+before = plan.read_bytes()
+for branch in branches:
+    call(*options, branch, 'Implement ' + branch, cwd=cockpit, extra={'EXPECTED_PLAN_ID': identity})
+call(*options, 'feat/fourth', 'Outside scope', cwd=cockpit, ok=False)
+members = json.loads((base / 'plan-state/agent-config/plan-tasks' / (identity + '.json')).read_text())['branches']
+workers = {w['branch']: w['id'] for w in listing(plan_repo) if w.get('plan_task') == identity}
+assert sorted(workers) == branches and len(set(workers.values())) == 3
+assert workers == {branch: member['worker'] for branch, member in members.items()}
+assert plan.read_bytes() == before
 print('PASS: Codex delegation launch, explicit repository selection, lifecycle, shared state and failures (fake agents/tmux)')
 PY

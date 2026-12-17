@@ -99,6 +99,7 @@ def command(api, action, request):
             identity = uuid.uuid4().hex
             value = dict(id=identity, origin=name, repo=str(repo), workers=request['workers'], base=base,
                          commits=commits, worktree=path, conflict=conflict, dirty=changes)
+            value['snapshot'] = git(path, 'rev-parse', 'HEAD').stdout.strip()
             cockpit_actions.save(folder / (identity + '.json'), value)
             return dict(value, stale=heads(repo, records) != commits)
         identity = request.get('id', '')
@@ -120,6 +121,7 @@ def command(api, action, request):
                                        and not value['integration_dirty'] and not value['dirty'])
         if action == 'integration-refresh' and value['stale']:
             value['worktree'], value['conflict'] = build(repo, value['base'], current)
+            value['snapshot'] = git(value['worktree'], 'rev-parse', 'HEAD').stdout.strip()
             value['commits'] = current
             value['current_commits'] = heads(repo, records)
             value['stale'] = value['current_commits'] != current
@@ -134,6 +136,12 @@ def command(api, action, request):
                 raise ValueError('Result requires the exact current worktree, commits and concrete outcome')
             value['result'] = result.strip()
             value['result_current'] = not bool(value['integration_dirty'] or value['dirty'])
+            if 'plan_task' in request or 'plan_task' in value:
+                import plan_completion
+                if not isinstance(request.get('passed'), bool) or request.get('plan_task') != value.get('plan_task', request.get('plan_task')):
+                    raise ValueError('Expected the original plan task and an explicit boolean check outcome')
+                value.update(plan_task=request['plan_task'], passed=request['passed'])
+                plan_completion.record_integration(value['plan_task'], value)
             cockpit_actions.save(path, value)
         return value
 
@@ -156,6 +164,9 @@ def pending(api, name, selected=None):
         try:
             value = api.read(path)
             if value.get('origin') != name or (selected is not None and not set(value['workers']).issubset(selected)):
+                continue
+            if value.get('plan_task') and any(cockpit_actions.worker(name, worker).get('finalized')
+                                              for worker in value['workers']):
                 continue
             repo, records = workers(name, value['workers'])
             current = heads(repo, records)

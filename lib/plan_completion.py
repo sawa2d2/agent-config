@@ -131,6 +131,8 @@ def manual_complete(request):
         data = json.loads(path.read_text()) if path.exists() else dict(task)
         if any(data.get(key) != task.get(key) for key in ('id', 'source', 'done')):
             raise ValueError('Manual completion identity changed')
+        if data.get('branches'):
+            raise ValueError('Parallel plans require individual branch finalization')
         if legacy_retry and 'outcome' not in data and any(
                 data.get(key) for key in ('binding', 'branch', 'bound_ids', 'merged', 'receipt', 'pr')):
             raise ValueError('Select the Git-bound task in plan.md and confirm its outcome first')
@@ -229,7 +231,17 @@ def context(cwd=None):
     return common, branch, common / ('plan-task-' + key + '.json')
 
 
-def validate_delegation(task_id, cwd=None):
+def validate_scope(data, scope):
+    if data.get('branches'):
+        if not scope or sorted(data['branches']) != scope['branches']:
+            raise ValueError('Approved branch membership changed')
+        if data['branches'][scope['branch']]:
+            raise ValueError('Plan branch already assigned')
+    if scope and data.get('continuation_origin', scope['origin']) != scope['origin']:
+        raise ValueError('Parallel plan belongs to another Planner')
+
+
+def validate_delegation(task_id, cwd=None, scope=None):
     data = json.loads(record(task_id).read_text())
     common, _, _ = context(cwd)
     expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
@@ -237,6 +249,7 @@ def validate_delegation(task_id, cwd=None):
         raise ValueError('selected task targets a different repository')
     if data.get('merged') or data.get('binding') or data.get('completed'):
         raise ValueError('selected task is already bound, merged or completed; inspect agent-task list')
+    validate_scope(data, scope)
     # Do not launch a worker whose identity exists only in an unsaved buffer.
     marker = ' <!-- agent-task:' + task_id + ' -->'
     if sum(line.endswith(marker) for line in read_text(Path(data['source'])).splitlines()) != 1:
@@ -251,8 +264,32 @@ def worker_plan_ids(worker):
     return worker.get('plan_tasks') or ([worker['plan_task']] if worker.get('plan_task') else [])
 
 
+def worker_task(task, worker):
+    if not task.get('branches'):
+        return task
+    member = task['branches'].get(worker['branch'])
+    if (not member or member['worker'] != worker['id'] or member['worktree'] != worker['worktree']
+            or task['continuation_origin'] != worker['ocp_origin'] or worker_plan_ids(worker) != [task['id']]):
+        raise ValueError('Parallel plan worker binding changed')
+    return {**task, **member}
+
+
 def continuation_owner(task):
     """Resolve existing work from explicit bindings, never from a selected ID alone."""
+    if task.get('branches'):
+        import cockpit_actions
+        owner = task['continuation_origin']
+        primary = git('worktree', 'list', '--porcelain', '-z', cwd=task['repo']).stdout.split('\0')[0]
+        for branch, member in task['branches'].items():
+            if member and not member.get('finalized'):
+                ref = cockpit_actions.read(Path(owner + '.workers') / (member['worker'] + '.json'))
+                if primary != 'worktree ' + ref['repo']:
+                    raise ValueError('Worker origin repository changed')
+                worker = cockpit_actions.worker(owner, member['worker'])
+                worker_task(task, worker)
+                if worker['branch'] != branch or json.loads(Path(member['binding']).read_text()) != dict(id=task['id']):
+                    raise ValueError('Parallel branch binding changed')
+        return dict(plan=task['id'], origin=owner, identity=json.loads(Path(owner).read_text()))
     if not task.get('binding'):
         owner = task.get('continuation_origin')
         if not owner:
@@ -302,7 +339,8 @@ def branch_owner(repo, branch):
         owners = []
         for task_id in binding_ids(json.loads(binding.read_text())):
             task = json.loads(record(task_id).read_text())
-            if task.get('binding') != str(binding) or task.get('branch') != ref:
+            member = task.get('branches', {}).get(branch, task)
+            if member.get('binding') != str(binding) or member.get('branch') != ref:
                 raise ValueError('Plan branch binding changed')
             owners.append(continuation_owner(task))
         if len({owner['origin'] for owner in owners}) != 1:
@@ -344,7 +382,7 @@ def bound_tasks(task_id):
     return tasks
 
 
-def bind(task_id, cwd=None):
+def bind(task_id, cwd=None, scope=None, worker=None):
     requested = [task_id] if isinstance(task_id, str) else task_id
     common, branch, binding = context(cwd)
     with locked():
@@ -352,6 +390,7 @@ def bind(task_id, cwd=None):
         ids = list(dict.fromkeys(ids + requested))
         tasks = [json.loads(record(identity).read_text()) for identity in ids]
         for data in tasks:
+            validate_scope(data, scope)
             expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
             if common != expected:
                 raise ValueError('selected task targets a different repository')
@@ -359,11 +398,20 @@ def bind(task_id, cwd=None):
                 raise ValueError('selected task is already bound to another branch')
             if data.get('merged') or data.get('completed'):
                 raise ValueError('selected task was already merged or completed')
-        for data in tasks:
-            data.update(binding=str(binding), branch=branch)
-            if len(ids) > 1:
-                data['bound_ids'] = ids
+        if scope:
+            if len(ids) != 1 or binding.exists() or data.get('binding') or branch != 'refs/heads/' + scope['branch']:
+                raise ValueError('Parallel plan requires an unassigned branch')
+            data['continuation_origin'] = scope['origin']
+            members = data.setdefault('branches', {key: {} for key in scope['branches']})
+            members[scope['branch']] = dict(worker=worker, binding=str(binding), branch=branch,
+                                             worktree=git('rev-parse', '--show-toplevel', cwd=cwd).stdout.strip())
             write(record(data['id']), data)
+        else:
+            for data in tasks:
+                data.update(binding=str(binding), branch=branch)
+                if len(ids) > 1:
+                    data['bound_ids'] = ids
+                write(record(data['id']), data)
         write(binding, dict(id=ids[0], ids=ids) if len(ids) > 1 else dict(id=ids[0]))
     print('Bound plan tasks ' + ', '.join(requested) + ' to ' + branch)
 
@@ -417,6 +465,109 @@ def write_text(path, content):
         stream.write(content)
 
 
+def reviewed_member(task, member):
+    import cockpit_actions
+    import worker_notifications
+    worker = cockpit_actions.worker(task['continuation_origin'], member['worker'])
+    worker_task(task, worker)
+    report = worker.get('report') or {}
+    reviews = worker_notifications.review_reports(worker)
+    commit = git('rev-parse', member['branch'], cwd=task['repo']).stdout.strip()
+    common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=task['repo']).stdout.strip())
+    if (worker['branch'] != member['branch'].removeprefix('refs/heads/')
+            or context(member['worktree']) != (common, member['branch'], Path(member['binding']))
+            or json.loads(Path(member['binding']).read_text()) != dict(id=task['id'])
+            or git('status', '--porcelain', cwd=member['worktree']).stdout
+            or report.get('state') != 'completed' or not report.get('checks')
+            or commit not in report.get('commits', []) or not reviews or reviews[-1]['report'] != report
+            or worker_notifications.pending_reviews(worker)
+            or reviews[-1]['review'].get('reviewer') != task['continuation_origin']):
+        raise ValueError('Parallel branch needs a clean reviewed completed report at its current commit')
+    return dict(commit=commit, report=report, review=reviews[-1]['review'])
+
+
+def record_integration(task_id, value):
+    with locked():
+        path = record(task_id)
+        task = json.loads(path.read_text())
+        members = list(task.get('branches', {}).values())
+        if (task.get('continuation_origin') != value['origin'] or not members or not all(members)
+                or any(m.get('receipt') for m in members)
+                or {m['worker'] for m in members} != set(value['workers'])
+                or value['conflict'] or not value['result_current']
+                or git('rev-parse', 'HEAD', cwd=value['worktree']).stdout.strip() != value['snapshot']):
+            raise ValueError('Expected the clean combined snapshot of all authorized workers')
+        for member in members:
+            evidence = reviewed_member(task, member)
+            if evidence['commit'] != value['commits'][member['worker']]:
+                raise ValueError('Reviewed branch changed during integration')
+            member['evidence'] = evidence
+        task['integration'] = dict(id=value['id'], base=value['base'], result=value['result'], passed=value['passed'],
+                                   tree=git('rev-parse', 'HEAD^{tree}', cwd=value['worktree']).stdout.strip())
+        write(path, task)
+
+
+def finish_member(task, worker):
+    if not worker:
+        if task.get('branches'):
+            raise ValueError('Parallel finalization requires the specific worker from finish-binding')
+        return task
+    matches = [m for m in task.get('branches', {}).values() if m.get('worker') == worker]
+    if len(matches) != 1 or not task.get('integration', {}).get('passed'):
+        raise ValueError('Expected one authorized worker with passing integration evidence')
+    return matches[0]
+
+
+def project_receipt(task, worker, receipt, delegate, repo):
+    verify_worker_receipt(receipt)
+    with delegate['writing'](*repo) as ledger:
+        path = ledger / (worker + '.json')
+        current = delegate['read'](path)
+        worker_task(task, current)
+        if current['id'] != worker or current.get('finalized', receipt) != receipt:
+            raise ValueError('Worker finalization evidence changed')
+        if not current.get('finalized'):
+            current.update(finalized=receipt, updated_at=delegate['now']())
+            delegate['replace'](path, current)
+
+
+def complete_parallel(task_id, worker, delegate):
+    if delegate is None:
+        delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
+    repo = delegate['repository']()
+    with locked():
+        path = record(task_id)
+        task = json.loads(path.read_text())
+        member = finish_member(task, worker)
+        receipt = member.get('receipt')
+        binding = Path(member['binding'])
+        if (not receipt or binding.parent != repo[1] or
+                git('show-ref', '--verify', '--quiet', member['branch'], check=False).returncode != 1):
+            raise ValueError('Parallel completion requires a squash receipt and successful branch cleanup')
+        if binding.exists() and json.loads(binding.read_text()) != dict(id=task_id):
+            raise ValueError('Parallel branch binding changed')
+        if not member.get('finalized'):
+            project_receipt(task, worker, receipt, delegate, repo)
+            member['finalized'] = True
+            write(path, task)
+        binding.unlink(missing_ok=True)
+        ready = all(m.get('finalized') for m in task['branches'].values())
+        if ready and not task.get('merged'):
+            for item in task['branches'].values():
+                verify_worker_receipt(item['receipt'])
+                if item['receipt']['default_ref'] != receipt['default_ref']:
+                    raise ValueError('Parallel branches landed on different refs')
+            if git('rev-parse', receipt['default_ref'] + '^{tree}').stdout.strip() != task['integration']['tree']:
+                raise ValueError('Final tree differs from the verified integration')
+            task['merged'] = True
+            write(path, task)
+    if ready:
+        complete_one(task_id)
+    for result in delegate['cleanup_completed'](repo, worker):
+        print('Worker cleanup: ' + json.dumps(result))
+    return 0
+
+
 def complete_one(task_id):
     with locked():
         path = record(task_id)
@@ -426,9 +577,11 @@ def complete_one(task_id):
         if data.get('completed'):
             print('Plan task already completed: ' + task_id)
             return
-        binding = Path(data['binding'])
-        if binding.exists() and task_id not in binding_ids(json.loads(binding.read_text())):
+        binding = Path(data['binding']) if not data.get('branches') else None
+        if binding and binding.exists() and task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('branch binding changed; preserve both tasks')
+        if data.get('branches') and data.get('server') and not Path(data['server']).exists():
+            raise ValueError('Owning editor unavailable; retain receipts and retry completion')
         if data.get('server') and Path(data['server']).exists():
             expression = "luaeval(\"require('agent_config_plan').complete(_A)\", " + json.dumps(json.dumps(data)) + ')'
             result = subprocess.run(['nvim', '--server', data['server'], '--remote-expr', expression],
@@ -454,6 +607,8 @@ def complete_one(task_id):
 
 
 def complete(task_id, delegate=None):
+    if ':' in task_id:
+        return complete_parallel(*task_id.split(':', 1), delegate)
     # Validate the whole explicit group before moving anything. Each member's
     # receipt and completion remain durable if a later archive needs recovery.
     with locked():
@@ -490,6 +645,18 @@ def finish_binding():
         ids = binding_ids(json.loads(binding.read_text()))
         task_id = ids[0]
         tasks = bound_tasks(task_id)
+        if tasks[0].get('branches'):
+            task = tasks[0]
+            member = task['branches'].get(branch.removeprefix('refs/heads/'))
+            if not member or member['worktree'] != git('rev-parse', '--show-toplevel').stdout.strip():
+                raise ValueError('Parallel worktree changed')
+            if not task.get('integration', {}).get('passed'):
+                raise ValueError('Parallel plan requires passing integrated checks before finalization')
+            for item in task['branches'].values():
+                if not item.get('merged') and reviewed_member(task, item) != item['evidence']:
+                    raise ValueError('Parallel integration is stale')
+            task_id += ':' + member['worker']
+            tasks = [{**task, **member}]
         if [task['id'] for task in tasks] != ids or any(
                 task.get('binding') != str(binding) or task.get('branch') != branch or task.get('merged')
                 for task in tasks):
@@ -502,8 +669,10 @@ def finish_binding():
 def finish_record_one(task_id, default_ref, merge_sha, feature_sha=None):
     """Persist squash evidence before cleanup; never archive or release binding."""
     with locked():
+        task_id, _, worker = task_id.partition(':')
         path = record(task_id)
-        data = json.loads(path.read_text())
+        parent_task = json.loads(path.read_text())
+        data = finish_member(parent_task, worker)
         common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
         binding = Path(data['binding'])
         if binding.parent != common:
@@ -520,6 +689,9 @@ def finish_record_one(task_id, default_ref, merge_sha, feature_sha=None):
         if task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('plan task/branch association disagrees')
         feature_sha = feature_sha or git('rev-parse', data['branch'] + '^{commit}').stdout.strip()
+        if worker and (feature_sha != data['evidence']['commit'] or any(
+                item.get('receipt', {}).get('commit') == merge_sha for item in parent_task['branches'].values())):
+            raise ValueError('Squash does not match distinct reviewed branch evidence')
         parents = git('rev-list', '--parents', '-n', '1', merge_sha).stdout.split()
         if len(parents) != 2 or git('merge-base', '--is-ancestor', merge_sha, default_ref, check=False).returncode:
             raise ValueError('merge commit must be a single-parent commit on the default branch')
@@ -530,11 +702,13 @@ def finish_record_one(task_id, default_ref, merge_sha, feature_sha=None):
             raise ValueError('squash tree does not integrate the bound feature work')
         data.update(merged=True, receipt=dict(kind='git-squash', default_ref=default_ref,
                     commit=merge_sha, parent=parent, feature=feature_sha))
-        write(path, data)
+        write(path, parent_task)
     return 0
 
 
 def finish_record(task_id, default_ref, merge_sha, feature_sha=None):
+    if ':' in task_id:
+        return finish_record_one(task_id, default_ref, merge_sha, feature_sha)
     tasks = bound_tasks(task_id)
     for task in tasks:
         finish_record_one(task['id'], default_ref, merge_sha, feature_sha)
@@ -564,8 +738,13 @@ def squash_receipt(evidence):
     return dict(kind='git-squash', default_ref=default_ref, commit=merge_sha, feature=evidence['feature'])
 
 
+def finish_data(token):
+    task_id, _, worker = token.partition(':')
+    return finish_member(json.loads(record(task_id).read_text()), worker)
+
+
 def legacy_receipt(task_id, evidence):
-    data = json.loads(record(task_id).read_text())
+    data = finish_data(task_id)
     if evidence['id'] != task_id or evidence['branch'] != data['branch']:
         raise ValueError('wrapper task identity disagrees')
     receipt = squash_receipt(evidence)
@@ -596,7 +775,7 @@ def worker_association(primary, branch, task_id):
 
 def finish_success(task_id, delegate=None):
     # Called after full success; only a previously verified receipt can archive.
-    data = json.loads(record(task_id).read_text())
+    data = finish_data(task_id)
     if not data.get('merged') or not data.get('receipt'):
         evidence = os.environ.get('AGENT_TASK_FINISH_CONTEXT')
         if not evidence:
@@ -705,7 +884,13 @@ def reconcile_worker(worker_id):
         task = json.loads(record(worker['plan_task']).read_text())
         if task['id'] != worker['plan_task']:
             raise ValueError('plan identity changed')
-        reconcile_plan_workers(task, worker_id, delegate=delegate)
+        if task.get('branches'):
+            member = finish_member(task, worker_id)
+            if not member.get('finalized'):
+                raise ValueError('Parallel branch finalization is incomplete')
+            project_receipt(task, worker_id, member['receipt'], delegate, delegate['repository']())
+        else:
+            reconcile_plan_workers(task, worker_id, delegate=delegate)
     print('Reconciled finalized worker ' + worker_id)
     return 0
 
@@ -767,7 +952,7 @@ def finish(args):
     branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
-    worker = worker_association(primary, branch, task_id)
+    worker = worker_association(primary, branch, task_id.split(':')[0] if task_id else None)
     # Retain executable helpers before gfinish can delete this source worktree.
     delegate = worker[0] if worker else (runpy.run_path(
         str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)
@@ -782,7 +967,7 @@ def finish(args):
         print('Branch remains; no completion or worker cleanup recorded.')
         return 0
     if task_id:
-        data = json.loads(record(task_id).read_text())
+        data = finish_data(task_id)
         if not data.get('merged'):
             legacy_receipt(task_id, evidence)
         finish_success(task_id, delegate=delegate)
@@ -802,7 +987,7 @@ def retarget(task_id, repo):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
-        if data.get('binding') or data.get('merged'):
+        if data.get('branches') or data.get('binding') or data.get('merged'):
             raise ValueError('cannot retarget a bound or merged task')
         data['repo'] = str(target)
         write(path, data)
@@ -837,6 +1022,8 @@ def bind_pr_one(task_id, url):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
+        if data.get('branches'):
+            raise ValueError('Parallel plans require individual branch finalization')
         binding = Path(data['binding'])
         if binding.parent != common or task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('plan task is not bound to this repository')

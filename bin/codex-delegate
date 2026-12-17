@@ -392,9 +392,19 @@ def launch(args, context):
     policy = delegation_policy(args, ocp_origin)
     args.worker_owned = bool(policy and policy['mode'] == 'detached')
     worker_log.validate_plan_kickoff(ocp_origin, args.plan_task)
+    scope = None
+    if args.plan_branch:
+        if not ocp_origin or args.worker_owned or args.branch not in args.plan_branch:
+            raise ValueError("Parallel plan branches require their managing Planner and approved branch")
+        if len(set(args.plan_branch)) != len(args.plan_branch) or len(args.plan_branch) < 2:
+            raise ValueError("Supply distinct approved branches")
+        for branch in args.plan_branch:
+            if git("check-ref-format", "--branch", branch) != branch:
+                raise ValueError("Invalid plan branch")
+        scope = dict(origin=ocp_origin, branches=sorted(args.plan_branch), branch=args.branch)
     if args.plan_task:
         for identity in args.plan_task:
-            plan_completion.validate_delegation(identity, cwd=root)
+            plan_completion.validate_delegation(identity, cwd=root, scope=scope)
     task_id = uuid.uuid4().hex
     command = worker_command(args.model)
     command.append(worker_prompt(prompt, task_id))
@@ -427,7 +437,7 @@ def launch(args, context):
         directory = run("gwt-path", "-b", args.branch)
         update(context, task_id, worktree=directory)
         if args.plan_task:
-            plan_completion.bind(args.plan_task, cwd=directory)
+            plan_completion.bind(args.plan_task, cwd=directory, scope=scope, worker=task_id)
         trust_worktree(directory)
         if selected:
             subprocess.run([task_cli, "select", selected], cwd=directory, check=True)
@@ -522,6 +532,7 @@ def main():
     parser.add_argument('--evaluation-owner', choices=('worker', 'planner'), help='Planner choice from requirements: worker evaluates internally, or planner evaluates/replans/coordinates')
     parser.add_argument('--orchestration-reason', help='concrete requirements behind the evaluation-owner choice')
     parser.add_argument('--ack-worker-ownership', action='store_true', help='acknowledge startup or independently verified exact-session recovery in a running report')
+    parser.add_argument("--plan-branch", action="append", help="repeat the full approved branch set for one managed plan")
     parser.add_argument("--plan-task", metavar="ID", action="append", help="bind an explicit saved plan item; repeat for a shared implementation branch")
     description = parser.add_mutually_exclusive_group()
     description.add_argument("--user-request", help="original user wording for history, only when actually available")
@@ -546,13 +557,13 @@ def main():
     argv = sys.argv[1:]
     prefix = []
     while argv:
-        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--ocp-origin", "--user-request", "--task-description", "--evaluation-owner", "--orchestration-reason"):
+        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--plan-branch", "--ocp-origin", "--user-request", "--task-description", "--evaluation-owner", "--orchestration-reason"):
             option = "--model" if argv[0] == "-m" else argv[0]
             if len(argv) < 2 or not argv[1]:
                 parser.error(f"{option} requires a nonempty value")
             prefix.append(option + "=" + argv[1])
             argv = argv[2:]
-        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--ocp-origin=", "--user-request=", "--task-description=", "--evaluation-owner=", "--orchestration-reason=")):
+        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--plan-branch=", "--ocp-origin=", "--user-request=", "--task-description=", "--evaluation-owner=", "--orchestration-reason=")):
             prefix.append(argv[0])
             argv = argv[1:]
         elif argv[0] in ("--pane", "--worker-owned"):
@@ -575,6 +586,8 @@ def main():
         if value is not None:
             if not value.strip() or args.cwd is not None or args.list or args.log or args.logs or args.ocp or args.status or args.report or args.cleanup_completed:
                 parser.error("history descriptions require nonempty text and apply only to branch launch")
+    if args.plan_branch and (args.ocp or not args.plan_task or len(args.plan_task) != 1):
+        parser.error("--plan-branch requires exactly one --plan-task")
     if args.ocp:
         if any((args.branch, args.prompt, args.repo, args.cwd, args.model, args.ocp_origin, args.plan_task,
                 args.session, args.pane, args.summary, args.checks, args.commit)) or args.worktree_subdir != '.':

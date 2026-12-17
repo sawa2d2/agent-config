@@ -164,6 +164,7 @@ def worker_tick(api, request):
                         for task_id in plans.worker_plan_ids(worker):
                             task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)
                             task_revisions[task_id] = task
+                            task = plans.worker_task(task, worker)
                             if (task.get('id') != task_id or task.get('branch') != 'refs/heads/' + worker['branch'] or not task.get('binding')):
                                 raise ValueError('Worker plan binding changed')
                             if not task.get('completed'):
@@ -569,6 +570,7 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
             for task_id in plans.worker_plan_ids(worker):
                 task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)
                 evidence[task_id] = task
+                task = plans.worker_task(task, worker)
                 if task.get('branch') != 'refs/heads/' + worker['branch'] or not task.get('binding'):
                     raise ValueError('Plan worker binding changed')
                 if not task.get('completed') and task_id not in plans.binding_ids(api.read(Path(task['binding']))):

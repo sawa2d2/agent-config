@@ -1987,6 +1987,35 @@ not a required repeat of the automated synthetic checks.
 
 ## Explicit parallel integration
 
+For a single saved selection split across branches, obtain one scoped delegation
+approval covering the named branches, assignments and integration checks.
+The original Planner starts one managed Worker per branch concurrently. For
+example, with the selected ID, exact origin and authorized prompts in variables,
+
+```bash
+scope=(--ocp-origin "$origin" --plan-task "$id" --plan-branch one --plan-branch two --plan-branch three)
+codex-delegate "${scope[@]}" one "$first" &
+codex-delegate "${scope[@]}" two "$second" &
+codex-delegate "${scope[@]}" three "$third" &
+wait
+```
+
+Check each launch and report separately. The first binding fixes membership
+and the Planner. Reselecting the saved item routes to that Planner. Keep one
+progress entry and review each Worker's checks and current commit separately
+with `--ocp review`. Start the integration below with all Worker IDs and the
+current default branch commit. Run the agreed checks in the returned clone.
+Include `"plan_task":"ID"` and boolean `"passed":true` or `"passed":false` in
+the integration-result request with the exact commits, worktree and outcome.
+Only a passing clean snapshot with all reviews allows finalization.
+
+Each worktree still requires its own exact human `A` and normal
+`agent-task finish --worktree` procedure. The finish hooks carry an opaque
+`ID:WORKER_ID` receipt key. Keep the reviewed heads unchanged during
+finalization. Only the last successful cleanup can archive the parent, once
+all individual squash receipts verify and the final tree matches the tested
+tree. A mismatch retains the evidence and leaves the item open.
+
 When the user explicitly asks to test named workers together, the owning
 conversation can start an integration with the exact origin, worker IDs and
 base commit. It must first identify the intended workers and their common

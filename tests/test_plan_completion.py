@@ -98,6 +98,95 @@ git('branch', '-D', branch)
         lines[i] = lines[i].rstrip('\n') + ' <!-- agent-task:' + metadata['id'] + ' -->\n'
         self.plan.write_text(''.join(lines))
 
+    def test_three_branches_one_selection(self):
+        from unittest.mock import patch
+        import plan_completion
+        self.git('switch', '-q', 'main')
+        _, task = self.selected()
+        self.mark(task)
+        identity = task['id']
+        origin = str(self.base / 'origin.json')
+        Path(origin).write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='planner')))
+        registry = Path(origin + '.workers')
+        ledger = self.repo / '.codex-tasks'
+        registry.mkdir()
+        ledger.mkdir()
+        branches = ['one', 'two', 'three']
+        workers = []
+        def ocp(action, ok=True, **values):
+            result = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--ocp', action], cwd=self.repo,
+                env=dict(self.env, TMPDIR=str(self.base)), input=json.dumps(dict(origin=origin, **values)),
+                text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+            if ok:
+                return json.loads(result.stdout)
+        base = self.git('rev-parse', 'HEAD')
+        for index, branch in enumerate(branches):
+            worker = str(index) * 32
+            workers.append(worker)
+            tree = self.base / branch
+            self.git('worktree', 'add', '-qb', branch, str(tree))
+            scope = dict(origin=origin, branches=sorted(branches), branch=branch)
+            with patch.dict(os.environ, self.env):
+                plan_completion.validate_delegation(identity, self.repo, scope)
+                plan_completion.bind(identity, tree, scope, worker)
+                for changed in [dict(origin='other'), dict(branches=branches + ['four']), {}]:
+                    with self.assertRaises(ValueError):
+                        plan_completion.validate_delegation(identity, self.repo, dict(scope, **changed))
+            (tree / branch).write_text(branch)
+            self.git('add', branch, cwd=tree)
+            self.git('commit', '-qm', branch, cwd=tree)
+            (registry / (worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
+            (ledger / (worker + '.json')).write_text(json.dumps(dict(id=worker, branch=branch,
+                worktree=str(tree), plan_task=identity, ocp_origin=origin)))
+            subprocess.run([str(ROOT / 'bin/codex-delegate'), '--report', worker, 'completed', '--summary', branch,
+                '--checks', 'checked ' + branch, '--commit', self.git('rev-parse', branch)], cwd=tree,
+                env=self.env, check=True, capture_output=True)
+            notice = json.loads((ledger / (worker + '.json')).read_text())['notifications'][0]
+            ocp('review', worker=worker, id=notice['id'], reviewer=origin, reported_at=notice['reported_at'],
+                summary='Verified ' + branch)
+        _, routed = self.selected()
+        self.assertEqual(routed['id'], identity)
+        self.cli('complete', identity, ok=False)
+        started = ocp('integration-start', workers=workers, base=base)
+        result = {key: started[key] for key in ('id', 'worktree', 'commits')}
+        for branch in branches:
+            self.assertEqual((Path(started['worktree']) / branch).read_text(), branch)
+        ocp('integration-result', **result, plan_task=identity, passed=True, result='Initial pass')
+        ocp('integration-result', **result, plan_task=identity, passed=False, result='failed')
+        primary = self.repo
+        self.repo = self.base / 'one'
+        self.cli('finish-binding', ok=False)
+        self.repo = primary
+        ocp('integration-result', **result, plan_task=identity, passed=True, result='All three files match')
+        dirty = self.base / 'three' / 'unreviewed'
+        dirty.write_text('pending')
+        self.cli('finish', '--worktree', str(self.base / 'one'), '-y', ok=False)
+        dirty.unlink()
+        # Exercise the external helper's three callbacks and the wrapper retry.
+        helper = self.bin / 'gfinish'
+        script = helper.read_text().replace("branch = git('branch', '--show-current')", """
+os.chdir(sys.argv[sys.argv.index('--worktree') + 1])
+token = subprocess.check_output(['agent-task', 'finish-binding'], text=True).strip()
+branch = git('branch', '--show-current')""").replace('if current != primary:', """
+subprocess.run(['agent-task', 'finish-record', token, 'refs/heads/main', git('rev-parse', 'HEAD')], check=True)
+if current != primary:""")
+        helper.write_text(script + "subprocess.run(['agent-task', 'finish-success', token], check=True)\n")
+        for index, branch in enumerate(branches):
+            self.repo = self.base / branch
+            token = self.cli('finish-binding').stdout.strip()
+            self.assertEqual(token, identity + ':' + workers[index])
+            self.repo = primary
+            self.cli('finish', '--worktree', str(self.base / branch), '-y')
+            saved = json.loads(self.cli('list').stdout)[0]
+            member = saved['branches'][branch]
+            self.assertEqual(member['receipt']['feature'], started['commits'][workers[index]])
+            self.assertEqual(json.loads((ledger / (workers[index] + '.json')).read_text())['finalized'], member['receipt'])
+            self.assertEqual(identity in self.plan.read_text(), index < 2)
+            self.assertEqual(self.done.read_text().count(identity), int(index == 2))
+        self.cli('complete', token)
+        self.assertEqual(self.done.read_text().count(identity), 1)
+
     def bound(self):
         _, data = self.selected()
         self.mark(data)

@@ -249,7 +249,13 @@ def send(task, completion=None):
     codex = worker == 'codex'
     plan_binding = ("For Git selections carrying a plan task identity, pass `--plan-task ID` to "
                     "codex-delegate. It binds before worker startup. Do not omit --plan-task "
-                    "to turn selected plan work into an unbound worker." if codex else
+                    "to turn selected plan work into an unbound worker. "
+                    "For one approved parallel split, launch the managed Workers concurrently from this "
+                    "origin with the same --plan-task ID and repeat --plan-branch NAME for every approved "
+                    "branch on each launch. Review each report and its checks separately. Use integration-start "
+                    "with all Worker IDs and the default branch commit, test the combined clone, then include "
+                    "plan_task and boolean passed in integration-result. Require separate human A for each "
+                    "worktree. Only finalization archives the parent." if codex else
                     "For Git selections carrying a plan task identity, explicitly instruct the worker "
                     "to run `agent-task bind ID` in the assigned branch before implementation. "
                     "Never turn selected plan work into an unbound worker.")
