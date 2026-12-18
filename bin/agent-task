@@ -19,6 +19,27 @@ def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
 
 
+def checkout_directory(route, branch):
+    require(route["mode"] == "worktree", "use requires non-ignored Git work")
+    listing = git(route["repo"], "worktree", "list", "--porcelain", "-z")
+    require(listing.returncode == 0, listing.stderr.strip() or "Cannot list worktrees")
+    matches = [Path(record.split("\0", 1)[0].removeprefix("worktree "))
+               for record in listing.stdout.split("\0\0")
+               if "branch refs/heads/" + branch in record.split("\0")]
+    require(matches, f"No matching checkout for {branch}")
+    require(len(matches) == 1, f"Multiple checkouts for {branch}")
+    root = matches[0]
+    path = (root / route["subdir"]).resolve()
+    require(path.is_dir(), f"Target is not an existing directory: {path}")
+    # A stale worktree entry can point at a replacement repository.
+    identity = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    source = git(route["repo"], *identity)
+    target = git(path, *identity, "--show-toplevel")
+    require(source.returncode == target.returncode == 0 and target.stdout == source.stdout + str(root) + "\n",
+            f"Target is outside the matching checkout: {path}")
+    return path
+
+
 def prepare(request):
     lines = request["lines"]
     require(isinstance(lines, list) and lines and all(isinstance(s, str) and "\n" not in s and "\r" not in s and "\0" not in s for s in lines), "lines must be buffer lines without newlines or NUL")
@@ -53,6 +74,10 @@ def prepare(request):
     config = configs[0]
     path = directory(config["path"]) if "path" in config else workspace()
     route = routing(path)
+    if any("use" in fields for fields in configs):
+        require(not multi, "Select temporary directory work separately")
+        path = checkout_directory(route, config["use"])
+        route = dict(mode="directory", repo=None, subdir=None, use=config["use"])
     branch = config.get("branch")
     if branch is not None:
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")

@@ -346,7 +346,28 @@ explicitly labeled. Receipt evidence and timestamps remain separate and intact.
 | Field | When omitted |
 | --- | --- |
 | `path` | Cockpit workspace, independent of Neovim's `:pwd` |
-| `branch` | Orchestration agent chooses when delegating Git work |
+| `branch` | Orchestration agent chooses when delegating new Git work |
+| `use` | Follow normal path routing |
+
+For temporary work in an existing checkout, select the task under the heading below.
+
+````markdown
+# Documentation
+```agent-target
+path: ~/src/project/docs
+use: feat/review
+```
+
+## Notes
+Check the links in the draft.
+````
+
+The preview shows the checked-out branch and the resolved `docs` directory
+in that repository's `feat/review` worktree. After authorization the Planner
+uses directory delegation (`--cwd`) there. This grants no branch creation,
+switching, commit, push or finalization authority. Select one such scope at
+a time. Combining `branch` and `use`, missing or ambiguous checkouts, and
+missing target directories fail before delegation.
 
 Unknown fields, including `session`, `repo`, `cwd`, and `mode`, are rejected.
 Paths must be absolute or start with `~/`; no environment or command expansion. Symlinks resolve to the canonical path shown in the preview.

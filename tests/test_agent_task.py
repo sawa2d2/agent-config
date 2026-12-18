@@ -97,7 +97,7 @@ sys.exit(1)
             self.bad(self.request(['session: ' + value]), 'Malformed agent-target field at line 3')
         self.assertFalse((self.base / 'tmux.log').exists())
 
-    def test_live_tmux_session_routing(self):
+    def isolated_tmux(self):
         (self.base / 'tmux').unlink()  # Use the real tmux binary.
         socket = str(self.base / 'socket')
 
@@ -107,6 +107,10 @@ sys.exit(1)
         pane = tmux('-f', '/dev/null', 'new-session', '-d', '-s', '0', '-P', '-F', '#{pane_id}')
         self.addCleanup(tmux, 'kill-server')
         self.env.update(TMUX=tmux('display-message', '-p', '-t', pane, '#{socket_path},#{pid},0'), TMUX_PANE=pane)
+        return tmux, socket, pane
+
+    def test_live_tmux_session_routing(self):
+        tmux, socket, pane = self.isolated_tmux()
         other = tmux('new-session', '-d', '-s', 'other', '-P', '-F', '#{session_id}')
         current = tmux('display-message', '-p', '-t', pane, '#{session_id}')
         request = self.request()
@@ -127,6 +131,55 @@ sys.exit(1)
                     subprocess.run(['tmux', '-S', socket, 'wait-for', 'worker-started'],
                                    env=self.env, check=True, timeout=5)
                     self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
+
+    def test_use_checked_out_worktree(self):
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True)
+
+        (self.repo / 'docs/file').touch()
+        git('add', 'docs/file')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'Seed')
+        target = self.base / 'existing checkout'
+        git('worktree', 'add', '-qb', 'feat/temp', str(target))
+        git('branch', 'unmatched')
+        before = git('worktree', 'list', '--porcelain'), git('branch', '--list')
+        config = [f'path: {self.repo}/docs', 'use: feat/temp']
+        request = self.request(config, '## Child')
+        request['lines'].append('Inspect docs')
+        request.update(start=[6, 0], end=[6, 12])
+        task = self.good(request)
+        self.assertEqual((task['path'], task['use'], task['branch'], task['mode']),
+                         (str(target / 'docs'), 'feat/temp', None, 'directory'))
+        code, sent = self.call(request, 'send', confirmed=True, reviewed=task)
+        self.assertEqual(code, 0, sent)
+        self.assertEqual(sent['plan_targets'], [])
+        self.assertIn('codex-delegate --cwd', sent['content'])
+        route = json.loads(sent['content'].split('Routing (keep the specified working directory):\n')[1].splitlines()[0])
+        self.assertEqual(route['git_authorization'], 'No delegated commit or push')
+        self.assertEqual(route['mode'], 'directory')
+
+        # Stand in for the authorizing Planner and the worker process.
+        _, socket, _ = self.isolated_tmux()
+        delegate = runpy.run_path(str(ROOT / 'bin/codex-delegate'))
+        command = ['sh', '-c', 'pwd > "$TASK_LOG" && tmux wait-for -S recorded']
+        with patch.dict(os.environ, self.env), patch.dict(delegate['main'].__globals__,
+                worker_command=lambda model: command, trust_worktree=lambda path: None,
+                verify_process=lambda *args: subprocess.run(['tmux', '-S', socket, 'wait-for', 'recorded'],
+                                                            check=True, timeout=5)), patch('sys.argv',
+                ['codex-delegate', '--cwd', route['path'], task['prompt']]):
+            delegate['main']()
+        self.assertEqual(Path(self.env['TASK_LOG']).read_text().strip(), str(target / 'docs'))
+        self.assertEqual(before, (git('worktree', 'list', '--porcelain'), git('branch', '--list')))
+        self.bad(self.request(config + ['branch: other']), 'branch and use')
+        self.bad(self.request([config[0], 'use: unmatched']), 'No matching checkout')
+        (self.repo / 'other').mkdir()
+        self.bad(self.request([f'path: {self.repo}/other', config[1]]), 'existing directory')
+        target.rename(self.base / 'moved')
+        git('init', '-q', str(target))
+        (target / 'docs').mkdir()
+        code, error = self.call(request, 'send', confirmed=True, reviewed=task)
+        self.assertNotEqual(code, 0)
+        self.assertIn('outside the matching checkout', error['error'])
 
     def test_target_whitespace_and_default_push_deny(self):
         request = self.request(['', f'  path : {self.repo}  ', ' \t', ' push : deny ', ''])

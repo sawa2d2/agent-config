@@ -29,7 +29,7 @@ def scopes(lines):
                         require('ignore' not in fields, f"Duplicate ignore directive at line {index + 1}")
                         fields['ignore'] = True
                     else:
-                        match = re.fullmatch(r"[ \t]*(path|branch|lead|push)[ \t]*:[ \t]*(\S(?:.*\S)?)[ \t]*", line)
+                        match = re.fullmatch(r"[ \t]*(path|branch|use|lead|push)[ \t]*:[ \t]*(\S(?:.*\S)?)[ \t]*", line)
                         require(match, f"Malformed agent-target field at line {index + 1}")
                         key, value = match.groups()
                         require(key not in fields, f"Duplicate field {key} at line {index + 1}")
@@ -39,6 +39,7 @@ def scopes(lines):
             if closing:
                 if fields is not None:
                     require(fields, "Empty agent-target block")
+                    require(not ("branch" in fields and "use" in fields), "branch and use are mutually exclusive")
                     nodes[owner]["config"] = fields
                 fence, fields = None, None
         else:
