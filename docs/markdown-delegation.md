@@ -159,6 +159,40 @@ session focuses it. A launch in the original session reports the move. Outside
 tmux, the resolved plan file identifies the singleton editor. Each editor still
 supports independent conversation tabs.
 
+## Run one improvement experiment
+
+In the `plan.md` pane, place the cursor anywhere in a repository section
+and press `Ctrl+s` in Normal mode. For example, in a section with an
+`agent-target` path pointing at the agent-config checkout, the heading,
+configuration block, blank lines and task lines all request `improve agent-config`.
+No selection or typing is needed. Me keeps its ordinary chat submission.
+
+From a shell, run `improve agent-config` with this checkout's `bin/` on
+`PATH`, or run `bin/improve agent-config` from the checkout. The directory
+name must match exactly one visible `agent-target` path in the plan.
+The command uses the open editor's unsaved plan or opens the cockpit if
+closed. A queue confirmation only indicates submission to the Planner.
+
+The current buffer supplies the inherited target path. A missing path,
+non-Git directory or temporary `use` target cannot start a cycle. The usual
+section Planner routing (including section ID registration), branch ownership
+and push restrictions apply. This sends no task text, creates no task binding
+and grants no implementation permission.
+
+The Planner investigates one problem in how agents discover, implement or
+evaluate improvements. Before changing anything it records the comparison
+and acceptance criteria in chat and measures the baseline on the original and
+an independent task. Normal Worker permissions apply. Review the conversation
+and any Worker reports for both comparisons, quality, human corrections,
+required approvals and available token usage. No candidate or a failed comparison
+ends the cycle with evidence. A supported proposal still needs human review.
+Success in later cycles remains unknown on the first run.
+
+`python3 tests/test_agent_task.py Tasks.test_improve Tasks.test_improve_cli -q`
+checks Ctrl+s and shell delivery
+with headless Neovim, CodeCompanion and a fake ACP peer. It does not run a
+candidate or evaluate model adherence.
+
 ## Start with a small note
 
 See [the short sample](markdown-delegation-sample.md). No configuration block

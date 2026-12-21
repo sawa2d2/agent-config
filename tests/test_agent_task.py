@@ -744,6 +744,82 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         hook.parent.mkdir(parents=True)
         hook.symlink_to(ROOT / 'scripts/agent-approval-marker')
 
+    def test_improve_cli(self):
+        repo = self.base / 'agent-config'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        note = self.workspace / 'plan.md'
+        section = f'## Project\n```agent-target\npath: {repo}\n```\n- unrelated task\n'
+        self.env.pop('TMUX', None)
+        self.env.pop('TMUX_PANE', None)
+        self.env.update(AGENT_CONFIG_ACP_PLANNER_MODEL='codex', ACP_SCENARIO='improve',
+                        CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent / 'plenary-nvim'),
+                        XDG_CONFIG_HOME=str(self.base / 'config'), XDG_DATA_HOME=str(self.base / 'data'),
+                        XDG_CACHE_HOME=str(self.base / 'cache'))
+        seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'codex')
+        self.script('codex-acp', (ROOT / 'tests/agent_task_acp.py').read_text())
+        nvim = shutil.which('nvim')
+        self.script('nvim', f"""
+args = [] if '--server' in sys.argv else ['--headless', '-u', os.environ['TASK_BASE'] + '/init.lua', '-i', 'NONE', '-n']
+os.execv({nvim!r}, [{nvim!r}, *args, *sys.argv[1:]])
+""")
+        (self.base / 'init.lua').write_text("""
+vim.opt.runtimepath:prepend(vim.env.CODECOMPANION_RUNTIME)
+vim.opt.runtimepath:prepend(vim.env.PLENARY_RUNTIME)
+vim.defer_fn(function() vim.cmd('cquit') end, 18000)
+local function invoke_again()
+  local function sent() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end
+  if not sent() then return vim.defer_fn(invoke_again, 100) end
+  vim.fn.delete(vim.env.TASK_LOG)
+  local plan = vim.fn.bufnr(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE .. '/plan.md')
+  vim.api.nvim_buf_set_lines(plan, 0, 0, false, { '# Unsaved', '', '', '', '' })
+  local response
+  vim.system({'improve', 'agent-config'}, {text=true}, function(result) response = result end)
+  if not vim.wait(9000, function() return response ~= nil end) or response.code ~= 0 then
+    print(vim.inspect(response))
+    vim.cmd('cquit')
+  end
+  if not vim.wait(5000, sent) then vim.cmd('cquit') end
+  vim.cmd('qa!')
+end
+vim.defer_fn(invoke_again, 100)
+""")
+        def invoke():
+            return subprocess.run([str(ROOT / 'bin/improve'), 'agent-config'], env=self.env,
+                                  text=True, capture_output=True, timeout=25)
+        note.write_text(section + section)
+        result = invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('found 2', result.stderr)
+        note.write_text(section)
+        result = invoke()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = map(json.loads, (self.base / 'acp.log').read_text().splitlines())
+        prompts = [event['params'] for event in events if event['method'] == 'session/prompt']
+        self.assertEqual([p['sessionId'] for p in prompts], ['fresh', 'fresh'])
+        for prompt in prompts:
+            text = ' '.join(part['text'] for part in prompt['prompt'])
+            self.assertIn('improve agent-config', text)
+            self.assertNotIn('unrelated task', text)
+        self.assertNotIn('Unsaved', note.read_text())
+
+    def test_improve_scope(self):
+        other = self.base / 'agent-config'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        lines = ['## First', '```agent-target', f'path: {self.repo}', '```', '### Child',
+                 '### Second', '```agent-target', f'path: {other}', '```', '## Outside']
+        def cursor(row):
+            return dict(lines=lines, kind='improve', start=[row, 0], end=[row, 0])
+        self.assertEqual(self.good(cursor(4))['repo'], str(self.repo))
+        task = self.good(cursor(5))
+        self.assertEqual(task['repo'], str(other))
+        self.assertEqual(task['prompt'].splitlines()[0], 'improve agent-config')
+        self.assertIsNone(task['completion'])
+        self.bad(cursor(9), 'requires a repository path')
+
+    def test_improve(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
+        self.headless_nvim([('codex', 'improve')])
+
     def test_approval_submission(self):
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Test', '-c',
                         'user.email=test@example.com', 'commit', '-qm', 'base', '--allow-empty'], check=True)
@@ -909,6 +985,21 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                         expected.extend(dict(sessionId=session, configId='effort', value=effort)
                                         for session in sessions[scenario])
                     self.assertEqual(settings, expected)
+                if scenario == 'improve':
+                    prompts = [event['params'] for event in events if event['method'] == 'session/prompt']
+                    self.assertEqual([p['sessionId'] for p in prompts], ['previous'] + ['fresh'] * 4)
+                    texts = ['\n'.join(part['text'] for part in p['prompt']) for p in prompts]
+                    self.assertEqual(texts[0], 'improve agent-config')
+                    for text in texts[1:]:
+                        self.assertIn(str(self.repo), text)
+                        self.assertIn('"default_push": "deny"', text)
+                        self.assertNotIn('unrelated task', text)
+                        self.assertNotIn('keep draft', text)
+                        for phrase in ('one cycle', 'improve repo with spaces', 'baseline', 'acceptance criteria',
+                                       'independent task', 'corrective human interventions', 'required approvals',
+                                       'tokens', 'unknown', 'human review', 'no candidate', 'Worker'):
+                            self.assertIn(phrase, text)
+                    continue
                 if scenario == 'plan-scope':
                     self.assertEqual(methods.count('session/prompt'), 11)
                     self.assertEqual(methods.count('session/new'), 1)

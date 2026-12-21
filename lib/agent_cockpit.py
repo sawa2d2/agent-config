@@ -315,7 +315,7 @@ def has_web_owner(state, own_lock, source, bind, port):
     return False
 
 
-def edit(no_llm=False, web=None):
+def edit(no_llm=False, web=None, improve=None):
     home = workspace()
     note = home / "plan.md"
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-config/cockpit"
@@ -407,7 +407,7 @@ def edit(no_llm=False, web=None):
                 host.shutdown()
                 host.server_close()
                 thread.join()
-        return open_editor(home, note, server, no_llm)
+        return open_editor(home, note, server, no_llm, improve)
 
 
 def plan_server(note):
@@ -498,7 +498,7 @@ def existing_pane(running, session=None):
     return 0
 
 
-def open_editor(home, note, server, no_llm=False):
+def open_editor(home, note, server, no_llm=False, improve=None):
     cli = Path(__file__).resolve().parent.parent / "bin/agent-task"
     env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
                AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"),
@@ -513,8 +513,14 @@ def open_editor(home, note, server, no_llm=False):
     env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
     # Session restoration runs on VimEnter and can close an earlier chat split.
     # Open after its callbacks have restored the plan editor.
+    startup = "require('agent_config_delegate').start()"
+    if improve:
+        env['AGENT_CONFIG_IMPROVE_REQUEST'] = json.dumps(improve)
+        startup = ("local request = vim.env.AGENT_CONFIG_IMPROVE_REQUEST; vim.env.AGENT_CONFIG_IMPROVE_REQUEST = nil; "
+                   "if require('agent_config_delegate').start() then "
+                   "vim.notify(require('agent_config_plan').improve_request(request)) end")
     return subprocess.call(["nvim", "--listen", server, "--cmd",
                             "lua vim.opt.runtimepath:prepend(vim.env.AGENT_CONFIG_DELEGATE_RUNTIME)",
-                            "-c", "autocmd VimEnter * ++once lua vim.schedule(function() require('agent_config_delegate').start() end)",
+                            "-c", "autocmd VimEnter * ++once lua vim.schedule(function() " + startup + " end)",
                             str(note)],
                            cwd=home, env=env)

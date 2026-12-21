@@ -32,6 +32,12 @@ function M.refresh(buffer)
 end
 
 function M.setup(buffer)
+  if vim.env.AGENT_CONFIG_NO_LLM ~= '1' then
+    vim.keymap.set('n', '<C-s>', function()
+      local ok, err = pcall(M.improve, buffer, vim.fn.line('.'))
+      if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
+    end, { buffer = buffer, desc = 'Improve the repository in this section' })
+  end
   vim.keymap.set('n', '<Space>ar', function() M.refresh(buffer) end,
     { buffer = buffer, desc = 'Refresh Plan and select unused idle Planner tabs to close' })
   vim.keymap.set('x', '<Space>af', M.manual_visual,
@@ -262,6 +268,42 @@ local function task_command(action, data)
   return result
 end
 
+local function section_planner(delegate, b, row, restore_window)
+  local window = vim.api.nvim_get_current_win()
+  local target = delegate.route(b, row, row)
+  if restore_window and vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
+  assert(target, 'Section Planner unavailable')
+  assert(vim.wait(4000, function()
+    local c = target.acp_connection
+    return c and c:is_connected() and c.session_id ~= nil
+  end, 50), 'Section Planner unavailable; retry when connected')
+  return target
+end
+
+function M.improve_request(encoded)
+  local ok, result = pcall(function()
+    local request = vim.json.decode(encoded)
+    assert(vim.env.AGENT_CONFIG_NO_LLM ~= '1', 'Open a model-enabled cockpit to improve')
+    M.improve(buffer(request.source, true), request.row, request.path)
+    return 'Queued improvement for ' .. request.path
+  end)
+  return ok and result or ('error: ' .. tostring(result))
+end
+
+function M.improve(b, row, expected_path)
+  local position = { row - 1, 0 }
+  local request = { lines = vim.api.nvim_buf_get_lines(b, 0, -1, false),
+    start = position, ['end'] = position, kind = 'improve' }
+  local task = task_command('prepare', { request = request })
+  assert(not expected_path or task.path == expected_path, 'Plan target changed; retry improve')
+  local delegate = require('agent_config_delegate')
+  local target = section_planner(delegate, b, row)
+  local delivery = task_command('send', { request = request, reviewed = task, confirmed = true })
+  if delivery.continuations then return delegate.route_existing(target, delivery) end
+  local context = require('agent_config_worker_notifications').context(target)
+  delegate.enqueue(target, delivery.content .. context, target.acp_connection.session_id, task.prompt)
+end
+
 function M.web(encoded)
   local request = vim.json.decode(encoded)
   local id, saved
@@ -332,14 +374,7 @@ function M.web(encoded)
     if not record[2] then persist('saved') end
     assert(vim.env.AGENT_CONFIG_NO_LLM ~= '1', 'Open a model-enabled cockpit to delegate')
     local delegate = require('agent_config_delegate')
-    local window = vim.api.nvim_get_current_win()
-    local target = delegate.route(b, row, row)
-    if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
-    assert(target, 'Section Planner unavailable')
-    assert(vim.wait(4000, function()
-      local c = target.acp_connection
-      return c and c:is_connected() and c.session_id ~= nil
-    end, 50), 'Section Planner unavailable; retry when connected')
+    local target = section_planner(delegate, b, row, true)
     local connection = target.acp_connection
     local selection = { lines = vim.api.nvim_buf_get_lines(b, 0, -1, false),
       start = { row - 1, 0 }, ['end'] = { row + #parts - 2, 0 }, kind = 'line',

@@ -40,14 +40,37 @@ def checkout_directory(route, branch):
     return path
 
 
-def prepare(request):
-    lines = request["lines"]
-    require(isinstance(lines, list) and lines and all(isinstance(s, str) and "\n" not in s and "\r" not in s and "\0" not in s for s in lines), "lines must be buffer lines without newlines or NUL")
-    # Zero-based UTF-8 byte positions, half-open; line mode includes each whole line.
-    start, end = request["start"], request["end"]
-    require(all(isinstance(p, list) and len(p) == 2 and all(type(n) is int for n in p) for p in (start, end)), "Invalid selection positions")
-    require(0 <= start[0] <= end[0] < len(lines), "Invalid selection lines")
-    kind = request["kind"]
+IMPROVE = """improve {repo}
+As Planner, run one cycle to improve how agents discover, implement or evaluate improvements.
+Verify the routed repository, subdirectory and permitted scope. Inspect concrete evidence from relevant
+prior work, reports and tests. Cite it and select one recurring or reproducible problem and
+one candidate with a falsifiable benefit. If there is no candidate, cite the evidence and
+record that outcome in this conversation, then stop for human review.
+
+Before candidate implementation, record in this Planner conversation the goal, hypothesis,
+baseline revision, original task and a separate independent task testing transfer. Freeze both
+inputs, quality checks, comparison conditions (model, effort, tools, permissions, clean starting
+state, budget and repetitions), primary metric, threshold and acceptance criteria. Within existing
+permissions, run and record both unchanged baselines before any candidate edits.
+Keep the independent task out of candidate tuning.
+
+Use existing Planner/Worker delegation and Action Required permissions. This request grants
+no implementation or merge approval. Obtain the required Permit for the scoped candidate and
+verification before delegation. Have the Worker implement only that candidate in an
+isolated development worktree. Preserve existing bindings and approval gates.
+No live installation, settings changes or automatic adoption.
+Repeat both tasks with only the candidate changed. For each run record quality results,
+corrective human interventions (count and reason) separately from required approvals (count),
+and tokens when measurable from comparable usage data, otherwise mark unavailable.
+
+Record revisions, commands, results, differences and evidence references in the Planner
+conversation and applicable Worker reports. Record failed or inconclusive comparisons and
+stop without a proposal. Propose adoption only if the frozen criteria pass, quality holds
+on both tasks and independent evidence supports transfer. Later cycle success is unknown
+on run one. Stop for human review. Do not merge, deploy or start another cycle."""
+
+
+def selected_text(lines, start, end, kind, nodes, owners, config_lines):
     require(kind in ("line", "character"), "Block selection is unsupported")
     selected = lines[start[0]:end[0] + 1]
     if kind == "character":
@@ -60,7 +83,6 @@ def prepare(request):
             selected[-1] = selected[-1].encode()[:end[1]].decode()
     prompt = "\n".join(selected)
     require(prompt.strip(), "Empty selection")
-    nodes, owners, config_lines, fenced_lines = scopes(lines)
     touched = set(range(start[0], end[0] + 1))
     if kind == "character" and end[1] == 0 and end[0] > start[0]:
         touched.remove(end[0])
@@ -70,10 +92,33 @@ def prepare(request):
     require(not multi or all(nodes[i]['config'] and 'path' in nodes[i]['config'] for i in target_ids),
             "Selection spans different target scopes without explicit repository paths")
     require(target_ids, 'Selection includes agent-target configuration')
+    return prompt, target_ids
+
+
+def prepare(request):
+    lines = request["lines"]
+    require(isinstance(lines, list) and lines and all(isinstance(s, str) and "\n" not in s and "\r" not in s and "\0" not in s for s in lines), "lines must be buffer lines without newlines or NUL")
+    # Zero-based UTF-8 byte positions, half-open; line mode includes each whole line.
+    start, end = request["start"], request["end"]
+    require(all(isinstance(p, list) and len(p) == 2 and all(type(n) is int for n in p) for p in (start, end)), "Invalid selection positions")
+    require(0 <= start[0] <= end[0] < len(lines), "Invalid selection lines")
+    kind = request["kind"]
+    nodes, owners, config_lines, fenced_lines = scopes(lines)
+    if kind == "improve":
+        require(start == end, "Improve requires one cursor position")
+        target_ids = {owners[start[0]]}
+    else:
+        prompt, target_ids = selected_text(lines, start, end, kind, nodes, owners, config_lines)
+    multi = len(target_ids) > 1
     configs = [nodes[i]['config'] or {} for i in sorted(target_ids)]
     config = configs[0]
+    if kind == "improve":
+        require("path" in config and "use" not in config, "Improve requires a repository path in agent-target")
     path = directory(config["path"]) if "path" in config else workspace()
     route = routing(path)
+    if kind == "improve":
+        require(route["mode"] == "worktree", "Improve requires a Git repository")
+        prompt = IMPROVE.format(repo=Path(route["repo"]).name)
     if any("use" in fields for fields in configs):
         require(not multi, "Select temporary directory work separately")
         path = checkout_directory(route, config["use"])
@@ -83,7 +128,7 @@ def prepare(request):
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
         require(not branch.startswith(("-", "@")) and branch != "HEAD" and git(path, "check-ref-format", "--branch", branch).returncode == 0, "Invalid branch name")
     task = dict(default_push=default_push(nodes, sorted(target_ids)[0]), prompt=prompt, path=str(path), branch=branch,
-                completion=plan_completion.selection(request, workspace(), fenced_lines),
+                completion=None if kind == "improve" else plan_completion.selection(request, workspace(), fenced_lines),
                 **route, source=request.get("source", "[unsaved buffer]"),
                 start=start, end=end, kind=kind,
                 git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"

@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Start one improvement cycle in the matching plan section."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from agent_cockpit import edit, plan_rpc, plan_server, plan_text, workspace
+from agent_target import path_inventory
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('target', help='directory name of a unique agent-target path in plan.md')
+    args = parser.parse_args()
+    try:
+        note = workspace() / 'plan.md'
+        matches = [item for item in path_inventory(plan_text(note))['paths']
+                   if item['field'] == 'path' and Path(item['path']).name == args.target]
+        if len(matches) != 1:
+            raise ValueError(f'Expected one agent-target path named {args.target}, found {len(matches)}')
+        match = matches[0]
+        request = dict(source=str(note.resolve()), row=match['line'], path=match['path'])
+        server = plan_server(note)
+        if server:
+            print(plan_rpc(server, 'improve_request', request))
+            return 0
+        return edit(improve=request)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f'improve: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

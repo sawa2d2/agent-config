@@ -274,6 +274,37 @@ if scenario == 'message-boundaries' then
   local previous = 'Previous workspace question\n## Me\n```markdown\n## Assistant\n```\nStill same message'
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_input_history.lua')(chat, previous, previous)
 end
+if scenario == 'improve' then
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { 'improve agent-config' })
+  keys('<C-s>')
+  wait_for(function() return not chat.current_request end)
+  vim.api.nvim_set_current_win(plan_window)
+  local plan = vim.api.nvim_get_current_buf()
+  local lines = { '# Notes', '## Project', '```agent-target', 'path: ' .. vim.env.TASK_REPO,
+    'push: deny', '```', '', '- unrelated task', '## No target' }
+  vim.api.nvim_buf_set_lines(plan, 0, -1, false, lines)
+  local function improve(row)
+    vim.api.nvim_win_set_cursor(0, { row, 0 })
+    keys('<C-s>')
+  end
+  improve(9)
+  assert(#vim.api.nvim_list_tabpages() == 1)
+  improve(2)
+  assert(#vim.api.nvim_list_tabpages() == 2, "Expected section Planner")
+  local target = assert(module.open())
+  assert(target ~= chat)
+  vim.api.nvim_buf_set_lines(target.bufnr, target.header_line, -1, false, { 'keep draft' })
+  improve(4)
+  improve(7)
+  improve(8)
+  wait_for(function() return not target.current_request and #target._cockpit.queue == 0 end)
+  assert(require('agent_config_input').message(target).content == 'keep draft')
+  assert(vim.bo[plan].modified)
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(plan, 2, -1, false), vim.list_slice(lines, 3)))
+  vim.cmd('qa!')
+  return
+end
 if scenario == 'approval' then
   dofile(vim.env.TASK_ROOT .. '/tests/ocp_approval.lua')
   vim.cmd('qa!')
