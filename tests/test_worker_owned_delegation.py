@@ -113,6 +113,51 @@ class WorkerOwned(unittest.TestCase):
         self.save(task_path, task)
         return task_path, task
 
+    def test_spec_completion(self):
+        spec = self.ledger.with_suffix('.spec')
+        requirements = dict(alpha=dict(requirement='Write alpha', expected='alpha contains A'),
+                            beta=dict(requirement='Write beta', expected='beta contains B'))
+        self.save(spec, dict(revision='v1', requirements=requirements))
+        self.worker['spec'] = str(spec)
+        self.save(self.ledger, self.worker)
+
+        def complete(revision, results):
+            checks = json.dumps(dict(revision=revision, results=results))
+            return subprocess.run([str(ROOT/'bin/codex-delegate'), '--report', self.identity, 'completed',
+                '--summary', 'Checked files', '--checks', checks], cwd=self.repo, env=self.env,
+                text=True, capture_output=True)
+
+        results = dict(alpha=dict(status='pass', evidence='cat alpha returned A'))
+        self.assertNotEqual(complete('v1', results).returncode, 0)
+        self.assertEqual(json.loads(self.ledger.read_text())['report']['state'], 'running')
+        self.tick()
+        self.wait(lambda: self.received() > 0)
+        self.assertIn(str(spec), (self.base/'received').read_text())
+        results['beta'] = dict(status='fail', evidence='cat beta missing')
+        self.assertNotEqual(complete('v1', results).returncode, 0)
+        results['beta'] = dict(status='pass', evidence='cat beta returned B')
+        accepted = complete('v1', results)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        extra = self.base/'extra.json'
+        self.save(extra, dict(gamma=dict(requirement='Write gamma', expected='gamma contains C')))
+        command = [str(ROOT/'bin/agent-send'), '--origin', str(self.origin), '--revise-worker', self.identity,
+                   '--window', self.tmux('display-message', '-p', '-t', self.pane, '#{window_id}'),
+                   '--add-requirements', str(extra), 'Add gamma']
+        self.action(dict(op='set', worker=self.identity, title='Merge', category='merge', request='Ready'))
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+        sent = subprocess.run(command, env=self.env, text=True, capture_output=True)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.wait(lambda: self.received() == 2)
+        self.assertIn(str(spec), (self.base/'received').read_text().splitlines()[-1])
+        self.assertEqual(self.action(dict(op='list')), [])
+        revised = json.loads(spec.read_text())
+        self.assertEqual(set(revised['requirements']), {'alpha', 'beta', 'gamma'})
+        self.assertIsNone(json.loads(self.ledger.read_text())['report'])
+        results['gamma'] = dict(status='pass', evidence='cat gamma returned C')
+        self.assertIn('Stale spec revision', complete('v1', results).stderr)
+        accepted = complete(revised['revision'], results)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
     def test_worker_tick_requires_opt_in(self):
         self.bind_todo()
         for value in (None, '0'):

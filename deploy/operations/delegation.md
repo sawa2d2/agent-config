@@ -2,7 +2,12 @@
 
 Read before launching, coordinating, or reporting delegated work.
 
-For each new Codex OCP branch delegation from a Codex Planner, choose automatically from requirements:
+For each new Codex OCP branch delegation from a Codex Planner, agree on each
+requirement and expected observable behavior with the user during the existing
+approval flow. Clarify ambiguity with Decide. Include the agreed observations in
+the Permit and pass `--spec FILE` with a JSON object keyed by distinct IDs, e.g.
+`{"search":{"requirement":"Find an existing title","expected":"Searching for Iris shows the Iris row"}}`.
+Use the approved subset per Worker. Choose automatically from requirements:
 `--evaluation-owner worker --orchestration-reason "Worker evaluates and iterates internally"`
 for Detached, or `--evaluation-owner planner --orchestration-reason "Concrete Planner evaluation/replanning/coordination requirement"`
 for Managed. Replace the examples with the actual requirement. Difficulty alone
@@ -11,6 +16,23 @@ the existing Planner's judgment, not a second monitor. Policy/reason is distinct
 from confirmed Worker ownership; Detached requires verified startup acknowledgment.
 Do not migrate existing Workers. Legacy calls and Claude/Bob/directory launches
 keep their behavior. See [worker-owned delegation](../../docs/worker-owned-delegation.md).
+
+The launch copies these entries to the assigned Worker's versioned JSON file
+at `spec` in `--status ID`. Treat that file as read-only. For approved additions
+follow the scoped correction checks below and include `--add-requirements FILE`
+before `--` in that same agent-send command. Supply only new IDs in the launch
+format. Successful scoped delivery updates the same spec and invalidates old
+completion evidence. Check the new report against the latest revision. A failed
+or uncertain send requires inspection under the existing delivery rules.
+
+The Worker compares actual observations with each expected result, repairs
+failures and reruns checks within existing authority. Keep reporting progress
+until all pass. For completed reports pass JSON in `--checks`, for example
+`{"revision":"<current revision>","results":{"search":{"status":"pass","evidence":"Searched for Iris in the browser and saw the Iris row"}}}`.
+The CLI checks revision, coverage, status and presence of evidence. The Worker
+judges the evidence. The Planner resolves ambiguities and checks integration
+across Workers through the existing Managed review flow. A spec grants no
+execution, approval or finalization authority.
 
 - Delegate command: `agent-delegate` (Claude Code), `bob-delegate` (Bob Shell), or `codex-delegate` (Codex), run as `<cmd> <new-branch> "<task and context>"`. It creates the branch in a new worktree and starts the agent, which does the work, in a new tmux window without moving focus; never create that branch here (no `git checkout -b`, `git switch -c`, or `git worktree add`).
 - Successful branch launches register the exact branch once in the target repository's primary `.seen-branches.txt`. Directory launches and unsuccessful startups leave the list alone.

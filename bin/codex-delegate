@@ -2,7 +2,6 @@
 """Launch Codex workers and inspect repository-scoped, explicitly reported results."""
 
 import argparse
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -19,6 +18,8 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import task_spec
+from delegate_registry import run, git, repository, no_symlink, read, replace, writing
 import plan_completion
 import worker_notifications
 import worker_log
@@ -26,84 +27,8 @@ import worker_execution
 from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
 
 
-def run(*args, cwd=None):
-    return subprocess.check_output(args, cwd=cwd, stderr=subprocess.PIPE, text=True,
-                                   timeout=5 if args[0] == "tmux" else None).rstrip("\n")
-
-
-def git(*args, cwd=None):
-    return run("git", *args, cwd=cwd)
-
-
-def repository():
-    # Same original-root validation as agent-backlog; never guess a local fallback.
-    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
-    records = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"]).split(b"\0\0")
-    fields = records[0].split(b"\0")
-    if b"bare" in fields:
-        raise ValueError("a bare repository has no original working-tree root")
-    root = Path(os.fsdecode(fields[0].removeprefix(b"worktree ")))
-    if not root.is_dir():
-        raise ValueError(f"original working tree is unavailable: {root}")
-    top = Path(git("rev-parse", "--show-toplevel", cwd=root)).resolve()
-    actual = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=root)).resolve()
-    if actual != common or top != root.resolve():
-        raise ValueError("Git metadata does not identify the original checkout; refusing to guess its root")
-    worktrees = [Path(os.fsdecode(r.split(b"\0")[0][9:])) for r in records if r]
-    return root, common, worktrees
-
-
 def now():
     return datetime.now(timezone.utc).isoformat()
-
-
-def no_symlink(path):
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink: {path}")
-
-
-def read(path):
-    no_symlink(path.parent)
-    no_symlink(path)
-    return json.loads(path.read_text())
-
-
-def replace(path, data):
-    no_symlink(path)
-    fd, temporary = tempfile.mkstemp(prefix=".task-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-@contextmanager
-def writing(root, common, worktrees):
-    lock_path = common / "codex-delegate.lock"
-    no_symlink(lock_path)
-    with lock_path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = root / ".codex-tasks"
-        no_symlink(state)
-        # Unavailable stale worktree entries cannot contain newly tracked files.
-        for worktree in worktrees:
-            if worktree.is_dir() and git("ls-files", "--", ".codex-tasks", cwd=worktree):
-                raise ValueError(f".codex-tasks is tracked in {worktree}; resolve explicitly before writing")
-        exclude = common / "info" / "exclude"
-        no_symlink(exclude)
-        data = exclude.read_bytes() if exclude.exists() else b""
-        if data.splitlines()[-1:] != [b"/.codex-tasks/"]:
-            exclude.parent.mkdir(exist_ok=True)
-            with exclude.open("ab") as stream:
-                stream.write((b"\n" if data and not data.endswith(b"\n") else b"") + b"/.codex-tasks/\n")
-        state.mkdir(mode=0o700, exist_ok=True)
-        yield state
 
 
 def update(context, task_id, **fields):
@@ -111,6 +36,7 @@ def update(context, task_id, **fields):
         path = state / f"{task_id}.json"
         data = read(path)
         if "report" in fields:
+            task_spec.check(data, fields["report"])
             worker_notifications.record(data, fields["report"])
         if 'role_sessions' in fields:
             fields['role_sessions'] = dict(data.get('role_sessions', {}), **fields['role_sessions'])
@@ -389,7 +315,13 @@ def launch(args, context):
     ocp_origin = worker_log.origin(sys.modules[__name__], args.ocp_origin) if args.ocp_origin else worker_log.inherited_origin(sys.modules[__name__], os.environ)
     if args.worker_owned and (not ocp_origin or read(Path(ocp_origin))['adapter'] != 'codex'):
         raise ValueError('--worker-owned requires an exact Codex OCP origin')
+    task_id = uuid.uuid4().hex
     policy = delegation_policy(args, ocp_origin)
+    if bool(policy) != bool(args.spec):
+        raise ValueError('Supply --spec FILE with an OCP evaluation policy')
+    if policy:
+        spec_path = root / '.codex-tasks' / (task_id + '.spec')
+        spec = task_spec.create(args.spec)
     args.worker_owned = bool(policy and policy['mode'] == 'detached')
     worker_log.validate_plan_kickoff(ocp_origin, args.plan_task)
     scope = None
@@ -405,9 +337,10 @@ def launch(args, context):
     if args.plan_task:
         for identity in args.plan_task:
             plan_completion.validate_delegation(identity, cwd=root, scope=scope)
-    task_id = uuid.uuid4().hex
     command = worker_command(args.model)
     command.append(worker_prompt(prompt, task_id))
+    if policy:
+        command[-1] += '\n' + task_spec.instructions(spec_path)
     if args.worker_owned:
         command[-1] += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
             'Acknowledge responsibility in your first running report with --ack-worker-ownership. '
@@ -423,12 +356,15 @@ def launch(args, context):
                 session=None, pane=None, tmux_server=None, launch="starting", report=None,
                 created_at=now(), updated_at=now())
     if policy:
+        data['spec'] = str(spec_path)
         data['orchestration'] = policy
         data['execution_policy'] = 'worker' if args.worker_owned else 'planner'
         data['permissions'] = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
         planner = worker_log.binding(os.environ)
         data['role_sessions'] = dict(planner=planner if planner and planner['id'] == read(Path(ocp_origin))['session'] else None)
     with writing(*context) as state:
+        if policy:
+            replace(spec_path, spec)
         replace(state / f"{task_id}.json", data)
     if ocp_origin:
         worker_notifications.register(sys.modules[__name__], ocp_origin, root, task_id)
@@ -529,6 +465,7 @@ def main():
     parser.add_argument("--worktree-subdir", default=".", help="start in this relative directory inside the new worktree")
     parser.add_argument("--ocp-origin", help="explicit OCP conversation identity file")
     parser.add_argument('--worker-owned', action='store_true', help='opt in a NEW OCP branch worker to execution ownership after explicit acknowledgment')
+    parser.add_argument('--spec', help='Agreed JSON requirements file for a new OCP Worker')
     parser.add_argument('--evaluation-owner', choices=('worker', 'planner'), help='Planner choice from requirements: worker evaluates internally, or planner evaluates/replans/coordinates')
     parser.add_argument('--orchestration-reason', help='concrete requirements behind the evaluation-owner choice')
     parser.add_argument('--ack-worker-ownership', action='store_true', help='acknowledge startup or independently verified exact-session recovery in a running report')
@@ -557,13 +494,13 @@ def main():
     argv = sys.argv[1:]
     prefix = []
     while argv:
-        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--plan-branch", "--ocp-origin", "--user-request", "--task-description", "--evaluation-owner", "--orchestration-reason"):
+        if argv[0] in ("-m", "--model", "--repo", "--cwd", "--session", "--worktree-subdir", "--plan-task", "--plan-branch", "--ocp-origin", "--user-request", "--task-description", "--spec", "--evaluation-owner", "--orchestration-reason"):
             option = "--model" if argv[0] == "-m" else argv[0]
             if len(argv) < 2 or not argv[1]:
                 parser.error(f"{option} requires a nonempty value")
             prefix.append(option + "=" + argv[1])
             argv = argv[2:]
-        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--plan-branch=", "--ocp-origin=", "--user-request=", "--task-description=", "--evaluation-owner=", "--orchestration-reason=")):
+        elif argv[0].startswith(("--model=", "--repo=", "--cwd=", "--session=", "--worktree-subdir=", "--plan-task=", "--plan-branch=", "--ocp-origin=", "--user-request=", "--task-description=", "--spec=", "--evaluation-owner=", "--orchestration-reason=")):
             prefix.append(argv[0])
             argv = argv[1:]
         elif argv[0] in ("--pane", "--worker-owned"):
@@ -576,7 +513,9 @@ def main():
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
-    if (args.evaluation_owner or args.orchestration_reason) and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):
+    if args.spec:
+        args.spec = str(Path(args.spec).absolute())
+    if (args.spec or args.evaluation_owner or args.orchestration_reason) and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):
         parser.error('Orchestration policy applies only to NEW OCP branch launches')
     if args.worker_owned and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):
         parser.error('--worker-owned applies only to NEW branch launches')

@@ -13,10 +13,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--window', required=True, metavar='SESSION:INDEX|@ID',
                         help='exact session name and numeric window index, or window ID, on the current tmux server')
+    parser.add_argument('--add-requirements', help='JSON file of accepted additions to the assigned spec')
     parser.add_argument('--origin', help='exact original OCP origin for an accepted scoped Worker correction')
     parser.add_argument('--revise-worker', help='exact Worker ID accepting the correction; withdraw its unsubmitted stale Merge on success')
     parser.add_argument('message', help='literal text; use -- before messages starting with a dash')
     args = parser.parse_args()
+    if args.add_requirements and not args.revise_worker:
+        parser.error('--add-requirements requires --revise-worker')
     if bool(args.origin) != bool(args.revise_worker):
         parser.error('--origin and --revise-worker must be supplied together')
     if args.revise_worker and not args.message.strip():
@@ -40,11 +43,12 @@ def main():
         if args.revise_worker:
             sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
             import cockpit_actions
+            import task_spec
             scope = cockpit_actions.revision_send(dict(origin=args.origin, worker=args.revise_worker), pane)
-        with scope as worker:
+        with scope as worker, (task_spec.revision(worker, args.add_requirements) if worker else nullcontext('')) as suffix:
             if args.message:
                 buffer = 'agent-send-' + uuid.uuid4().hex
-                tmux('load-buffer', '-b', buffer, '-', input=args.message.encode())
+                tmux('load-buffer', '-b', buffer, '-', input=(args.message + suffix).encode())
                 try:
                     # Preserve newlines and request bracketed paste when the receiver supports it.
                     if worker:

@@ -139,7 +139,10 @@ merge while implementing this branch.
 
 ## Implemented interfaces and flow
 
-The Planner launches with `codex-delegate --evaluation-owner worker
+Agree on each requirement and its observable outcome in the existing approval
+flow. Both evaluation modes and explicit `--worker-owned` require `--spec FILE`.
+See [spec format and scoped additions](../deploy/operations/delegation.md).
+The Planner launches with `codex-delegate --spec FILE --evaluation-owner worker
 --orchestration-reason 'Concrete internal evaluation requirement'
 --ocp-origin /exact/origin.json [--plan-task EXPLICIT_ID] feature-branch
 'authorized instructions'` for Detached (use `planner` for Managed).

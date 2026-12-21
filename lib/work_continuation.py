@@ -17,6 +17,7 @@ import plan_progress
 import worker_notifications as notifications
 import work_recovery as recovery
 import worker_execution
+import task_spec
 
 
 def continuation_path(folder, owner=None):
@@ -225,6 +226,7 @@ def worker_tick(api, request):
                         worker_execution.send(worker,
                             'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
                             worker_id + '. ' + instruction +
+                            (task_spec.instructions(worker['spec']) + ' ' if worker.get('spec') else '') +
                             'Preserve exact human approval, runtime permissions and receipt-only completion. ' +
                             'Never infer completion from a finished turn or replay uncertain operations. ' +
                             'Use the existing worker Action Required route for genuine human input. No new authority is granted.' +

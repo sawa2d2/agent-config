@@ -195,7 +195,9 @@ model = "model;$(touch injected3) with spaces"
 ocp_origin = base / 'origin.json'
 ocp_origin.write_text(json.dumps(dict(workspace=str(base), adapter='codex', session='orchestrator')))
 env['AGENT_CONFIG_ACP_WORKER_MODEL'] = 'codex:worker-default'
-second = launch('feat/quote;literal', prompt, '-m', model, '--ocp-origin', str(ocp_origin), '--evaluation-owner', 'planner', '--orchestration-reason', 'Planner compares evidence across workers', '--user-request', '履歴を読みやすくしてほしい', cwd=worker)
+spec = base / 'requirements.json'
+spec.write_text(json.dumps(dict(history=dict(requirement='Display history', expected='Shows the latest entry'))))
+second = launch('feat/quote;literal', prompt, '-m', model, '--spec', str(spec), '--ocp-origin', str(ocp_origin), '--evaluation-owner', 'planner', '--orchestration-reason', 'Planner compares evidence across workers', '--user-request', '履歴を読みやすくしてほしい', cwd=worker)
 assert second['user_request'] == '履歴を読みやすくしてほしい'
 assert second['task_description'] is None
 assert second['ocp_origin'] == str(ocp_origin)
@@ -212,6 +214,8 @@ arguments = json.loads((base / 'codex.args').read_text())
 assert arguments[:-1] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model]
 worker_text = arguments[-1]
 assert worker_text.startswith(prompt)
+assert second['spec'] in worker_text
+assert json.loads(Path(second['spec']).read_text())['requirements'] == json.loads(spec.read_text())
 assert '--report ' + second['id'] in worker_text
 report_line = next(line.strip() for line in worker_text.splitlines()
                    if ' running --summary ' in line)
