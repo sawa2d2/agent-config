@@ -714,6 +714,12 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
         self.headless_nvim([('bob', 'new')])
 
     def test_restore_multiple_planners(self):
+        self.script('tmux', """
+if sys.argv[1:5] == ['display-message', '-p', '-t', '%8']:
+    print('7 %8 42 ' + 'b'*32 + ' 17')
+else:
+    sys.exit(1)
+""")
         self.env['TASK_MULTIPLE_PLANNERS'] = '1'
         self.headless_nvim([('bob', 'restart-create'), ('bob', 'restart-resume')])
 

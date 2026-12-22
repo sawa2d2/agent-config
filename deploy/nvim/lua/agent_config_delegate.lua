@@ -56,6 +56,15 @@ function M.current_identity()
   end
 end
 
+local function planner_label(target, title, category)
+  if target and target == default_chat then
+    return title and ('Default: ' .. title) or 'Default'
+  end
+  if title then return title end
+  if target then return '(' .. target._cockpit.number .. ') ' .. category end
+  return category
+end
+
 -- Native tab pages share the plan buffer while retaining independent chat buffers.
 function M.tabline()
   local labels = {}
@@ -63,7 +72,11 @@ function M.tabline()
     local target = conversations[tab]
     if target then
       local name = require('agent_config_planner_state').title(target)
-      name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%') .. (target._cockpit.windows or '')
+      local cockpit = target._cockpit
+      if cockpit.task_name or cockpit.ledger_name then
+        name = planner_label(target, cockpit.task_name, name)
+      end
+      name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%') .. (cockpit.windows or '')
       if target._cockpit.plan_task then name = name .. ' ' .. target._cockpit.plan_task:sub(1, 8) end
       local selected = tab == vim.api.nvim_get_current_tabpage()
       local state = target._cockpit.session_state
@@ -1056,6 +1069,13 @@ function M.cleanup_planners()
   end)
 end
 
+local function update_planner_title(target, row)
+  local cockpit = target._cockpit
+  cockpit.task_name = row.title
+  cockpit.ledger_name = row.ledger_name
+  cockpit.windows = row.windows
+end
+
 -- Discover closed owners without creating an ACP session for each ledger entry.
 local function planner_rows(mode, callback)
   local rows, paths = {}, {}
@@ -1087,9 +1107,11 @@ local function planner_rows(mode, callback)
       local item = rows[row.origin]
       row.identity, row.state = item.identity, item.state
       local target = origin_chat(item.identity)
-      row.name = (target and target._cockpit.section_title) or item.name or row.title
-        or (item.identity.adapter .. ' / ' .. item.identity.session)
+      row.ledger_name = item.name
+      local category = (target and target._cockpit.section_title) or item.name
+      row.name = planner_label(target, row.title, category or (item.identity.adapter .. ' / ' .. item.identity.session))
       row.windows = #row.windows > 0 and (' #' .. table.concat(row.windows, ',#')) or ''
+      if target then update_planner_title(target, row) end
       if row.error then notify('Planner ' .. row.name .. ': ' .. row.error) end
     end
     callback(list)
@@ -1105,15 +1127,13 @@ local function open_row(row)
   local identity = vim.json.decode(table.concat(vim.fn.readfile(row.origin), '\n'))
   assert(vim.deep_equal(identity, row.identity), 'Saved Planner identity changed')
   local target = M.focus_origin(identity)
-  if target then
-    target._cockpit.task_name = row.name
-    target._cockpit.windows = row.windows
-  end
+  if target then update_planner_title(target, row) end
   return target
 end
 
 function M.pick()
   planner_rows('pick', function(rows)
+    vim.cmd('redrawtabline')
     vim.ui.select(rows, { prompt = 'Open Planner:', format_item = function(row)
       return row.name .. row.windows .. ' [' .. row.state .. (origin_chat(row.identity) and ', open' or ', closed')
         .. '] ' .. table.concat(row.workers, ', ') .. ' — ' .. row.identity.adapter .. '/' .. row.identity.session
@@ -1141,8 +1161,6 @@ function M.scan(mode, clock)
           if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
         end
       elseif target then
-        target._cockpit.windows = row.windows
-        target._cockpit.task_name = row.name
         if row.finished and not row.error and not row.notification and not row.running
             and target ~= default_chat and vim.api.nvim_get_mode().mode == 'n'
             and target._cockpit.tab ~= vim.api.nvim_get_current_tabpage() and not live_work(target)

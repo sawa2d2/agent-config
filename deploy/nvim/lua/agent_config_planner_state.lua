@@ -102,7 +102,7 @@ function M.title(target)
   local cockpit = target._cockpit or {}
   local connection = target.acp_connection or {}
   local session = connection.session_id or connection._agent_config_last_session
-  return cockpit.label or cockpit.section_title or cockpit.task_name or target.title
+  return cockpit.task_name or cockpit.label or cockpit.section_title or cockpit.ledger_name or target.title
     or (session and (target.adapter.name .. ' / ' .. session))
     or (cockpit.number and ('New Planner ' .. cockpit.number))
 end

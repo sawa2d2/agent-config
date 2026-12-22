@@ -1229,7 +1229,10 @@ owner before continuing work when enabled. Worker notification delivery remains
 independent of that opt-in.
 
 Use `<Space>ao` in the plan or chat to select an open or closed Planner by title,
-state, Worker and exact session. A #number denotes a verified current tmux window
+state, Worker and exact session. Tabs and the picker prefer the Worker task title
+over section and ledger names. Default keeps its identity. A number in parentheses
+distinguishes open Planners sharing a category without a task title.
+A #number denotes a verified current tmux window
 and is only a display hint. Selection focuses or loads the conversation without
 sending a request. Re-selecting bound work follows its existing owner.
 The periodic check releases the ACP connection and layout of a finished background

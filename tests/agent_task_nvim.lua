@@ -102,10 +102,42 @@ if vim.env.ACP_SCENARIO == 'restart-resume' then
   end
   assert(#vim.api.nvim_list_tabpages() == (pending and 2 or 1), 'Unexpected startup tabs ' .. module.tabline())
   local select = vim.ui.select
+  local expected = {}
+  if pending then
+    local ids = vim.json.decode(vim.fn.readfile(vim.env.TASK_BASE .. '/expected-sections')[1])
+    local workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE
+    local ledger = workspace .. '/planner-ledger.json'
+    local data = vim.json.decode(table.concat(vim.fn.readfile(ledger), '\n'))
+    for _, item in ipairs(data.planners) do
+      item._comment = (item.session == 'previous' or item.session == ids[4]) and 'Default' or 'local-ai'
+    end
+    vim.fn.writefile({ vim.json.encode(data) }, ledger)
+    expected[ids[2]], expected[ids[4]] = 'Sketch history', 'Pen pressure'
+    for _, item in ipairs(require('agent_config_planner_state').entries(workspace)) do
+      local title = expected[item.identity.session]
+      if title then
+        local id = string.rep(title == 'Sketch history' and 'a' or 'b', 32)
+        local repo = vim.env.TASK_REPO
+        vim.fn.mkdir(item.origin .. '.workers', 'p')
+        vim.fn.mkdir(repo .. '/.codex-tasks', 'p')
+        vim.fn.writefile({ vim.json.encode({ repo = repo, id = id }) }, item.origin .. '.workers/' .. id .. '.json')
+        vim.fn.writefile({ vim.json.encode({ id = id, ocp_origin = item.origin, task_description = title,
+          pane = '%8', pane_pid = 42, tmux_server = 7 }) }, repo .. '/.codex-tasks/' .. id .. '.json')
+      end
+    end
+  end
   local picker = assert(vim.fn.maparg('<Space>ao', 'n', false, true).callback)
   vim.ui.select = function(rows, opts, choose)
     for _, row in ipairs(rows) do
-      assert(opts.format_item(row):find(row.state, 1, true))
+      local display = opts.format_item(row)
+      assert(display:find(row.state, 1, true))
+      local title = expected[row.identity.session]
+      if title and display:find(', open', 1, true) then
+        assert(module.tabline():find(title, 1, true), module.tabline())
+      end
+      if title then
+        assert(display:find(title .. (title == 'Pen pressure' and ' #17' or ''), 1, true), display)
+      end
       if row.state == 'active' then
         choose(row)
         local tab = vim.api.nvim_get_current_tabpage()
@@ -115,6 +147,13 @@ if vim.env.ACP_SCENARIO == 'restart-resume' then
     end
   end
   picker()
+  if pending then
+    local tabs = module.tabline()
+    assert(tabs:find(' Default %T', 1, true) and tabs:find('Pen pressure #17', 1, true)
+      and tabs:find('Sketch history', 1, true), tabs)
+    local a, b = tabs:match('%((%d+)%) local%-ai.-%((%d+)%) local%-ai')
+    assert(a and b and a ~= b, tabs)
+  end
   vim.ui.select = select
   vim.api.nvim_set_current_win(plan_window)
 end
@@ -534,6 +573,9 @@ if scenario:find('restart-', 1, true) == 1 then
     vim.api.nvim_buf_call(plan, function() vim.cmd('write') end)
   else
     assert(module.tabline():find('Renamed', 1, true))
+    if vim.env.TASK_MULTIPLE_PLANNERS then
+      assert(module.tabline():find('Pen pressure #17', 1, true), module.tabline())
+    end
   end
   if scenario == 'restart-create' then
     if not vim.api.nvim_win_is_valid(plan_window) then
