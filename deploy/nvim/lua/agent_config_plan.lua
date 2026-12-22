@@ -299,7 +299,7 @@ function M.improve(b, row, expected_path)
   local delegate = require('agent_config_delegate')
   local target = section_planner(delegate, b, row)
   local delivery = task_command('send', { request = request, reviewed = task, confirmed = true })
-  if delivery.continuations then return delegate.route_existing(target, delivery) end
+  if delivery.continuations then return delegate.route_existing(delivery) end
   local context = require('agent_config_worker_notifications').context(target)
   delegate.enqueue(target, delivery.content .. context, target.acp_connection.session_id, task.prompt)
 end

@@ -1182,13 +1182,18 @@ local function available(target, adapter, session, reviewing)
 end
 
 -- Use the same FIFO as action results; never consume either conversation's draft.
-function M.route_existing(target, result)
+function M.route_existing(result)
   assert(#result.continuations == 1, 'Expected one verified lead')
   local item = result.continuations[1]
   local route = require('agent_config_handoff').call({ op = 'route', origin = item.origin })
   local owner = assert(M.focus_origin(route.identity), 'Owning conversation unavailable')
-  if owner == target and item.reselection and owner._cockpit.continuation_poll then
-    owner._cockpit.continuation_poll()
+  if item.reselection then
+    if owner.acp_connection:is_connected() then
+      owner._cockpit.continuation_poll()
+    else
+      -- A reopened tab has no session until ACP finishes loading its history.
+      owner._cockpit.resume_task_session = route.identity.session
+    end
     notify('Checking existing work in its owning conversation')
   else
     M.enqueue(owner, item.content, owner.acp_connection and owner.acp_connection.session_id, item.request)
@@ -1233,7 +1238,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
         end
       end
       if result.continuations then
-        local ok, err = pcall(M.route_existing, target, result)
+        local ok, err = pcall(M.route_existing, result)
         if not ok then failed(target, entry, err); return end
         remove_review()
         return

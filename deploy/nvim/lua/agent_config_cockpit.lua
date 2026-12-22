@@ -256,6 +256,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
   -- and pin cwd even if the user switches editor windows during async startup.
   function connection:_establish_session()
     local function fail(message)
+      chat._cockpit.resume_task_session = nil
       self._agent_config_session_error = message
       vim.notify('agent-task: ' .. message, vim.log.levels.ERROR)
       return false
@@ -396,6 +397,10 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end
     refresh_usage()
     require('agent_config_usage').refresh_bob(chat, refresh_usage)
+    if chat._cockpit.resume_task_session == self.session_id then
+      chat._cockpit.resume_task_session = nil
+      vim.schedule(chat._cockpit.continuation_poll)
+    end
     return true
   end
 end

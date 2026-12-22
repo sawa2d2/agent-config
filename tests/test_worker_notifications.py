@@ -501,7 +501,7 @@ class Notifications(unittest.TestCase):
         if not PLUGIN.is_dir():
             self.skipTest('CodeCompanion is unavailable')
         self.prepare()
-        if case in ('disconnect', 'crash'):
+        if case in ('disconnect', 'crash', 'reselect'):
             test_agent_task.seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'bob')
         self.script('bob', (ROOT/'tests/agent_task_acp.py').read_text())
         env = dict(self.env, CODECOMPANION_RUNTIME=str(PLUGIN),

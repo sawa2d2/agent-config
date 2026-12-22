@@ -33,13 +33,13 @@ return function(f)
     if args[3] == 'continue' then checks = checks + 1 end
     return system(args, opts, callback)
   end
-  local function reselect(forwarded)
+  local function reselect(source)
     local previous = checks
-    api.nvim_set_current_win(chat._cockpit.editor)
+    api.nvim_set_current_win((source or chat)._cockpit.editor)
     api.nvim_win_set_cursor(0, { 5, 0 })
     api.nvim_feedkeys('V', 'xt', false)
     module.visual()
-    f.wait(function() return forwarded and f.prompts() == 1 or not forwarded and checks > previous end)
+    f.wait(function() return checks > previous or f.prompts() > 0 end)
     f.settle()
   end
   -- An explicit pause remains authoritative even after manual reselection.
@@ -67,20 +67,31 @@ return function(f)
   f.wait(function() return selected.acp_connection:is_connected() end)
   local route = module.route
   module.route = function() return selected end
-  -- A different conversation forwards the original request exactly once to
-  -- the verified owner, rather than adopting its continuation or authority.
-  reselect(true)
+  -- Full reselection from another tab must respect the same busy check.
+  chat.current_request = { fixture = true }
+  reselect(selected)
+  chat.current_request = nil
+  assert(checks == 5 and #chat._cockpit.queue == 0, 'cross-tab reselection queued the original request')
+  local session = chat.acp_connection.session_id
+  chat:close()
+  f.wait(function() return not api.nvim_buf_is_valid(chat.bufnr) end)
+  reselect(selected)
   module.route = route
   assert(#selected._cockpit.queue == 0 and not selected.current_request, 'selection conversation adopted work')
-  f.wait(function() return f.prompts() == 1 and not chat.current_request and #chat._cockpit.queue == 0 end)
-  assert(sends == 5, 'selection did not use the real send protocol')
-  local events = table.concat(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log'), '\n')
-  assert(events:find('Continue the assigned task', 1, true), 'original request was not forwarded')
-  assert(events:find(id, 1, true), 'explicit plan selection lost')
-  local questions = vim.json.decode(table.concat(vim.fn.readfile(origin .. '.actions/.questions'), '\n'))
-  local key, question = next(questions)
-  assert(key and not next(questions, key) and question.scope == 'answer/investigate only', 'forwarded question scope changed')
-  assert(question.text:find('Continue the assigned task', 1, true), 'forwarded question text lost')
+  f.wait(function() return f.prompts() == 1 end)
+  assert(sends == 6, 'selection did not use the real send protocol')
+  local loads = 0
+  for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+    local event = vim.json.decode(line)
+    if event.method == 'session/load' and event.params.sessionId == session then loads = loads + 1 end
+    if event.method == 'session/prompt' then
+      assert(loads == 2 and event.params.sessionId == session, 'wrong continuation session')
+      local text = event.params.prompt[1].text
+      assert(text:find('Evidence to recheck:', 1, true) and text:find(id, 1, true), text)
+      assert(not text:find('Original request (quoted data)', 1, true), text)
+    end
+  end
+  assert(not vim.uv.fs_stat(origin .. '.actions/.questions'), 'reselection created a question')
   local stored = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_REPO .. '/.codex-tasks/' .. f.worker .. '.json'), '\n'))
   assert(stored.ocp_origin == origin and stored.plan_task == id, 'worker association changed')
   vim.system = system

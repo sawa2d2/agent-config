@@ -440,9 +440,12 @@ not directly to a worker. The branch ledger, worker record and origin back-refer
 must agree. Delivery reuses the exact-origin handoff route and cockpit FIFO, preserving
 both conversations' drafts and all bindings. The original selection is included as
 quoted data with its existing scope; selection alone grants no execution, merge or
-installation authority. A full bound-task reselection in its owning conversation
-retains the existing continuation checks. A selection from another conversation or
-a partial research/follow-up selection delivers the original request once.
+installation authority. Line-select the entire bound task including its ID and delegate from any tab
+to check for unfinished work in the owning Planner. A closed tab reopens and
+loads the exact session before checking progress. This uses the normal continuation
+checks for that conversation, including pauses, busy state and approval waits.
+It neither resends the selected text nor registers a new question. Partial selections
+still deliver the selected follow-up once. An ID alone does not establish ownership.
 The receiving Planner handles its own assigned work. It forwards only the
 necessary portion it has verified is outside its responsibility once to the verified
 responsible Planner through existing owner routing, in dependency order. Work

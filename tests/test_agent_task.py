@@ -849,6 +849,7 @@ vim.defer_fn(invoke_again, 100)
             'unexpected', 'timeout')] + [('claude', 'steering-injected')])
 
     def test_owner_routing_queue(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('codex', 'owner-routing')])
         self.assertEqual((self.base / 'owner-routing-verified').read_text(), 'verified\n')
 
