@@ -495,7 +495,12 @@ def planners(api, request):
             query = dict(origin=origin, editor_pid=request['editor_pid'])
             if request['mode'] in ('start', 'tick'):
                 state = command(api, 'continue', query)
-                row.update(actionable=bool(state['items']), finished=state.get('finished', False))
+                row.update(actionable=bool(state['items']), finished=state.get('finished', False),
+                           # Planner liveness is independent of outstanding Worker
+                           # work. Only its own next turn/lease prevents parking.
+                           parkable=not (state['items'] or state.get('reservation') or
+                                         state.get('execution_active') or state.get('inspection') or
+                                         state.get('missing') or state.get('recovery_error')))
             notices = notifications.command(api, 'poll', query, lambda worker: planner_worker(row, worker))
             row['notification'] = any(item['delivery'] == 'pending' for item in notices)
         except (ValueError, KeyError, OSError, TypeError, AttributeError, subprocess.SubprocessError) as error:
@@ -675,6 +680,19 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                         evidence[task_id] = task
                         if not task.get('completed') and not task.get('merged'):
                             dependency_wait(task, phase='integration' if (worker.get('report') or {}).get('state') == 'completed' else 'execution', worker=identity)
+                    # A transferred Worker can wait for a real coordination step
+                    # without surrendering its implementation authority. The
+                    # Planner must see that step even if this is its only Worker.
+                    progress = checked_progress(task)
+                    if (not task.get('completed') and not task.get('merged')
+                            and task.get('continuation_origin') == name
+                            and progress.get('actor') == 'coordinator'
+                            and progress.get('state') in ('pending', 'running')
+                            and progress.get('authorized') is True and identity not in waiting):
+                        observe('coordinator', 'actionable', progress['next'], plan=task_id, worker=identity)
+                        items.append(dict(plan=task_id, worker=identity, repo=binding['repo'],
+                                          progress=dict(progress, scope='reconcile'),
+                                          updated=(task.get('progress_history') or [None])[-1]))
                 observe('worker', 'waiting', 'Execution transferred; plan watcher routes directly to Worker', worker=identity)
                 continue
             if any((item['review'] or {}).get('reported_at') != item['report']['reported_at']

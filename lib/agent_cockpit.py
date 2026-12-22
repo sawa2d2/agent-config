@@ -158,7 +158,11 @@ marker first. Do not expand if the work is better done as one coherent change or
 approval/explicit branch assignment conflicts. Each child receives an exact ID; delegate it
 as its own --plan-task in a --worker-owned Codex launch, with its own spec and existing approval/auto-integration gates.
 Use {"op":"status","origin":"EXACT_ORIGIN"} to see ready nodes and dependency waves.
-Launch all execution-ready launchable tasks concurrently, even with pending integration-only prerequisites; resume existing bound tasks rather than redelegating them. Never start waiting or replan
+Launch all execution-ready launchable tasks concurrently, even with pending integration-only prerequisites;
+use Detached for independently evaluable Workers regardless of sibling count. The durable DAG and existing
+plan watcher, not a resident Planner, own wait/release scheduling. Yield after dispatch;
+do not poll Worker sessions in a Planner turn. Resume existing bound tasks rather than
+redelegating them. Never start waiting or replan
 nodes or bind an expanded parent. Waiting nodes wake automatically on verified integration;
 a failed/withdrawn prerequisite requires inspecting evidence and revising dependencies
 with a concrete reason in the top-level reason field, or genuine Action Required if the original scope needs a decision.

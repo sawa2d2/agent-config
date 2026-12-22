@@ -27,8 +27,10 @@ the Permit and pass `--spec FILE` with a JSON object keyed by distinct IDs, e.g.
 Use the approved subset per Worker. Choose automatically from requirements:
 `--evaluation-owner worker --orchestration-reason "Worker evaluates and iterates internally"`
 for Detached, or `--evaluation-owner planner --orchestration-reason "Concrete Planner evaluation/replanning/coordination requirement"`
-for Managed. Replace the examples with the actual requirement. Difficulty alone
-does not select Managed. Preserve launch/model options and exact origin. This is
+for Managed. Replace the examples with the actual requirement. Difficulty or the number of sibling Workers alone
+does not select Managed. Prefer independent Detached Worker bindings with the
+Task DAG coordinating dependencies; only actual evaluation or reconciliation
+work needs a Planner turn. Preserve launch/model options and exact origin. This is
 the existing Planner's judgment, not a second monitor. Policy/reason is distinct
 from confirmed Worker ownership; Detached requires verified startup acknowledgment.
 Do not migrate existing Workers. Legacy calls and Claude/Bob/directory launches

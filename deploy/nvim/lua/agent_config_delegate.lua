@@ -297,6 +297,9 @@ end
 local function drain(target)
   local entry = target._cockpit.queue[1]
   if not entry or entry.state ~= 'Queued' or target._cockpit.sending or target._cockpit.steering or target.current_request then return end
+  if target._cockpit.parked and not require('agent_config_cockpit').wake(target) then
+    failed(target, entry, 'Cannot resume parked ACP conversation'); return
+  end
   if not vim.api.nvim_buf_is_valid(target.bufnr) or target.adapter ~= entry.adapter or
       not target.acp_connection or target.acp_connection.session_id ~= entry.session or
       not target.acp_connection:is_connected() then
@@ -630,7 +633,8 @@ function M.open(fresh, section_key, resume_origin, section_title)
           local input = require('agent_config_input')
           local message = input.message(self)
           if not message then return end
-          local session = self.acp_connection.session_id
+          local session = self.acp_connection.session_id or
+            (self._cockpit.parked and self.acp_connection._agent_config_last_session)
           table.insert(self._cockpit.queue, { prompt = message.content, content = message.content,
             adapter = self.adapter, session = session, state = 'Queued', user_message = not (opts and opts.cockpit_control) })
           input.clear(self)
@@ -638,6 +642,7 @@ function M.open(fresh, section_key, resume_origin, section_title)
           vim.cmd('redrawtabline')
           return
         end
+        if self._cockpit.parked and not require('agent_config_cockpit').wake(self) then return end
         local entry = opts and opts.auto_submit and self._cockpit.queue[1]
         local targets
         if entry and entry.selected_request and entry.plan_targets and #entry.plan_targets > 0 then
@@ -898,6 +903,7 @@ function M.focus_origin(identity)
   end
   local existing, tab = origin_chat(identity)
   if existing then
+    if not require('agent_config_cockpit').wake(existing) then return end
     select_tab(tab)
     vim.api.nvim_set_current_win(existing.ui.winnr)
     return existing
@@ -1086,8 +1092,6 @@ local function planner_rows(mode, callback)
     if mode == 'notify' then
       inspect = inspect and (not target or target == default_chat)
         and (vim.uv.fs_stat(path .. '.workers') or vim.uv.fs_stat(path .. '.actions/.predecessor'))
-    elseif mode == 'tick' and target and target == default_chat then
-      inspect = false -- Default owns its existing watcher and never closes.
     end
     if inspect then
       local ok, record = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
@@ -1151,7 +1155,7 @@ function M.scan(mode, clock)
       local target = origin_chat(row.identity)
       local resume = row.actionable and mode == 'tick' and not clock.paused
         and require('agent_config_continuation').enabled()
-      if not target and (row.notification or resume or (mode == 'start' and (row.running or row.actionable))) then
+      if not target and (row.notification or resume or (mode == 'start' and (row.actionable or (row.running and not require('agent_config_continuation').enabled())))) then
         if require('agent_config_planner_state').lookup(row.identity) == 'active' then
           target = open_row(row)
           if target and resume then
@@ -1161,12 +1165,29 @@ function M.scan(mode, clock)
           if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
         end
       elseif target then
-        if row.finished and not row.error and not row.notification and not row.running
+        if target._cockpit.parked and row.notification then
+          -- Managed reports retain the existing notification delivery route.
+          require('agent_config_cockpit').wake(target)
+        elseif row.finished and not row.error and not row.notification and not row.running
             and target ~= default_chat and vim.api.nvim_get_mode().mode == 'n'
             and target._cockpit.tab ~= vim.api.nvim_get_current_tabpage() and not live_work(target)
             and not target.acp_connection._active_prompt and not target._cockpit.steering
-            and not target._cockpit.continuation_paused and target.acp_connection:is_connected() then
+            and not target._cockpit.continuation_paused
+            and (target.acp_connection:is_connected() or target._cockpit.parked) then
           close_layout(target)
+        elseif mode == 'tick' and require('agent_config_continuation').enabled() and not clock.paused
+            and row.parkable and not row.error and not row.notification
+            and vim.api.nvim_get_mode().mode == 'n'
+            and live_work(target) ~= 'unsaved or active work'
+            and not target.acp_connection._active_prompt and not target._cockpit.steering
+            and not target._cockpit.continuation_paused and not target._cockpit.resume_task_session
+            and not target._cockpit.waking and not target._cockpit.parked
+            and target.acp_connection:is_connected() and target.acp_connection:can_load_session()
+            and target.acp_connection._agent_config_last_session == row.identity.session then
+          -- Keep the tab, its route and the plan timer. Only the idle ACP
+          -- transport is stopped; workers and their exact sessions continue.
+          target._cockpit.parked = true
+          target.acp_connection:disconnect()
         end
       end
     end
@@ -1399,6 +1420,7 @@ function M.visual(clear_context, current_planner)
       if not destination then return end
       target = destination
     end
+    if not require('agent_config_cockpit').wake(target) then return end
     request.editor_lines = vim.api.nvim_buf_get_lines(source_buffer, 0, -1, false)
     local adapter = target.adapter
     local ticket = target._cockpit.submission

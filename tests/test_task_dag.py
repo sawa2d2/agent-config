@@ -61,11 +61,11 @@ class TaskDAG(unittest.TestCase):
     def depend(self, identity):
         return [dict(id=identity, reason='Consumes prerequisite API')]
 
-    def bind(self, identity, name):
+    def bind(self, identity, name, worker='f'*32):
         worktree = self.root / name
         self.git('worktree', 'add', '-b', name, str(worktree), 'main')
         plans.validate_delegation(identity, cwd=self.repo, origin=self.origin)
-        plans.bind(identity, cwd=worktree, worker='f'*32, origin=self.origin)
+        plans.bind(identity, cwd=worktree, worker=worker, origin=self.origin)
         return worktree
 
     def merge(self, identity, worktree):
@@ -229,6 +229,50 @@ class TaskDAG(unittest.TestCase):
             self.assertEqual(state[0]['state'], 'sent')
             send.assert_called_once()
             self.assertIn('verified default', send.call_args.args[1])
+
+    def test_many_detached_workers_and_on_demand_coordinator(self):
+        # One durable origin owns independent assignments; no live Planner
+        # process/ACP is required to send to their exact idle routes.
+        workers = {}
+        for identity, worker_id, branch in ((self.a, 'e'*32, 'one'), (self.b, 'f'*32, 'two')):
+            self.bind(identity, branch, worker=worker_id)
+            self.edit(identity, progress=dict(state='pending', actor='worker', next='Implement', summary='Assigned'))
+            worker = dict(id=worker_id, branch=branch, plan_tasks=[identity], ocp_origin=self.origin,
+                          execution=dict(owner='worker'), report=dict(state='running'))
+            workers[worker_id] = worker
+            registry = Path(self.origin + '.workers') / (worker_id + '.json')
+            registry.parent.mkdir(exist_ok=True)
+            registry.write_text(json.dumps(dict(id=worker_id, repo=str(self.repo))))
+            ledger = self.repo / '.codex-tasks' / (worker_id + '.json')
+            ledger.parent.mkdir(exist_ok=True)
+            ledger.write_text(json.dumps(worker))
+        for identity in (self.c, self.d):
+            self.edit(identity, progress=dict(state='withdrawn', actor='none', summary='Not selected', next='No work'))
+        query = dict(origins=[self.origin], editor_pid=os.getpid(), mode='tick')
+        request = dict(directory=str(self.root), workspace=str(self.root), editor_pid=os.getpid())
+        with patch.dict(os.environ, AGENT_CONFIG_AUTO_CONTINUE='1'), \
+             patch.object(work_continuation.worker_execution, 'evidence', return_value=dict(state='idle', offset=0)), \
+             patch.object(work_continuation.worker_execution, 'send') as send:
+            row, = work_continuation.planners(cockpit_actions, query)
+            self.assertFalse(row.get('actionable'), work_continuation.command(cockpit_actions, 'continue', dict(origin=self.origin)))
+            self.assertTrue(row.get('parkable'))
+            result = work_continuation.worker_tick(cockpit_actions, request)
+            self.assertEqual({r['worker'] for r in result if r['state'] == 'sent'}, set(workers))
+            self.assertEqual(send.call_count, 2)
+            # The next clock tick cannot duplicate uncertain sends.
+            result = work_continuation.worker_tick(cockpit_actions, request)
+            self.assertEqual({r['worker'] for r in result if r['state'] == 'waiting'}, set(workers))
+            self.assertEqual(send.call_count, 2)
+            # Coordinator-owned reconciliation must not disappear just because
+            # implementation belongs to a transferred Worker.
+            self.edit(self.a, progress=dict(state='pending', actor='coordinator', authorized=True,
+                                            scope='reconcile', summary='Contract collision', next='Revise DAG'))
+            row, = work_continuation.planners(cockpit_actions, query)
+            self.assertTrue(row.get('actionable'))
+            self.assertFalse(row.get('parkable'))
+            items, _ = self.snapshot()
+            self.assertEqual(items[self.a]['scope'], 'reconcile')
+            self.assertNotIn(self.b, items)
 
     def test_expand_real_squashes_archive_only_root_and_keep_selection_scope(self):
         tasks = [dict(key='api', description='Implement API'),

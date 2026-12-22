@@ -481,6 +481,9 @@ class Notifications(unittest.TestCase):
     def test_closed_owner(self):
         self.continuation_queue('worker_notifications_nvim.lua', 'closed')
 
+    def test_idle_planner_process_parks_and_wakes_same_session(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'park-planner')
+
     def test_continuation_queue(self):
         self.continuation_queue('worker_notifications_nvim.lua')
 

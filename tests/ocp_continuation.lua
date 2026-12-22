@@ -59,6 +59,33 @@ return function(chat, native_notify)
     return count
   end
   if vim.env.CONTINUATION_CASE then
+    if vim.env.CONTINUATION_CASE == 'park-planner' then
+      -- Detached reports are human-only; even multiple attached Workers do
+      -- not require a resident Planner model process. Keep the plan timer.
+      data.execution = { owner = 'worker' }
+      data.report.state = 'running'
+      save()
+      local other = vim.deepcopy(data)
+      other.id = string.rep('e', 32)
+      json(origin .. '.workers/' .. other.id .. '.json', { id = other.id, repo = vim.env.TASK_REPO })
+      json(vim.env.TASK_REPO .. '/.codex-tasks/' .. other.id .. '.json', other)
+      chat._cockpit.draft = { 'Keep draft' }
+      tick(); settle()
+      assert(chat.acp_connection:is_connected(), 'parked with a draft')
+      chat._cockpit.draft = {}
+      tick()
+      wait(function() return chat._cockpit.parked and not chat.acp_connection:is_connected() end)
+      assert(api.nvim_buf_is_valid(chat.bufnr) and not stops[1], 'park destroyed the plan/session')
+      assert(prompts() == 0, 'worker activity woke Planner')
+      local id = string.rep('d', 32)
+      json(origin .. '.actions/.questions', { [id] = { id = id, origin = origin, text = 'Replan',
+        actor = 'coordinator', state = 'pending', reason = 'Replan required', delivery = 'delivered' } })
+      tick()
+      wait(function() return prompts() == 1 end)
+      assert(chat.acp_connection.session_id == original_session, 'wake created another session')
+      assert(not chat._cockpit.parked, 'wake failed to clear parking state')
+      return
+    end
     if vim.env.CONTINUATION_CASE:match('^closed') then
       data.finalized = { commit = string.rep('f', 40) }; save()
       local identity = vim.json.decode(vim.fn.readfile(origin)[1])

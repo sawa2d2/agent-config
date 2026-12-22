@@ -418,7 +418,27 @@ function M.recover(chat)
   local ok, result = pcall(connection.connect_and_initialize, connection)
   connection._agent_config_recover_session = nil
   assert(ok and result and connection:is_connected(), 'Exact ACP recovery failed: ' .. tostring(result))
+  chat._cockpit.parked = nil
   return true
+end
+
+-- A parked conversation retains its exact session, buffer, history and origin.
+-- Never create a replacement session or replay a prompt to wake it.
+function M.wake(chat)
+  if not chat._cockpit.parked then return true end
+  if chat._cockpit.waking then return false end
+  chat._cockpit.waking = true
+  local ok, result = pcall(M.recover, chat)
+  chat._cockpit.waking = nil
+  if not ok then
+    vim.notify('Planner wake: ' .. tostring(result), vim.log.levels.ERROR)
+    return false
+  end
+  if result and chat.acp_connection:is_connected() then
+    chat._cockpit.parked = nil
+    return true
+  end
+  return false
 end
 
 return M

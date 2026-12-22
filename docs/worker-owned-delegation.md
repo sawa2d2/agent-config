@@ -60,6 +60,23 @@ Planner conversation is closed and after UI restart. The whole editor must be
 open; no background daemon or LLM polling is introduced. Reuse the existing
 state, snapshot, claim, start and release mechanisms, not a second store.
 
+A single Planner origin can own any number of independently bound Workers.
+Choose Detached per independently evaluable task, regardless of sibling count.
+For dependent work use the existing task DAG rather than keeping Planner
+turns running to poll Workers. The editor parks an idle resumable Planner ACP
+connection (including Default) when the snapshot has no actionable coordinator
+work, pending managed notification, uncertain delivery or reserved turn.
+Its tab, exact session association, origin and 30-second plan timer remain;
+active Workers, human actions and seen continue independently. Existing
+drafts, queued input and active requests prevent parking. Explicit input or
+navigation, an actionable coordinator/DAG item, or a managed notification
+resumes the same ACP session, never a new one or replayed prompt. A transferred
+task with a concrete authorized coordinator reconciliation step wakes its
+owning Planner for that step without transferring Worker execution back.
+The plan editor must remain open; this is not service supervision after
+editor exit or machine reboot. Non-resumable ACP adapters stay connected.
+
+
 For authorized unfinished executable work, busy waits and idle triggers the
 exact Worker on that poll. A missing process is distinct from idle. Match exact
 Worker process identity with the bound thread's lifecycle evidence to distinguish

@@ -246,7 +246,13 @@ function M.watch(target, plan, watch_queue)
             table.insert(target._cockpit.cancelled, table.remove(target._cockpit.queue, 1))
           end
           if connection and not connection:is_connected() and not state.execution_active then
-            require('agent_config_cockpit').recover(target)
+            local cockpit = require('agent_config_cockpit')
+            if target._cockpit.parked then
+              if composing() or not queue_idle() then wait_for('User input/queue retained while Planner sleeps'); return end
+              if not cockpit.wake(target) then wait_for('Parked Planner recovery failed'); return end
+            else
+              cockpit.recover(target)
+            end
             session = connection.session_id
           end
           if #state.items == 0 then wait_for('No dispatchable item'); return end
