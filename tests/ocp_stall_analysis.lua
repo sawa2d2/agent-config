@@ -75,7 +75,7 @@ return function(f)
   sample.recovery.mode = 'analysis'
   sample.items = { { worker = 'target-worker' } }
   assert(recovery.prompt(sample):find('OTHER_DONE', 1, true), 'unknown target origin filtered')
-  local correction = 'Default: I meant cleaning obsolete Next entries, not recovery-API implementation. Why did local-ai and network-infra questions get only a merge disclaimer?'
+  local correction = 'Please remove obsolete Next entries. Why did my questions about the two sample projects get a merge disclaimer?'
   local entry = { prompt = correction, adapter = chat.adapter, session = chat.acp_connection.session_id, state = 'Queued' }
   entry.content = correction .. '\n<skill>a</skill>' .. continuation.selection(chat, entry, correction)
   table.insert(chat._cockpit.queue, entry)

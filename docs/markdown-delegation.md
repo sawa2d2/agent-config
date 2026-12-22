@@ -281,9 +281,12 @@ inspect the Worker with `codex-delegate --repo /target/repo --status WORKER_ID`.
 Retry from the original tmux server with
 `codex-delegate --repo /target/repo --retry WORKER_ID`. For a split, use the
 original pane. Retry reuses the worktree, binding, origin, spec and saved launch
-options. Older records qualify only for the exact five-second session ID lookup
-timeout. They retain the source pane ID in the error but lack launch options,
-so retry opens a window at the worktree root with the default model.
+options. For older records without options, confirm the original launch used
+a new window, worktree root and default model before retrying. Only exact
+five-second session ID or server PID lookup timeouts qualify. Run from the
+coordinator pane in the intended session after a restart. Old pane IDs can
+be reused. For a PID timeout the current server PID must match TMUX and the
+coordinator session ID must match the recorded target.
 Sent, already claimed and ambiguous attempts cannot be retried.
 
 When the user explicitly corrects an unbound task's target repository, preserve
@@ -2003,8 +2006,8 @@ An uncertain Planner delivery requires inspection in the owning cockpit.
 A queued submission does not confirm Worker startup. The standalone command
 below serves the existing Action Required interface.
 
-The host and minimal searchable UI live entirely in agent-config. Python's standard
-library is sufficient; no local-ai server, modules, settings or install is required.
+The host and minimal searchable UI live entirely in agent-config. They use only
+the Python standard library and require no separate application or installation.
 Run from the development checkout (replace the workspace and LAN address with the
 exact workspace used by your running plan cockpit and this machine's LAN IPv4):
 

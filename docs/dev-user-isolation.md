@@ -26,9 +26,9 @@ root. `libvirt`, `lxd` and `incus` are root-equivalent for the same reason:
 they can start a VM or container with a host disk or directory attached.
 Prefer rootless containers (below) or a user-session VM (`qemu:///session`).
 
-Never add dev to a group that shares data with a human user (for example a
-setgid `/mnt/ssd1gb/shared/local-ai` directory): every member can alter the
-others' files.
+Never add dev to a group that shares data with a human user. In a shared
+group-writable setgid directory such as `/srv/shared/project`, every member can
+alter the others' files.
 Never run the setup of shared group directories (`mkdir`, `chown`, `chmod g+s`)
 as dev; create them as the administrator or the human owner, so dev does not
 own them.

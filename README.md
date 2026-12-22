@@ -439,7 +439,7 @@ index; expanded pane rows show only that pane's progress. For example:
 
 ```text
 agent-config                 [working  ]   updated=11-07 14:32:10 p1=normal:42%
-local-ai                     [waiting  ] ! updated=11-07 14:31:05
+sample-app                   [waiting  ] ! updated=11-07 14:31:05
 dots                         [untracked]   updated=-
 ```
 

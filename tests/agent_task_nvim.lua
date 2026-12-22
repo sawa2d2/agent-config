@@ -109,14 +109,14 @@ if vim.env.ACP_SCENARIO == 'restart-resume' then
     local ledger = workspace .. '/planner-ledger.json'
     local data = vim.json.decode(table.concat(vim.fn.readfile(ledger), '\n'))
     for _, item in ipairs(data.planners) do
-      item._comment = (item.session == 'previous' or item.session == ids[4]) and 'Default' or 'local-ai'
+      item._comment = (item.session == 'previous' or item.session == ids[4]) and 'Default' or 'sample-app'
     end
     vim.fn.writefile({ vim.json.encode(data) }, ledger)
-    expected[ids[2]], expected[ids[4]] = 'Sketch history', 'Pen pressure'
+    expected[ids[2]], expected[ids[4]] = 'Search results', 'Sort options'
     for _, item in ipairs(require('agent_config_planner_state').entries(workspace)) do
       local title = expected[item.identity.session]
       if title then
-        local id = string.rep(title == 'Sketch history' and 'a' or 'b', 32)
+        local id = string.rep(title == 'Search results' and 'a' or 'b', 32)
         local repo = vim.env.TASK_REPO
         vim.fn.mkdir(item.origin .. '.workers', 'p')
         vim.fn.mkdir(repo .. '/.codex-tasks', 'p')
@@ -136,7 +136,7 @@ if vim.env.ACP_SCENARIO == 'restart-resume' then
         assert(module.tabline():find(title, 1, true), module.tabline())
       end
       if title then
-        assert(display:find(title .. (title == 'Pen pressure' and ' #17' or ''), 1, true), display)
+        assert(display:find(title .. (title == 'Sort options' and ' #17' or ''), 1, true), display)
       end
       if row.state == 'active' then
         choose(row)
@@ -149,9 +149,9 @@ if vim.env.ACP_SCENARIO == 'restart-resume' then
   picker()
   if pending then
     local tabs = module.tabline()
-    assert(tabs:find(' Default %T', 1, true) and tabs:find('Pen pressure #17', 1, true)
-      and tabs:find('Sketch history', 1, true), tabs)
-    local a, b = tabs:match('%((%d+)%) local%-ai.-%((%d+)%) local%-ai')
+    assert(tabs:find(' Default %T', 1, true) and tabs:find('Sort options #17', 1, true)
+      and tabs:find('Search results', 1, true), tabs)
+    local a, b = tabs:match('%((%d+)%) sample%-app.-%((%d+)%) sample%-app')
     assert(a and b and a ~= b, tabs)
   end
   vim.ui.select = select
@@ -574,7 +574,7 @@ if scenario:find('restart-', 1, true) == 1 then
   else
     assert(module.tabline():find('Renamed', 1, true))
     if vim.env.TASK_MULTIPLE_PLANNERS then
-      assert(module.tabline():find('Pen pressure #17', 1, true), module.tabline())
+      assert(module.tabline():find('Sort options #17', 1, true), module.tabline())
     end
   end
   if scenario == 'restart-create' then

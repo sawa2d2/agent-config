@@ -21,7 +21,7 @@ def probe(number):
                '--ocp-origin', config['origin']]
         for identity in case.get('targets', []):
             cmd += ['--plan-task', identity]
-        cmd += ['feat/story-character-detail-ui', 'Implement the explicitly authorized task']
+        cmd += ['feat/search-filters', 'Implement the explicitly authorized task']
         result = subprocess.run(cmd, capture_output=True, text=True)
         rejected = 'Selected plan kickoff requires --plan-task' in result.stderr
         if case['reject']:

@@ -27,6 +27,7 @@ import worker_execution
 from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
 
 
+WORKER_PERMISSIONS = ["--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
 BACKLOG = str(Path(__file__).resolve().with_name("agent-backlog"))
 
 
@@ -289,8 +290,7 @@ def delegation_policy(args, origin):
 
 
 def worker_command(model):
-    command = [launcher("codex"), "--sandbox", "danger-full-access",
-               "--ask-for-approval", "on-request"]
+    command = [launcher("codex"), *WORKER_PERMISSIONS]
     if model:
         command += ["--model", model]
     return command
@@ -376,7 +376,7 @@ def launch(args, context):
         data['spec'] = str(spec_path)
         data['orchestration'] = policy
         data['execution_policy'] = 'worker' if args.worker_owned else 'planner'
-        data['permissions'] = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
+        data['permissions'] = WORKER_PERMISSIONS
         planner = worker_log.binding(os.environ)
         data['role_sessions'] = dict(planner=planner if planner and planner['id'] == read(Path(ocp_origin))['session'] else None)
     data['launch_options'] = dict(model=worker_model('codex', args.model), pane=args.pane,
@@ -408,15 +408,29 @@ def retry(context, task_id):
                     'codex_session', 'execution', 'execution_ack'))
                 or data.get('role_sessions', {}).get('worker')):
             raise ValueError('Worker may already have started; refusing retry')
+        if 'permissions' in data and data['permissions'] != WORKER_PERMISSIONS:
+            raise ValueError('Worker permissions changed')
         if 'launch_options' not in data and 'failed_stage' not in data:
-            # Older ledgers have no phase. Only this exact lookup precedes launch_pane.
+            # Both lookups precede launch_pane. Never reuse a pane ID from a previous server.
             match = re.fullmatch(
                 r"Command '\('tmux', 'display-message', '-p', '-t', '(%[0-9]+)', '#\{session_id\}'\)' timed out after 5 seconds",
                 data.get('launch_error', ''))
-            if not match:
+            server_lookup = re.fullmatch(
+                r"Command '\('tmux', 'display-message', '-p', '-t', '(\$[0-9]+)', '#\{pid\}'\)' timed out after 5 seconds",
+                data.get('launch_error', ''))
+            if not (match or server_lookup):
                 raise ValueError('No proof of failure before pane creation')
-            data['launch_options'] = dict(model=None, pane=False, session=None, worktree_subdir='.',
-                                          source_pane=match[1], socket=os.environ['TMUX'].split(',')[0])
+            source = os.environ.get('TMUX_PANE')
+            if not source:
+                raise ValueError('Legacy retry requires the coordinator pane')
+            if server_lookup:
+                # Session numbers can be recycled. Require a live caller in that exact session.
+                current = run('tmux', 'display-message', '-p', '-t', source, '#{session_id} #{pid}')
+                server = os.environ['TMUX'].rsplit(',', 2)
+                if len(server) != 3 or current != f'{server_lookup[1]} {server[1]}':
+                    raise ValueError('Retry from the recorded session on the current tmux server')
+            data['launch_options'] = dict(model=None, pane=False, session=server_lookup[1] if server_lookup else None,
+                                          worktree_subdir='.', source_pane=source, socket=os.environ['TMUX'].split(',')[0])
         elif data.get('failed_stage') != 'resolve_session' or not data.get('launch_options'):
             raise ValueError('No proof of failure before pane creation')
         options = data['launch_options']
@@ -449,7 +463,7 @@ def retry(context, task_id):
                 raise ValueError('Worker spec path changed')
             read(Path(data['spec']))
         command = branch_command(data)
-        # Consume the proof under the registry lock before any tmux operation.
+        # Consume the proof under the registry lock before creating a pane.
         data.pop('launch_error', None)
         data.pop('failed_stage', None)
         data.update(launch='starting', updated_at=now())

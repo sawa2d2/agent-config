@@ -100,8 +100,13 @@ else:
                 import time
                 time.sleep(6)
             if a[a.index('-t') + 1] == '$99': sys.exit(1)
-            print('$42' if a[a.index('-t') + 1] == '$42' else '$7')
-        elif a[-1] == '#{pid}': print('123')
+            print('$42' if a[a.index('-t') + 1] == '$42' else os.environ.get('CURRENT_SESSION', '$7'))
+        elif a[-1] == '#{session_id} #{pid}': print(os.environ.get('CURRENT_SESSION', '$7') + ' 123')
+        elif a[-1] == '#{pid}':
+            if os.environ.get('TIMEOUT_PID'):
+                import time
+                time.sleep(6)
+            print('123')
         elif a[-1] == '#{window_id}': print('@1')
         elif a[-1] == '#{pane_pid}': print('100')
         elif a[-1] == '#{pane_dead}': print(os.environ.get('DEAD', '0'))
@@ -130,7 +135,7 @@ else:
 stub.chmod(0o755)
 for name in ('gwt-path', 'tmux', 'codex', 'ps'):
     (fake / name).symlink_to(stub)
-env = dict(os.environ, AGENT_CONFIG_ACP_WORKER_MODEL='codex', PATH=str(fake) + ':' + os.environ['PATH'], TEST_ROOT=str(base), TEST_CLI=cli, TMUX='fake', TMUX_PANE='%1')
+env = dict(os.environ, AGENT_CONFIG_ACP_WORKER_MODEL='codex', PATH=str(fake) + ':' + os.environ['PATH'], TEST_ROOT=str(base), TEST_CLI=cli, TMUX='fake,123,0', TMUX_PANE='%1')
 env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = 'claude:planner-only'
 primary = base / 'original $(touch injected) with spaces'
 primary.mkdir()
@@ -539,7 +544,7 @@ plan_repo = base / 'plan target'
 git('clone', '-q', '--no-hardlinks', str(primary), str(plan_repo))
 cockpit = Path(env['HOME']) / 'cockpit-workspace'; cockpit.mkdir()
 plan = cockpit / 'plan.md'
-plan.write_text('# Target\n```agent-target\npath: ' + str(plan_repo) + '\n```\n- dev→ts Update\n  detail\n- untouched\n')
+plan.write_text('# Target\n```agent-target\npath: ' + str(plan_repo) + '\n```\n- Update dependencies\n  detail\n- untouched\n')
 env.update(XDG_STATE_HOME=str(base / 'plan-state'))
 agent_task = str(root / 'bin/agent-task')
 request = dict(lines=plan.read_text().splitlines(), source=str(plan), kind='line', start=[4, 0], end=[5, 0])
@@ -551,8 +556,8 @@ selection = task_command('send', dict(request=request, reviewed=prepared, confir
 identity = selection['id']
 call('--repo', str(plan_repo), '--plan-task', identity, 'feat/unsaved-plan', 'explicit task', cwd=cockpit, ok=False)
 assert not (base / 'worktrees with spaces/feat/unsaved-plan').exists()
-plan.write_text(plan.read_text().replace('- dev→ts Update', '- dev→ts Update <!-- agent-task:' + identity + ' -->'))
-# Selected dev→ts Update must not become the nearby Character UI worker.
+plan.write_text(plan.read_text().replace('- Update dependencies', '- Update dependencies <!-- agent-task:' + identity + ' -->'))
+# A nearby task mentioned in chat must not replace the selected task.
 # The editor's exact live turn, not the origin's selection history, supplies proof.
 sys.path.insert(0, str(root / 'lib'))
 import work_continuation
@@ -567,9 +572,9 @@ before_tasks = listing(plan_repo)
 before_events = (base / 'tmux.log').read_bytes()
 for options in ([], ['--plan-task', 'f' * 32]):
     result = call('--repo', str(plan_repo), '--ocp-origin', str(origin), *options,
-                  'feat/story-character-detail-ui', 'Implement Character UI discussed as context', cwd=cockpit, ok=False)
+                  'feat/search-filters', 'Implement the search filters discussed in chat', cwd=cockpit, ok=False)
     assert 'Selected plan kickoff requires --plan-task' in result.stderr, result.stderr
-    assert not (base / 'worktrees with spaces/feat/story-character-detail-ui').exists()
+    assert not (base / 'worktrees with spaces/feat/search-filters').exists()
 assert listing(plan_repo) == before_tasks
 assert (base / 'tmux.log').read_bytes() == before_events
 for subdir in ('.', 'docs with spaces'):
@@ -589,22 +594,32 @@ for subdir in ('.', 'docs with spaces'):
                    '--worker-owned', '--spec', str(spec), '--worktree-subdir', subdir, *options,
                    branch, 'explicit authorized prompt']
     start = (base / 'tmux.log').stat().st_size
-    result = call(*launch_args, cwd=cockpit, extra={'TIMEOUT_SESSION': '1', 'AGENT_CONFIG_ACP_WORKER_MODEL': 'codex'}, ok=False)
-    assert 'session_id' in result.stderr and 'timed out after 5 seconds' in result.stderr, result.stderr
+    timeout = 'TIMEOUT_PID' if legacy else 'TIMEOUT_SESSION'
+    result = call(*launch_args, cwd=cockpit, ok=False,
+                  extra={timeout: '1', 'CURRENT_SESSION': '$1', 'AGENT_CONFIG_ACP_WORKER_MODEL': 'codex'})
+    assert ('#{pid}' if legacy else '#{session_id}') in result.stderr and 'timed out after 5 seconds' in result.stderr, result.stderr
     failed = next(t for t in listing(plan_repo) if t['branch'] == branch)
     ledger = plan_repo / '.codex-tasks' / (failed['id'] + '.json')
     original = json.loads(ledger.read_text())
     if legacy:
         original.pop('failed_stage', None)
-        original.pop('launch_options', None)  # Story ledger predates saved options.
+        original.pop('launch_options', None)  # Legacy records lack launch options.
         ledger.write_text(json.dumps(original))
     plan_record = base / 'plan-state/agent-config/plan-tasks' / (identity + '.json')
     binding = Path(json.loads(plan_record.read_text())['binding'])
     preserved = {p: p.read_bytes() for p in (plan_record, binding, Path(original['spec']))}
     retry = ['--repo', str(plan_repo), '--retry', failed['id']]
     extra = dict(EXPECTED_PLAN_ID=identity, OWNED='1', AGENT_CONFIG_ACP_WORKER_MODEL='codex:changed')
+    if legacy:
+        extra.update(TMUX_PANE='%88', CURRENT_SESSION='$1')
+        mismatch = call(*retry, cwd=cockpit, ok=False)
+        assert 'recorded session' in mismatch.stderr and json.loads(ledger.read_text()) == original
+        stale = call(*retry, cwd=cockpit, extra=extra | dict(TMUX='fake,456,0'), ok=False)
+        assert 'recorded session' in stale.stderr and json.loads(ledger.read_text()) == original
+
     for change in (dict(launch='sent'), dict(pane='%12'), dict(report={'state': 'running'}),
-                   dict(codex_session={'id': 'existing'})):
+                   dict(codex_session={'id': 'existing'}), dict(permissions=['--sandbox', 'read-only']),
+                   dict(launch_error=original['launch_error'].replace('#{pid}', '#{pane_pid}')) if legacy else dict(failed_stage=None)):
         ledger.write_text(json.dumps(dict(original, **change)))
         snapshot_before = ledger.read_bytes(), (base / 'tmux.log').read_bytes()
         call(*retry, cwd=cockpit, ok=False)
@@ -623,14 +638,18 @@ for subdir in ('.', 'docs with spaces'):
     commands = [json.loads(line) for line in (base / 'tmux.log').read_bytes()[start:].splitlines()]
     windows = [a for a in commands if a[0] in ('new-window', 'split-window')]
     assert len(windows) == 1 and windows[0][0] == ('new-window' if legacy else 'split-window')
+    if legacy:
+        assert windows[0][windows[0].index('-t') + 1] == '$1'
     assert Path(windows[0][windows[0].index('-c') + 1]) == Path(original['worktree']) / subdir
     args = json.loads((base / 'codex.args').read_text())
     assert original['spec'] in args[-1] and original['prompt'] in args[-1]
+    offset = args.index('--sandbox')
+    assert args[offset:offset + 4] == original['permissions']
     assert 'changed' not in args
     assert ('--model' not in args if legacy else args[args.index('--model') + 1] == 'original-model')
     recovered = json.loads(verified)
     assert recovered['launch'] == 'verified' and recovered['execution']['owner'] == 'worker'
-    for key in ('id', 'branch', 'worktree', 'ocp_origin', 'plan_tasks', 'spec', 'orchestration'):
+    for key in ('id', 'branch', 'worktree', 'ocp_origin', 'plan_tasks', 'spec', 'orchestration', 'prompt', 'permissions'):
         assert original[key] == recovered[key]
     task = next(t for t in listing(plan_repo) if t['branch'] == branch)
     assert task['plan_task'] == identity

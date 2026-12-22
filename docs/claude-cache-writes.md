@@ -37,9 +37,9 @@ cached prefix, so they cost only their own size as growth. The only
 `hook_additional_context` came from a plugin's `SessionStart` hook, not from
 this repository.
 
-The resumes after idle were all long-lived sessions in primary checkouts
-(`~/agent-config`, `~/dotfiles`, `~/local-ai` and similar) continued hours or
-days later. Each rewrote the whole conversation at the 2x price.
+The sessions that resumed after hours or days of inactivity were all
+long-lived sessions in primary checkouts such as `~/agent-config` and
+`~/dotfiles`. Each rewrote the whole conversation at the 2x price.
 
 ## Unverified
 
