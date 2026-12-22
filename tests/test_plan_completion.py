@@ -286,6 +286,21 @@ if current != primary:""")
         result = self.cli('complete', data['id'], ok=False)
         self.assertIn('verified merge receipt', result.stdout)
 
+    def test_confirmed_plan_auto_merge_policy_is_explicit_and_frozen(self):
+        self.plan.write_text(
+            f'# Repo\n```agent-target\npath: {self.repo}\nmerge: auto\nverify: make check\n```\n- task\n')
+        lines = self.plan.read_text().splitlines()
+        request = dict(lines=lines, kind='line', start=[6, 0], end=[6, 0], source=str(self.plan))
+        task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.assertEqual(task['completion']['auto_merge'], ['make', 'check'])
+        selected = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
+        record = json.loads((self.base/'state/agent-config/plan-tasks'/(selected['completion']['id']+'.json')).read_text())
+        self.assertEqual(record['auto_merge'], ['make', 'check'])
+        request['lines'].insert(5, 'push: deny')
+        request.update(start=[7, 0], end=[7, 0])
+        denied = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.assertNotIn('auto_merge', denied['completion'])
+
     def test_default_push_deny_refuses_finish_and_allows_feature_push(self):
         self.plan.write_text(f'# Repository\n```agent-target\npath: {self.repo}\npush: deny\n```\n- task\n')
         lines = self.plan.read_text().splitlines()

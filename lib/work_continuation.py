@@ -196,12 +196,19 @@ def worker_tick(api, request):
                         report = worker.get('report') or {}
                         step = 'execute'
                         next_handoff = handoff
+                        auto = None
                         if report.get('state') == 'completed' and not reconcile:
+                            import auto_integration
+                            auto = auto_integration.assignment(worker)
                             step, next_handoff = completed_worker_step(
                                 api, folder, worker, worker_steps, task_revisions, handoff)
                             if step == 'wait':
-                                results.append(dict(worker=worker_id, state='waiting', reason='Reported work handed off'))
-                                continue
+                                if not auto:
+                                    results.append(dict(worker=worker_id, state='waiting', reason='Reported work handed off'))
+                                    continue
+                                # A completed report is not a finalized automatic merge.
+                                # A busy/in-flight worker is still fenced by the existing lifecycle.
+                                step = 'handoff'
                         observed = worker_execution.evidence(worker)
                         if observed['state'] == 'busy':
                             results.append(dict(worker=worker_id, state='waiting', reason='Exact worker turn active'))
@@ -219,10 +226,15 @@ def worker_tick(api, request):
                             continue
                         if step == 'handoff':
                             flight['next_handoff'] = next_handoff
-                        start_reserved(path, flight)
                         instruction = ('Advance the completed report to its actual next owner. Register an outstanding '
                             'worker-owned human request if needed. ' if step == 'handoff' else
                             'Recheck current TODO, report revision and Git evidence. ')
+                        if auto and step == 'handoff':
+                            instruction = ('The saved plan authorizes merge: auto. Run agent-task finish --auto -y -m MESSAGE '
+                                'in the exact assigned worktree. Reconcile any receipt before retrying; repair failed review/checks '
+                                'or conflicts in the feature, recheck and report the new revision. Use Action Required only for '
+                                'genuine human decisions. Do not create or simulate an A marker. ')
+                        start_reserved(path, flight)
                         worker_execution.send(worker,
                             'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
                             worker_id + '. ' + instruction +

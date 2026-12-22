@@ -347,6 +347,15 @@ def launch(args, context):
             'The verified acknowledgment transfers execution, not provenance or additional authority. '
             'Use worker-associated Action Required records for genuine human answers. '
             'Finalize only through existing agent-task/gfinish receipt and archival procedures.')
+    if args.worker_owned and len(args.plan_task or []) == 1:
+        import auto_integration
+        task = read(plan_completion.record(args.plan_task[0], create=False))
+        if auto_integration.policy(task):
+            command[-1] += ('\nThe saved plan explicitly authorizes merge: auto. After a completed report, '
+                'run agent-task finish --auto -y -m MESSAGE in your assigned worktree. '
+                'The executable gate runs the independent review and exact integration verification. '
+                'On review, check or merge conflict failure, fix the assigned change, verify and report a new revision, '
+                'then retry; for a real human decision use Action Required. Never invent A or bypass a failing gate.')
     # Reject an oversized prompt before any task state, worktree or window.
     check_length(command)
     validate_session(args)

@@ -936,11 +936,14 @@ def finish(args):
     # Keep -m's value and everything after -- literal, as in gfinish.
     options = iter(args)
     target = None
+    automatic = False
     for option in options:
         if option == '--':
             break
         if option == '-m':
             next(options, None)
+        if option == '--auto':
+            automatic = True
         if option == '--worktree':
             value = next(options, None)
             if target is not None or value not in roots:
@@ -949,6 +952,9 @@ def finish(args):
     if target is not None:
         os.chdir(target)
     task_id = finish_binding()
+    if automatic:
+        import auto_integration
+        auto_integration.preflight()
     branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()

@@ -287,11 +287,18 @@ def send(task, completion=None):
                        "The coordinator may implement several items in one branch by explicitly associating their IDs. "
                        "Do not infer that association merely from this selection. " + binding + " "
                        "Save the corresponding markers before delegation. Finalize only the explicitly "
-                       "bound items together through the existing authorized agent-task finish flow.\n")
+                       "bound items together through the existing authorized agent-task finish flow.\n" +
+                       ("For each opted-in merge: auto item, assign a separate single-branch --worker-owned Codex Worker "
+                        "with an agreed spec, in dependency order; do not group these into a branch or bypass the gate. "
+                        "Its Worker runs agent-task finish --auto after completing the report.\n"
+                        if any(item.get('auto_merge') for item in completion) else ""))
     else:
         association = ("\nPlan task identity: " + completion['id'] +
-                       ". " + binding + " Save the plan marker first. "
-                       "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
+                       ". " + binding + " Save the plan marker first. " +
+                       ("This task has explicit merge: auto authority; use a single --worker-owned Codex branch and agreed --spec. "
+                        "After completed report, use agent-task finish --auto -y -m MESSAGE; the executable gate checks policy, review and integration.\n"
+                        if completion.get('auto_merge') else
+                        "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n")) if completion else ''
     return dict(plan_targets=[item['id'] for item in selected], content=(intro + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "branch", "git_authorization", "default_push")},

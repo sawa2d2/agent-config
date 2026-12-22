@@ -187,6 +187,22 @@ class WorkerOwned(unittest.TestCase):
         self.tick()
         self.assertEqual(self.received(), 100)
 
+    def test_auto_merge_completed_report_retriggers_until_receipt(self):
+        task_path, task = self.bind_todo()
+        self.review_fixture()
+        plan = self.base / 'plan.md'
+        plan.write_text(f'# Repo\n```agent-target\npath: {self.repo}\nmerge: auto\nverify: make check\n```\n'
+                        '- task <!-- agent-task:' + task['id'] + ' -->\n')
+        task.update(source=str(plan), auto_merge=['make', 'check'])
+        self.save(task_path, task)
+        self.worker['spec'] = str(self.ledger.with_suffix('.spec'))
+        self.save(self.ledger, self.worker)
+        for count in (1, 2):
+            self.assertEqual(self.tick()[0]['state'], 'sent')
+            self.wait(lambda: self.received() == count)
+        self.assertIn('agent-task finish --auto', (self.base / 'received').read_text())
+        self.assertFalse(json.loads(task_path.read_text()).get('completed'))
+
     def test_completed_report_handoff_wait_and_new_assignment(self):
         task_path, task = self.bind_todo()
         self.review_fixture()

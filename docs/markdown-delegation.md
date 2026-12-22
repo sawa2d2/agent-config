@@ -489,6 +489,39 @@ external `gfinish`; direct `gfinish` protection depends on that implementation's
 hook placement (older versions may synchronize the default ref before the hook).
 The restriction does not replace Git server permissions or protect arbitrary Git commands.
 
+### Automatic integration (explicit opt-in)
+
+For single-branch, detached Codex Worker tasks, put a verification command in the
+human-owned target configuration before confirming a new plan selection:
+
+```agent-target
+path: /absolute/repo
+merge: auto
+verify: make check
+```
+
+`verify` is an argument vector parsed like shell words (not an implicit shell
+script), run from an isolated checkout of the exact candidate squash commit.
+It must exit successfully and leave the checkout clean. Use a meaningful project
+check, not a worker-authored success flag. The command is frozen in the confirmed
+task, must still match the saved plan, and is not inherited from another target.
+`merge: manual` or no merge field uses the existing `A` flow. `push: deny` overrides
+automatic integration. Changing the saved policy revokes the existing automatic grant;
+select a new task to establish a new grant. Multi-branch tasks and other worker modes
+retain manual integration.
+
+The Worker reports the agreed spec, then calls `agent-task finish --auto -y -m MESSAGE`.
+The gate reuses the independent reviewer, validates the exact squash, and waits for
+the repository finalization lock. It never merges seen. With
+`AGENT_CONFIG_AUTO_CONTINUE=1`, the existing watcher resumes opted-in completed tasks
+until a real receipt or genuine human wait exists. Failed verification or conflicts
+return to the Worker for repair; no new A is generated. The existing receipt and
+cleanup path remains authoritative. An interrupted holder may leave `gfinish.lock`:
+inspect the finalization and receipt before removing a stale lock. This is a
+workflow control, not isolation against arbitrary Git commands by same-user processes.
+Keep harness/permissions/deployment changes manual. Install matching versions of
+both repositories before using this opt-in; older gfinish rejects the flag.
+
 ## Settings, installation and development testing
 
 The cockpit requires Python 3.9+, Git, Neovim with `vim.system`, `getregion`
