@@ -336,7 +336,10 @@ def launch(args, context):
         scope = dict(origin=ocp_origin, branches=sorted(args.plan_branch), branch=args.branch)
     if args.plan_task:
         for identity in args.plan_task:
-            plan_completion.validate_delegation(identity, cwd=root, scope=scope)
+            plan_completion.validate_delegation(identity, cwd=root, scope=scope, origin=ocp_origin)
+            if read(plan_completion.record(identity, create=False)).get('dag_parent') and (
+                    not args.worker_owned or len(args.plan_task) != 1):
+                raise ValueError('DAG children require a single --worker-owned Codex launch with spec')
     command = worker_command(args.model)
     command.append(worker_prompt(prompt, task_id))
     if policy:
@@ -382,7 +385,7 @@ def launch(args, context):
         directory = run("gwt-path", "-b", args.branch)
         update(context, task_id, worktree=directory)
         if args.plan_task:
-            plan_completion.bind(args.plan_task, cwd=directory, scope=scope, worker=task_id)
+            plan_completion.bind(args.plan_task, cwd=directory, scope=scope, worker=task_id, origin=ocp_origin)
         trust_worktree(directory)
         if selected:
             subprocess.run([task_cli, "select", selected], cwd=directory, check=True)

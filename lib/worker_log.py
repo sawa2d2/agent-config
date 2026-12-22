@@ -163,6 +163,7 @@ def validate_plan_kickoff(name, targets):
     processes = work_continuation.process_evidence()
     if not owns_acp_process(lease, processes):
         return  # An explicit origin alone cannot identify the caller's turn.
-    if not targets or not set(targets).issubset(lease['plan_targets']):
+    import task_dag
+    if not targets or not all(task_dag.selected_by(i, lease['plan_targets'], name) for i in targets):
         raise ValueError('Selected plan kickoff requires --plan-task from the current submitted selection: '
                          + ', '.join(lease['plan_targets']) + '; no worker launched')

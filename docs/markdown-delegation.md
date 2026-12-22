@@ -2155,3 +2155,85 @@ existing continuation poll. Existing disposable `batch/*` jobs keep their
 own worktree list and `--ocp gbatch-watch` recovery. See the
 [integration watch skill](../deploy/skills/gbatch-watch-skill/SKILL.md)
 for commands, lock ownership and recovery.
+
+## Task DAG and autonomous dependency resolution
+
+The Codex Planner analyzes real code/contracts, required outputs, build order,
+and integration evidence within the approved task scope. It registers exact
+Plan IDs and prerequisite reasons using `agent-task dag` (JSON on stdin).
+The DAG shares the existing Plan ledger and its lock. No additional daemon,
+polling loop, model service, or change to the 30-second watcher is required.
+
+For multiple already selected and authorized tasks:
+
+```json
+{"op":"set","origin":"/absolute/existing-origin.json","nodes":{
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":[],
+  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":[
+    {"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reason":"Consumer imports the interface defined by A"}
+  ]
+}}
+```
+
+When an approved `merge: auto` task benefits from separate independently
+verifiable branches, the Planner can expand it into internal task IDs:
+
+```json
+{"op":"expand","origin":"/absolute/existing-origin.json","parent":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tasks":[
+  {"key":"contract","description":"Implement the agreed API contract"},
+  {"key":"consumer","description":"Implement and test the consumer","dependencies":[
+    {"id":"contract","reason":"Consumer needs the contract in main"}
+  ]}
+]}
+```
+
+Children inherit the confirmed root's repository, origin, plan marker and
+verification policy, not new execution or merge authority. Each child has its
+own exact `--plan-task`, Worker spec, branch, review and receipt. No synthetic
+Markdown bullets are inserted. A stable child key yields a deterministic ID;
+retrying the same expansion cannot create duplicate children. Expansion is
+limited to a saved, unbound, explicitly authorized auto-merge Git task without
+a fixed branch. The parent cannot be delegated or manually completed while
+expanded. Only the root bullet is moved to done once all child integrations
+and receipt completions are verified. `agent-task complete PARENT_ID` retries
+root archival without redoing implementation.
+
+Inspect the graph using:
+
+```json
+{"op":"status","origin":"/absolute/existing-origin.json"}
+```
+
+The output lists topological waves, dependencies, exact IDs, current branches,
+launchable nodes and derived states (ready, waiting, replan, aggregate,
+satisfied). Launch independent launchable nodes concurrently. A bound node is
+not a new launch. Binding, Codex delegation, continuation and finalization
+consult the DAG. Same-repository prerequisites must actually be ancestors of
+the assigned feature at bind/finalization; a later discovered prerequisite
+requires merging the verified default into the feature, rechecking the work
+and reporting the new revision, not rebasing or rewriting history.
+
+Dependencies resolve from a verified squash receipt on the recorded default,
+individual finalized parallel receipts, a reconciled PR with locally available
+base-branch ancestry, or explicit successful manual/read-only outcomes.
+A completed Worker report, a branch in seen, a missing worktree, withdrawal
+or an unresolved archive is not success. A missing/invalid prerequisite or
+withdrawal routes inspection back to the original Planner. Revision of existing
+edges uses `op: set` with a nonempty top-level `reason`; cycles are rejected
+without partially applying the graph, and revisions are recorded. A bound
+single-branch task can acquire a discovered dependency under the same
+repository integration lock as gfinish; an active turn is not killed, but
+continuation and finalization are gated. PR-bound, finalized and legacy parallel
+tasks cannot have their dependencies rewritten. Cross-repository/other-origin
+prerequisites may be referenced within the same plan/history, without granting
+authority to their owner or Worker. Old PR receipts without a recorded base are
+not assumed valid dependencies.
+
+The existing watcher automatically reconsiders a waiting node at its next
+normal poll when a prerequisite integrates; it does not generate extra turns
+just to check waiting tasks. A dependency conflict that changes the approved
+scope still needs the existing real human decision/approval. Semantic discovery
+is the Planner's task analysis (not a heuristic inferred from branch names or
+file-overlap alone); the DAG supplies deterministic validation, gating and
+receipt-driven scheduling. The DAG is optional for simple tasks and does not
+replace seen or the existing integration/approval policies.

@@ -825,13 +825,14 @@ if current != primary:""")
 
     def test_unbound_worker_finish_after_source_worktree_removal(self):
         # Run the CLI from tracked source that gfinish actually removes.
-        for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py',
-                     'lib/worker_execution.py'):
+        for name in ('bin/agent-task', 'bin/codex-delegate'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        # The source checkout actually disappears; retain production imports
+        # rather than using a stale hand-maintained transitive module list.
+        shutil.copytree(ROOT / 'lib', self.repo / 'lib', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         self.git('add', 'bin', 'lib')
         self.git('commit', '-qm', 'fixture source')
         feature = self.git('rev-parse', 'HEAD')
@@ -872,13 +873,14 @@ if current != primary:""")
 
     def test_bound_worker_finish_after_source_worktree_removal(self):
         task = self.bound()
-        for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py',
-                     'lib/worker_execution.py'):
+        for name in ('bin/agent-task', 'bin/codex-delegate'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        # The source checkout actually disappears; retain production imports
+        # rather than using a stale hand-maintained transitive module list.
+        shutil.copytree(ROOT / 'lib', self.repo / 'lib', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         self.git('add', 'bin', 'lib')
         self.git('commit', '-qm', 'fixture source')
         self.git('switch', '-q', 'main')

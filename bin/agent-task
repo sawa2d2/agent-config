@@ -186,6 +186,10 @@ def main():
                       plan_completion.manual_complete(request))
             print(json.dumps(result, ensure_ascii=False))
             return 0
+        if action == "dag" and len(sys.argv) == 2:
+            import task_dag
+            print(json.dumps(task_dag.command(json.load(sys.stdin)), ensure_ascii=False))
+            return 0
         if action == "timing" and len(sys.argv) == 3:
             import task_timing
             print(json.dumps(task_timing.report(sys.argv[2]), ensure_ascii=False, indent=2))

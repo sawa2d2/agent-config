@@ -21,8 +21,12 @@ def policy(task):
             or task.get('default_push') == 'deny' or task.get('branches') or task.get('merged')
             or task.get('completed')):
         return None
-    lines = plans.read_text(Path(task['source'])).splitlines()
-    marker = ' <!-- agent-task:' + task['id'] + ' -->'
+    import task_dag
+    root = task_dag.marker_task(task)
+    if root.get('default_push') == 'deny' or root.get('auto_merge') != command:
+        return None
+    lines = plans.read_text(Path(root['source'])).splitlines()
+    marker = ' <!-- agent-task:' + root['id'] + ' -->'
     matches = [i for i, line in enumerate(lines) if line.endswith(marker) and plans.ITEM.match(line)]
     if len(matches) != 1:
         return None
@@ -99,6 +103,8 @@ def prepared(feature):
 
     def eligible():
         worker = cockpit_actions.worker(origin, worker_id)
+        import task_dag
+        task_dag.gate(delegate_registry.read(plans.record(task_id, create=False)), cwd=Path.cwd())
         authorized = assignment(worker)
         if not authorized or authorized[0]['id'] != task_id or authorized[0]['auto_merge'] != task['auto_merge']:
             raise ValueError('Auto integration policy or worker assignment changed')
