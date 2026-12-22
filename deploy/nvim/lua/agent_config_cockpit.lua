@@ -158,6 +158,9 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
       AGENT_CONFIG_OCP_WORKSPACE = workspace,
       AGENT_CONFIG_OCP_ADAPTER = chat.adapter.name,
     })
+    if chat.adapter.name == 'codex' and vim.uv.os_uname().sysname == 'Linux' then
+      opts.env.MALLOC_ARENA_MAX = opts.env.MALLOC_ARENA_MAX or vim.env.MALLOC_ARENA_MAX or '2'
+    end
     return job(command, opts, callback)
   end
   chat.acp_connection = connection

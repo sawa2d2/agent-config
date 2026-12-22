@@ -7,7 +7,7 @@ endfunction
 ]])
 vim.o.statusline = '%!DotfilesStatusline()'
 local callbacks = {}
-package.loaded['codecompanion.acp'] = { new = function() return { methods = { job = function() end } } end }
+package.loaded['codecompanion.acp'] = { new = function() return { methods = { job = vim.system } } end }
 local chat = { bufnr = vim.api.nvim_get_current_buf(), ui = { winnr = vim.api.nvim_get_current_win() },
   _cockpit = {}, adapter = { name = 'codex' },
   add_callback = function(_, name, fn)
@@ -17,6 +17,23 @@ local chat = { bufnr = vim.api.nvim_get_current_buf(), ui = { winnr = vim.api.nv
   add_buf_message = function() end, update_buf_line = function() end }
 vim.bo.modifiable = false
 require('agent_config_cockpit').attach(chat, vim.env.TASK_REPO)
+-- Probe the child environment at the cockpit ACP launch boundary.
+local function arena(adapter, override)
+  chat.adapter.name = adapter
+  local result = chat.acp_connection.methods.job(
+    { 'sh', '-c', 'printf %s "${MALLOC_ARENA_MAX-unset}"' },
+    { env = { MALLOC_ARENA_MAX = override } }):wait()
+  assert(result.code == 0, result.stderr)
+  return result.stdout
+end
+vim.env.MALLOC_ARENA_MAX = nil
+assert(arena('codex') == (vim.uv.os_uname().sysname == 'Linux' and '2' or 'unset'))
+assert(vim.env.MALLOC_ARENA_MAX == nil)
+assert(arena('claude_code') == 'unset' and arena('bob') == 'unset')
+vim.env.MALLOC_ARENA_MAX = '4'
+assert(arena('codex') == '4')
+assert(arena('codex', '6') == '6')
+
 local function rendered()
   return vim.api.nvim_eval_statusline(vim.wo.statusline, { winid = chat.ui.winnr }).str
 end
