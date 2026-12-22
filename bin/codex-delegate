@@ -452,7 +452,7 @@ def retry(context, task_id):
                     or task.get('merged') or task.get('completed')):
                 raise ValueError('Assigned plan task changed')
             import task_dag
-            task_dag.gate(task, cwd=directory)
+            task_dag.gate(task, cwd=directory, phase='execution')
         origin = data.get('ocp_origin')
         if origin:
             owner = plan_completion.branch_owner(root, data['branch'])

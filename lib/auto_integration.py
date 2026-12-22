@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 import agent_target
 import cockpit_actions
@@ -43,6 +42,22 @@ def policy(task):
     if Path(delegate_registry.git('rev-parse', '--show-toplevel', cwd=source)).resolve() != Path(task['repo']).resolve():
         return None
     return command
+
+
+def cache_policy(task):
+    """Tree reuse is an explicit, frozen assertion about the verification command."""
+    command = task.get('verify_cache')
+    if not command or not policy(task):
+        return None
+    import task_dag
+    root = task_dag.marker_task(task)
+    if root.get('verify_cache') != command:
+        return None
+    lines = plans.read_text(Path(root['source'])).splitlines()
+    nodes, owners, _, _ = agent_target.scopes(lines)
+    marker = ' <!-- agent-task:' + root['id'] + ' -->'
+    index = next(i for i, line in enumerate(lines) if line.endswith(marker) and plans.ITEM.match(line))
+    return command if agent_target.verification_cache(nodes, owners[index]) == command else None
 
 
 def assignment(worker):
@@ -154,21 +169,10 @@ def check(default_ref, base, feature, candidate):
     tree = evidence(default_ref, base, feature, candidate)
     task, eligible, review = prepared(feature)
 
-    # The exact squash commit (including its SHA) is tested before any ref is advanced.
-    # A separate checkout avoids modifying the Worker or main checkout.
-    with tempfile.TemporaryDirectory(prefix='agent-auto-integration-') as temporary:
-        checkout = Path(temporary) / 'candidate'
-        git = delegate_registry.git
-        git('worktree', 'add', '--detach', str(checkout), candidate)
-        try:
-            result = subprocess.run(task['auto_merge'], cwd=checkout, check=False, timeout=1800)
-            if result.returncode:
-                raise ValueError(f'Integration verification failed (exit {result.returncode}); repair the feature and report again')
-            if git('rev-parse', 'HEAD', cwd=checkout) != candidate or git('status', '--porcelain', cwd=checkout):
-                raise ValueError('Verification changed the candidate checkout; use non-mutating checks')
-        finally:
-            # The disposable checkout is ours; never force-remove a Worker checkout.
-            git('worktree', 'remove', '--force', str(checkout))
-    if current(eligible()) != review or evidence(default_ref, base, feature, candidate) != tree:
+    import verification_cache
+    cache = cache_policy(task)
+    reused = verification_cache.verify(str(Path.cwd()), candidate, task['auto_merge'], cache)
+    if (current(eligible()) != review or evidence(default_ref, base, feature, candidate) != tree
+            or (reused and cache_policy(json.loads(plans.record(task['id']).read_text())) != cache)):
         raise ValueError('Review or integrated state changed during verification; retry')
     print('Auto integration verified exact squash ' + candidate)

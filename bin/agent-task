@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_cockpit import directory, edit, route_existing, routing, send, workspace
 import plan_completion
 import cockpit_actions
-from agent_target import Invalid, require, scopes, default_push, auto_merge
+from agent_target import Invalid, require, scopes, default_push, auto_merge, verification_cache
 
 
 def git(path, *args):
@@ -142,6 +142,9 @@ def prepare(request):
             items = task["completion"] if isinstance(task["completion"], list) else [task["completion"]]
             for item in items:
                 item["auto_merge"] = verify
+                cache = verification_cache(nodes, sorted(target_ids)[0])
+                if cache:
+                    item["verify_cache"] = cache
 
     if multi:
         targets = []
@@ -233,6 +236,10 @@ def main():
             data = json.load(sys.stdin)
             plan, done = plan_completion.move(data["plan"], data["done"], data["id"], data.get("outcome"))
             print(json.dumps(dict(plan=plan, done=done), ensure_ascii=False))
+            return 0
+        if action == "seen-verify" and len(sys.argv) >= 6:
+            import verification_cache
+            verification_cache.seen_verify(sys.argv[2], sys.argv[3], sys.argv[4:])
             return 0
         if action == "auto-check" and len(sys.argv) == 6:
             import auto_integration

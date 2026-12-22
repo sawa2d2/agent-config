@@ -30,7 +30,7 @@ def scopes(lines):
                         require('ignore' not in fields, f"Duplicate ignore directive at line {index + 1}")
                         fields['ignore'] = True
                     else:
-                        match = re.fullmatch(r"[ \t]*(path|branch|use|lead|push|merge|verify)[ \t]*:[ \t]*(\S(?:.*\S)?)[ \t]*", line)
+                        match = re.fullmatch(r"[ \t]*(path|branch|use|lead|push|merge|verify|verify-cache)[ \t]*:[ \t]*(\S(?:.*\S)?)[ \t]*", line)
                         require(match, f"Malformed agent-target field at line {index + 1}")
                         key, value = match.groups()
                         require(key not in fields, f"Duplicate field {key} at line {index + 1}")
@@ -46,6 +46,9 @@ def scopes(lines):
                             "merge: auto requires verify: COMMAND (and vice versa)")
                     if "verify" in fields:
                         require(bool(shlex.split(fields["verify"])), "verify must be a nonempty command")
+                    if "verify-cache" in fields:
+                        require(fields.get("merge") == "auto" and bool(shlex.split(fields["verify-cache"])),
+                                "verify-cache requires merge: auto and a nonempty environment fingerprint command")
                     nodes[owner]["config"] = fields
                 fence, fields = None, None
         else:
@@ -95,6 +98,11 @@ def auto_merge(nodes, owner):
     if fields.get("merge") == "auto" and default_push(nodes, owner) != "deny":
         return shlex.split(fields["verify"])
     return None
+
+
+def verification_cache(nodes, owner):
+    fields = nodes[owner]["config"] or {}
+    return shlex.split(fields["verify-cache"]) if auto_merge(nodes, owner) and "verify-cache" in fields else None
 
 
 def omitted_lines(nodes):

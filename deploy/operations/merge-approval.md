@@ -32,13 +32,32 @@ always wins. For one bound Codex Worker with explicit transferred ownership and 
 spec, complete work and report exact commits/checks, then invoke
 `agent-task finish --auto -y -m "summary"` from the assigned worktree.
 The existing independent reviewer must approve the exact report/commit; the configured
-command is executed on the exact candidate squash in a disposable checkout. Any conflict,
+command is executed on the exact candidate squash in a disposable checkout,
+or a matching successful tree receipt is reused under the explicit policy below. Any conflict,
 rejected review, failed check, changed base/feature or open human action stops publication.
 Repair the feature and report/retry within the same agreed scope; escalate actual ambiguous
 decisions or permission failures. Never fabricate A, change the merge/verify policy,
 or bypass runtime permissions. Existing manual, multi-branch and offline finalization are
 unchanged. The plan watcher can resume the exact unfinished opted-in worker.
 Deploy matching agent-config and dotfiles before enabling the option.
+
+### Optional seen verification reuse
+
+In the same saved block, `verify-cache: ./scripts/verification-fingerprint`
+opts into speculative verification and exact-tree reuse. The fingerprint
+command must output a stable, nonempty identity covering all external inputs
+to the check (toolchain, dependencies, configuration and relevant environment).
+Enable it only for checks whose result depends on the tracked tree and those
+inputs, not on commit identity, mutable history, time or other untracked
+state. It runs inside a disposable checkout and must not modify it.
+
+The existing seen watch can check immutable prefixes for opted-in bound tasks
+across Planner owners. The final queue reuses only successes matching the
+candidate tree, configured command, fingerprint command and environment
+identity. A missing/mismatched fingerprint or receipt triggers the normal
+check. Independent review, exact candidate, DAG, policy, freshness and
+publication checks remain mandatory. Failures are evidence, never receipts;
+no new approval or cross-task authority is granted.
 
 ## Checking the Bob 2.1.0 path
 

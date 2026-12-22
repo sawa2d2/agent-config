@@ -70,14 +70,17 @@ class AutomaticIntegration(unittest.TestCase):
         worker['notifications'] = [dict(id='c'*32, report=report, review=review, delivery='pending')]
         self.save(self.ledger, worker)
 
-    def configure(self, argv, *, mode='auto', deny=False):
+    def configure(self, argv, *, mode='auto', deny=False, cache=None):
         policy = 'merge: auto\nverify: ' + shlex.join(argv) + '\n' if mode == 'auto' else 'merge: manual\n'
         self.plan.write_text(f'# Target\n```agent-target\npath: {self.repo}\n' + policy +
+                             ('verify-cache: ' + shlex.join(cache) + '\n' if cache else '') +
                              ('push: deny\n' if deny else '') +
                              '```\n- task <!-- agent-task:' + self.task_id + ' -->\n')
         record = dict(id=self.task_id, repo=str(self.repo), source=str(self.plan), done=str(self.done),
                       branch='refs/heads/feat/auto', binding=str(self.binding), continuation_origin=str(self.origin),
                       auto_merge=argv, progress=dict(state='pending', actor='worker', next='Finish'))
+        if cache:
+            record['verify_cache'] = cache
         self.save(self.record, record)
 
     def save(self, path, obj):
@@ -112,6 +115,44 @@ class AutomaticIntegration(unittest.TestCase):
         self.assertFalse(self.feature.exists())
         self.assertEqual((self.repo/'.seen-branches.txt').read_text(), '')
         self.assertIn('task', self.done.read_text())
+
+    def speculative_check(self, origin=None):
+        tree = self.git('merge-tree', '--write-tree', self.base, self.tip)
+        prefix = self.git('commit-tree', tree, '-p', self.base, '-p', self.tip, '-m', 'seen prefix')
+        result = subprocess.run([str(ROOT/'bin/agent-task'), 'seen-verify', str(origin or self.origin), self.base,
+                                 'feat/auto', self.tip, prefix], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return prefix
+
+    def configure_cache(self):
+        counter = self.root / 'verification-runs'
+        external = self.root / 'environment-fingerprint'
+        external.write_text('v1')
+        command = ['python3', '-c', f"from pathlib import Path; assert Path('result').read_text() == 'working\\n'; p=Path({str(counter)!r}); p.write_text(p.read_text()+'run\\n' if p.exists() else 'run\\n')"]
+        self.configure(command, cache=['cat', str(external)])
+        return counter, external
+
+    def test_seen_prefix_result_reused_for_different_squash_commit(self):
+        counter, _ = self.configure_cache()
+        other = self.root / 'other-origin.json'
+        self.save(other, dict(workspace=str(self.root), adapter='codex', session='other-planner'))
+        prefix = self.speculative_check(other)
+        self.assertEqual(counter.read_text(), 'run\n')
+        result = self.finish('--auto')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Reused verified tree', result.stdout)
+        self.assertEqual(counter.read_text(), 'run\n')
+        self.assertNotEqual(prefix, self.git('rev-parse', 'main'))
+
+    def test_changed_environment_fingerprint_rechecks_instead_of_reusing(self):
+        counter, external = self.configure_cache()
+        self.speculative_check()
+        external.write_text('v2')
+        result = self.finish('--auto')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('Reused verified tree', result.stdout)
+        self.assertEqual(counter.read_text(), 'run\nrun\n')
 
     def test_failed_check_keeps_feature_and_allows_repair(self):
         self.configure(['python3', '-c', 'raise SystemExit(7)'])

@@ -2220,12 +2220,16 @@ Inspect the graph using:
 {"op":"status","origin":"/absolute/existing-origin.json"}
 ```
 
-The output lists topological waves, dependencies, exact IDs, current branches,
+The output lists execution and integration waves, dependencies, exact IDs, current branches,
 launchable nodes and derived states (ready, waiting, replan, aggregate,
 satisfied). Launch independent launchable nodes concurrently. A bound node is
 not a new launch. Binding, Codex delegation, continuation and finalization
-consult the DAG. Same-repository prerequisites must actually be ancestors of
-the assigned feature at bind/finalization; a later discovered prerequisite
+consult the DAG. An edge defaults to `"phase":"execution"`: both launch and
+integration require its prerequisite. Use `"phase":"integration"` only when
+an agreed interface or other evidence permits independent development. That
+edge does not block launch, but still gates the final merge. Same-repository
+prerequisites must actually be ancestors of the assigned feature at the
+applicable bind/finalization gate; a later discovered prerequisite
 requires merging the verified default into the feature, rechecking the work
 and reporting the new revision, not rebasing or rewriting history.
 
@@ -2253,3 +2257,23 @@ is the Planner's task analysis (not a heuristic inferred from branch names or
 file-overlap alone); the DAG supplies deterministic validation, gating and
 receipt-driven scheduling. The DAG is optional for simple tasks and does not
 replace seen or the existing integration/approval policies.
+
+### Seen feedback and shared verification
+
+Seen remains the speculative integration branch. Its existing watcher records
+the exact main/source tips and attempted prefix when a textual conflict occurs.
+Current conflict paths, overlapping branches, bound plan IDs and downstream
+dependencies are evidence for the owning Planner(s), independent of which
+Planner started the watch. A collision does not establish a directed dependency.
+Choose the least disruptive repair owner; revise only proven dependencies
+within existing authority. A failed single-feature verification can instead
+route directly to its already authorized Worker, while a failed composite
+prefix goes to the owning Planner for interaction analysis.
+
+Opt-in automatic integration tasks may additionally set
+`verify-cache: ./scripts/verification-fingerprint` in the saved agent-target
+block. See [merge approval](../deploy/operations/merge-approval.md) for the
+contract. The existing seen watcher speculatively checks matching immutable
+prefixes outside its lock; successful exact-tree receipts can be used by
+automatic finalization. No new daemon or fixed Planner-to-Worker cardinality
+is introduced.

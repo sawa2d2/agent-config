@@ -30,10 +30,11 @@ def edges(value):
         raise ValueError('dependencies must be a list of {id, reason}')
     seen = set()
     for edge in value:
-        if (not isinstance(edge, dict) or set(edge) != {'id', 'reason'}
+        if (not isinstance(edge, dict) or not {'id', 'reason'}.issubset(edge) or set(edge) - {'id', 'reason', 'phase'}
+                or edge.get('phase', 'execution') not in ('execution', 'integration')
                 or not isinstance(edge['id'], str) or not re.fullmatch('[0-9a-f]{32}', edge['id'])
                 or edge['id'] in seen or not isinstance(edge['reason'], str) or not edge['reason'].strip()):
-            raise ValueError('Each dependency needs a distinct exact ID and concrete reason')
+            raise ValueError('Each dependency needs a distinct exact ID, concrete reason and optional execution/integration phase')
         seen.add(edge['id'])
     return value
 
@@ -58,21 +59,27 @@ class Graph:
                     raise ValueError('DAG child has multiple parents')
                 self.parents[child] = parent
         # Kahn ordering validates all explicit and aggregate edges in one transaction.
-        remaining = {identity: set(self.prerequisites(identity)) for identity in self.members()}
-        self.waves = []
+        self.waves = self.topological_waves('integration')
+        self.execution_waves = self.topological_waves('execution')
+
+    def topological_waves(self, phase):
+        remaining = {identity: set(self.prerequisites(identity, phase)) for identity in self.members()}
+        waves = []
         while remaining:
             wave = sorted(identity for identity, deps in remaining.items() if not deps)
             if not wave:
                 raise ValueError('Task dependency cycle: ' + ', '.join(sorted(remaining)))
-            self.waves.append(wave)
+            waves.append(wave)
             remaining = {identity: deps.difference(wave) for identity, deps in remaining.items() if identity not in wave}
+        return waves
 
     def members(self):
         return set(self.nodes) | set(self.children) | set(self.parents) | {
             edge['id'] for values in self.nodes.values() for edge in edges(values)}
 
-    def prerequisites(self, identity):
-        return [edge['id'] for edge in edges(self.nodes.get(identity, []))] + self.children.get(identity, [])
+    def prerequisites(self, identity, phase='integration'):
+        return [edge['id'] for edge in edges(self.nodes.get(identity, []))
+                if phase == 'integration' or edge.get('phase', 'execution') == 'execution'] + self.children.get(identity, [])
 
     def task(self, identity):
         if identity not in self.tasks:
@@ -134,9 +141,10 @@ class Graph:
             return []
         return None
 
-    def status(self, identity):
-        if identity in self.results:
-            return self.results[identity]
+    def status(self, identity, phase='integration'):
+        key = (identity, phase)
+        if key in self.results:
+            return self.results[key]
         try:
             task = self.task(identity)
             root = self.marker_task(task)
@@ -145,8 +153,16 @@ class Graph:
                 raise ValueError('Parent was withdrawn')
             if progress.get('state') == 'withdrawn':
                 raise ValueError('Task was withdrawn')
-            deps = [dict(id=dep, **self.status(dep)) for dep in self.prerequisites(identity)]
+            dependency_phase = ('integration' if task.get('merged') or task.get('completed')
+                                or identity in self.children else phase)
+            deps = [dict(id=dep, **self.status(dep)) for dep in self.prerequisites(identity, dependency_phase)]
             failed = [dep['id'] + ' (' + dep['reason'] + ')' for dep in deps if dep['state'] == 'replan']
+            if dependency_phase == 'execution':
+                for dependency in self.prerequisites(identity):
+                    if dependency not in self.prerequisites(identity, 'execution'):
+                        result = self.status(dependency)
+                        if result['state'] == 'replan':
+                            failed.append(dependency + ' (' + result['reason'] + ')')
             waiting = [dep['id'] for dep in deps if dep['state'] != 'satisfied']
             if failed:
                 result = dict(state='replan', reason='Unresolved prerequisites: ' + ', '.join(failed))
@@ -183,21 +199,21 @@ class Graph:
                     result = dict(state='ready', reason='All prerequisites satisfied')
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
             result = dict(state='replan', reason=str(error))
-        self.results[identity] = result
+        self.results[key] = result
         return result
 
-    def gate(self, task, *, cwd=None):
+    def gate(self, task, *, cwd=None, phase='integration'):
         identity = task['id']
         if identity not in self.members() and not task.get('dag_parent'):
             return
-        result = self.status(identity)
+        result = self.status(identity, phase)
         if result['state'] != 'ready':
             raise ValueError('Task DAG ' + identity + ': ' + result['reason'])
         if cwd is not None:
             # Bind only onto a worktree that actually contains every integrated
             # prerequisite in this repository. No implicit rebase or branch rewrite.
             common = plans.git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=cwd).stdout.strip()
-            pending = self.prerequisites(identity)
+            pending = self.prerequisites(identity, phase)
             checked = set()
             while pending:
                 dep = pending.pop()
@@ -275,9 +291,11 @@ def set_graph(request, origin):
             for edge in edges(value):
                 allowed_edge(task, graph.task(edge['id']))
             if task.get('dag_parent'):
-                inherited = {edge['id'] for edge in graph.nodes.get(task['dag_parent'], [])}
-                if not inherited.issubset({edge['id'] for edge in value}):
-                    raise ValueError('Child dependencies must retain the parent prerequisites')
+                inherited = {edge['id']: edge.get('phase', 'execution') for edge in graph.nodes.get(task['dag_parent'], [])}
+                proposed = {edge['id']: edge.get('phase', 'execution') for edge in value}
+                if any(dep not in proposed or (phase == 'execution' and proposed[dep] != phase)
+                       for dep, phase in inherited.items()):
+                    raise ValueError('Child dependencies must retain the parent prerequisites and their strength')
             previous = graph.nodes.get(identity)
             if previous is not None and previous != value:
                 reason = request.get('reason')
@@ -331,15 +349,20 @@ def expand(request, origin):
         new_records = {}
         for child in children:
             identity = ids[child['key']]
-            dependencies = [dict(id=ids.get(edge['id'], edge['id']), reason=edge['reason'])
+            dependencies = [dict(edge, id=ids.get(edge['id'], edge['id']))
                             for edge in child.get('dependencies', [])]
             inherited = {edge['id']: edge for edge in graph.nodes.get(parent['id'], [])}
             for edge in edges(dependencies):
                 if edge['id'] not in ids.values():
                     allowed_edge(parent, graph.task(edge['id']))
+                previous = inherited.get(edge['id'])
+                if previous and previous.get('phase', 'execution') == 'execution' and edge.get('phase') == 'integration':
+                    raise ValueError('Child cannot weaken an inherited execution prerequisite')
                 inherited[edge['id']] = edge
             graph.nodes[identity] = list(inherited.values())
             task = {key: parent[key] for key in ('source', 'done', 'repo', 'continuation_origin', 'auto_merge')}
+            if parent.get('verify_cache'):
+                task['verify_cache'] = parent['verify_cache']
             task.update(id=identity, dag_parent=parent['id'], description=child['description'],
                         default_push=parent.get('default_push'), progress=dict(
                             state='pending', actor='coordinator', summary=child['description'],
@@ -365,9 +388,10 @@ def report(graph, origin):
     for identity in sorted(graph.members()):
         task = graph.task(identity)
         if task.get('continuation_origin') == origin:
-            status = graph.status(identity)
+            status = graph.status(identity, 'execution')
+            integration = graph.status(identity)
             progress = task.get('progress') or {}
-            result[identity] = dict(status, dependencies=graph.nodes.get(identity, []),
+            result[identity] = dict(status, integration=integration, dependencies=graph.nodes.get(identity, []),
                                     children=graph.children.get(identity, []), description=task.get('description'),
                                     parent=task.get('dag_parent'), branch=task.get('branch'),
                                     launchable=(status['state'] == 'ready' and not task.get('binding')
@@ -376,7 +400,9 @@ def report(graph, origin):
                                                 and progress.get('state') in ('pending', 'running')
                                                 and progress.get('scope', 'execute') == 'execute'))
     return dict(tasks=result, waves=[[i for i in wave if i in result] for wave in graph.waves
-                                    if any(i in result for i in wave)])
+                                    if any(i in result for i in wave)],
+                execution_waves=[[i for i in wave if i in result] for wave in graph.execution_waves
+                                 if any(i in result for i in wave)])
 
 
 def command(request):
@@ -391,8 +417,8 @@ def command(request):
     raise ValueError('DAG operation must be set, expand or status')
 
 
-def gate(task, *, cwd=None):
-    Graph().gate(task, cwd=cwd)
+def gate(task, *, cwd=None, phase='integration'):
+    Graph().gate(task, cwd=cwd, phase=phase)
 
 
 def marker_task(task):
@@ -410,8 +436,8 @@ def selected_by(identity, selected, origin):
     return root.get('continuation_origin') == origin
 
 
-def status(task):
+def status(task, phase='integration'):
     graph = Graph()
     if task['id'] in graph.members() or task.get('dag_parent'):
-        return graph.status(task['id'])
+        return graph.status(task['id'], phase)
     return dict(state='ready', reason='No task dependencies')

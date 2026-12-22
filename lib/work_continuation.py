@@ -175,7 +175,7 @@ def worker_tick(api, request):
                                 if not owner or owner['origin'] != name:
                                     raise ValueError('Worker branch binding changed')
                             if not task.get('completed') and not task.get('merged'):
-                                dependency = task_dag.status(task)
+                                dependency = task_dag.status(task, 'execution')
                                 if dependency['state'] != 'ready':
                                     dag_waits.append(task_id + ': ' + dependency['reason'])
                                     continue
@@ -219,6 +219,19 @@ def worker_tick(api, request):
                                 # A completed report is not a finalized automatic merge.
                                 # A busy/in-flight worker is still fenced by the existing lifecycle.
                                 step = 'handoff'
+                        failure = None
+                        if auto and step == 'handoff':
+                            import verification_cache
+                            failure = verification_cache.current_failure(auto[0], worker)
+                        local_repair = failure and len(failure['sources']) == 2
+                        phase = 'integration' if auto and step == 'handoff' and not local_repair else 'execution'
+                        if phase == 'integration':
+                            blockers = [state for state in (task_dag.status(task_revisions[i]) for i in tasks)
+                                        if state['state'] != 'ready']
+                            if blockers:
+                                results.append(dict(worker=worker_id, state='waiting',
+                                                    reason='Task DAG integration: ' + blockers[0]['reason']))
+                                continue
                         observed = worker_execution.evidence(worker)
                         if observed['state'] == 'busy':
                             results.append(dict(worker=worker_id, state='waiting', reason='Exact worker turn active'))
@@ -231,7 +244,7 @@ def worker_tick(api, request):
                         worker_execution.evidence(worker)
                         if ((cockpit_actions.worker(name, worker_id).get('report') or {}) != report or
                                 any(api.read(plans.record(i, create=False)) != revision for i, revision in task_revisions.items()) or
-                                any(task_dag.status(revision)['state'] != 'ready'
+                                any(task_dag.status(revision, phase)['state'] != 'ready'
                                     for revision in task_revisions.values()
                                     if not revision.get('completed') and not revision.get('merged'))):
                             release_reserved(path, handoff=handoff)
@@ -253,6 +266,12 @@ def worker_tick(api, request):
                                 'genuine human decisions. Do not create or simulate an A marker. ')
                             if any(i in task_dag.Graph().members() for i in tasks):
                                 instruction += 'If prerequisites integrated after launch, sync the verified default into the assigned feature and re-report first. '
+                            if local_repair:
+                                instruction = ('Seen reports a current failing main + your feature verification. '
+                                               'Reproduce and repair only your authorized assignment before auto finish; '
+                                               'check whether the base itself is broken. Do not change unrelated work. '
+                                               'Integration dependencies still gate finalization. Evidence: '
+                                               + json.dumps(failure, ensure_ascii=False) + ' ')
                         start_reserved(path, flight)
                         worker_execution.send(worker,
                             'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
@@ -525,10 +544,10 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
     owned_plans, deferred_workers = set(), set()
     evidence = {}
     graph = task_dag.Graph()
-    def dependency_wait(task, **identity):
+    def dependency_wait(task, phase='execution', **identity):
         if task['id'] not in graph.members() and not task.get('dag_parent'):
             return False
-        dependency = graph.status(task['id'])
+        dependency = graph.status(task['id'], phase)
         if dependency['state'] in ('waiting', 'satisfied'):
             observe('none' if dependency['state'] == 'satisfied' else 'coordinator',
                     'done' if dependency['state'] == 'satisfied' else 'waiting',
@@ -645,10 +664,17 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                 owned_plans.update(plans.worker_plan_ids(worker))
                 for task_id in plans.worker_plan_ids(worker):
                     task = read_plan(api, plans.record(task_id, create=False), name, assigned=True)
+                    evidence[task_id] = task
+                    import verification_cache
+                    failure = verification_cache.current_failure(task, worker)
+                    if failure and len(failure['sources']) > 2:
+                        items.append(dict(plan=task_id, worker=identity, scope='reconcile',
+                                          reason='Seen prefix verification failed; distinguish interaction from local defect, revise real DAG dependencies only within existing authority',
+                                          seen_verification=failure))
                     if task_id in graph.members() or task.get('dag_parent'):
                         evidence[task_id] = task
                         if not task.get('completed') and not task.get('merged'):
-                            dependency_wait(task, worker=identity)
+                            dependency_wait(task, phase='integration' if (worker.get('report') or {}).get('state') == 'completed' else 'execution', worker=identity)
                 observe('worker', 'waiting', 'Execution transferred; plan watcher routes directly to Worker', worker=identity)
                 continue
             if any((item['review'] or {}).get('reported_at') != item['report']['reported_at']
@@ -688,7 +714,7 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
                 return (task.get('completed') or task.get('merged') or
                         task.get('continuation_origin', name) != name or
                         progress.get('actor') == 'user' or progress.get('state') in ('blocked', 'withdrawn') or
-                        ((task['id'] in graph.members() or task.get('dag_parent')) and graph.status(task['id'])['state'] != 'ready'))
+                        ((task['id'] in graph.members() or task.get('dag_parent')) and graph.status(task['id'], 'execution')['state'] != 'ready'))
             if not tasks and plans.worker_plan_ids(worker):
                 continue
             for task in tasks:
@@ -817,7 +843,7 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
             item = dict(plan=task['id'], progress=progress,
                         updated=(task.get('progress_history') or [None])[-1])
             if task['id'] in graph.members():
-                item['dag'] = dict(graph.status(task['id']), dependencies=graph.nodes.get(task['id'], []),
+                item['dag'] = dict(graph.status(task['id'], 'execution'), integration=graph.status(task['id']), dependencies=graph.nodes.get(task['id'], []),
                                    parent=task.get('dag_parent'), description=task.get('description'))
             items.append(item)
         except (ValueError, TypeError, KeyError, AttributeError, OSError) as error:
@@ -828,6 +854,21 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
             reason = f'{path}: inspect task schema/binding: {error}'
             observe('coordinator', 'reconciliation', reason, plan=path.stem)
             missing.append(reason)
+    # Exposure is repository-wide, ownership is task-scoped. One seen watch
+    # may serve several Planner origins without transferring any work.
+    repositories = {task['repo'] for task in evidence.values()
+                    if isinstance(task, dict) and task.get('continuation_origin') == name
+                    and task.get('repo') and task.get('binding')
+                    and not task.get('completed') and not task.get('merged')}
+    for repo in sorted(repositories):
+        try:
+            observed = gbatch_watch.repository_conflict(repo, name)
+            if observed:
+                items.append(dict(scope='reconcile', reason='Current seen conflict: coordinate only owned tasks; '
+                                  'choose repair from exact overlapping revisions; update DAG only for a proven dependency',
+                                  seen_evidence=observed))
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+            pass  # optional observation must not strand executable TODOs
     # Existing ownership permits inspection, never execution of missing authority.
     # A stale blocked/worker label is not evidence of an active dependency.
     for entry in status:

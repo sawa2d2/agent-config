@@ -110,6 +110,49 @@ class TaskDAG(unittest.TestCase):
         self.assertEqual(dag.status(dag.load_task(self.d))['state'], 'ready')
         self.bind(self.d, 'feature-d')
 
+    def test_integration_dependency_starts_in_parallel_but_cannot_finish(self):
+        self.set(**{self.a: [], self.b: [dict(id=self.a, reason='Agreed API', phase='integration')]})
+        self.assertEqual(dag.Graph().execution_waves, [[self.a, self.b]])
+        self.assertTrue({self.a, self.b}.issubset(self.snapshot()[0]))
+        b = self.bind(self.b, 'parallel-b')
+        cwd = os.getcwd()
+        try:
+            os.chdir(b)
+            with self.assertRaisesRegex(ValueError, 'Waiting for verified'):
+                plans.finish_binding()
+            self.merge(self.a, self.bind(self.a, 'prerequisite-a'))
+            with self.assertRaisesRegex(ValueError, 'not in assigned worktree'):
+                plans.finish_binding()
+            self.git('merge', '--ff-only', 'main', cwd=b)
+            self.assertEqual(plans.finish_binding(), self.b)
+        finally:
+            os.chdir(cwd)
+
+    def test_seen_conflict_evidence_identifies_owner_not_just_last_branch(self):
+        import gbatch_watch
+        (self.repo / 'shared').write_text('base')
+        self.git('add', 'shared')
+        self.git('commit', '-qm', 'shared')
+        base = self.git('rev-parse', 'main')
+        self.set(**{self.a: [], self.b: []})
+        a, b = self.bind(self.a, 'a'), self.bind(self.b, 'b')
+        for branch in (a, b):
+            (branch / 'shared').write_text(branch.name)
+            self.git('commit', '-qam', 'different change', cwd=branch)
+        first, second = self.git('rev-parse', 'a'), self.git('rev-parse', 'b')
+        lines = [f'Seen conflict: {first} b {second}', f'Seen source: main {base}',
+                 f'Seen source: a {first}', f'Seen source: b {second}']
+        evidence = gbatch_watch.seen_evidence(str(self.repo), self.origin, lines, 'b')
+        self.assertTrue(evidence['current'])
+        self.assertEqual(evidence['paths'], ['shared'])
+        self.assertEqual([item['branch'] for item in evidence['overlaps']], ['a'])
+        self.assertEqual({item['id'] for item in evidence['tasks']}, {self.a, self.b})
+        self.set(**{self.b: [dict(id=self.a, reason='A defines shared contract', phase='integration')]})
+        self.assertEqual(dag.status(dag.load_task(self.b), 'execution')['state'], 'ready')
+        self.assertEqual(dag.status(dag.load_task(self.b))['state'], 'waiting')
+        self.git('commit', '--allow-empty', '-qm', 'new revision', cwd=b)
+        self.assertFalse(gbatch_watch.seen_evidence(str(self.repo), self.origin, lines, 'b')['current'])
+
     def test_cycle_rejected_atomically_and_replan_after_withdrawal(self):
         self.set(**{self.b: self.depend(self.a)})
         original = dag.graph_path().read_bytes()

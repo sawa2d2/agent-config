@@ -143,7 +143,11 @@ it is not blanket authorization to implement or delegate every idea.
 
 DAG_INSTRUCTIONS = """For authorized Git implementation, inspect the code/contracts/build order and identify real
 prerequisites, not the order of bullets. Use agent-task dag (JSON stdin):
-{"op":"set","origin":"EXACT_ORIGIN","nodes":{"TASK_ID":[{"id":"PREREQUISITE_ID","reason":"concrete contract/evidence"}]}}
+{"op":"set","origin":"EXACT_ORIGIN","nodes":{"TASK_ID":[{"id":"PREREQUISITE_ID","reason":"concrete contract/evidence","phase":"integration"}]}}
+Use phase=execution (the default) only when work truly cannot start before the prerequisite
+integrates. Use phase=integration when an agreed contract permits implementation in parallel but
+the prerequisite must integrate before finalization. Never invent dependency direction from file
+overlap alone. Use seen conflict evidence to choose the repair owner and revise real dependencies.
 Register dependencies before launching any affected tasks, including across selected repositories
 within the same plan; use an empty list for independent nodes. The owner must first record
 authorized coordinator progress for each affected ID. For one substantial merge:auto task,
@@ -154,7 +158,7 @@ marker first. Do not expand if the work is better done as one coherent change or
 approval/explicit branch assignment conflicts. Each child receives an exact ID; delegate it
 as its own --plan-task in a --worker-owned Codex launch, with its own spec and existing approval/auto-integration gates.
 Use {"op":"status","origin":"EXACT_ORIGIN"} to see ready nodes and dependency waves.
-Launch independent launchable tasks concurrently; resume existing bound tasks rather than redelegating them. Never start waiting or replan
+Launch all execution-ready launchable tasks concurrently, even with pending integration-only prerequisites; resume existing bound tasks rather than redelegating them. Never start waiting or replan
 nodes or bind an expanded parent. Waiting nodes wake automatically on verified integration;
 a failed/withdrawn prerequisite requires inspecting evidence and revising dependencies
 with a concrete reason in the top-level reason field, or genuine Action Required if the original scope needs a decision.

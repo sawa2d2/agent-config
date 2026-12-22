@@ -257,7 +257,7 @@ def validate_delegation(task_id, cwd=None, scope=None, origin=None):
     graph = task_dag.Graph()
     if data.get('dag_parent') and data.get('continuation_origin') != origin:
         raise ValueError('DAG child requires its exact authorized Planner origin')
-    graph.gate(data)
+    graph.gate(data, phase='execution')
     if scope and data.get('dag_parent'):
         raise ValueError('DAG children require individual branch binding')
     # Do not launch a worker whose identity exists only in an unsaved buffer.
@@ -402,7 +402,7 @@ def bind(task_id, cwd=None, scope=None, worker=None, origin=None):
         import task_dag
         graph = task_dag.Graph()
         for data in tasks:
-            graph.gate(data, cwd=cwd)
+            graph.gate(data, cwd=cwd, phase='execution')
             if data.get('dag_parent') and (scope or len(ids) != 1 or not worker
                                            or origin != data.get('continuation_origin')):
                 raise ValueError('DAG children require a single branch and exact owning Codex Worker launch')
