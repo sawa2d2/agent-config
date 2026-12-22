@@ -220,7 +220,7 @@ function M.watch(workspace, editor)
     local lines, mapped = {}, {}
     for _, item in ipairs(require('agent_config_prompt_choices').items()) do
       local first = #lines + 1
-      table.insert(lines, 'P [Prompt] ' .. (item.chat._cockpit.label or item.chat.title or ('Chat ' .. item.chat._cockpit.number)))
+      table.insert(lines, 'P [Prompt] ' .. (require('agent_config_planner_state').title(item.chat)))
       vim.list_extend(lines, vim.split(item.title, '\n', { plain = true }))
       table.insert(lines, 'Enter: choose a response | Space: open Planner tab')
       for row = first, #lines do mapped[row] = item end

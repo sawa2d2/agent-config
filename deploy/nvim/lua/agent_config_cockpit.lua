@@ -127,7 +127,7 @@ local function section_directory(adapter)
   return vim.fn.stdpath('state') .. '/agent-config/cockpit/sections/' .. vim.fn.sha256(adapter)
 end
 
-function M.has_section(adapter, key)
+function M.section_identity(adapter, key)
   local path = section_directory(adapter) .. '/' .. vim.fn.sha256(key) .. '.json'
   if not vim.uv.fs_stat(path) then return false end
   local record = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
@@ -137,7 +137,7 @@ function M.has_section(adapter, key)
   if vim.uv.fs_stat(origin) then
     identity = require('agent_config_handoff').call({ op = 'route', origin = origin }).identity
   end
-  return require('agent_config_planner_state').lookup(identity) == 'active'
+  if require('agent_config_planner_state').lookup(identity) == 'active' then return identity end
 end
 
 function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
@@ -400,6 +400,7 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     if not ok then self.session_id = nil; return fail('Cannot bind worker log conversation: ' .. tostring(err)) end
     refresh_usage()
     require('agent_config_usage').refresh_bob(chat, refresh_usage)
+    if chat._cockpit.start_scan then vim.schedule(chat._cockpit.start_scan); chat._cockpit.start_scan = nil end
     if chat._cockpit.resume_task_session == self.session_id then
       chat._cockpit.resume_task_session = nil
       vim.schedule(chat._cockpit.continuation_poll)

@@ -31,8 +31,7 @@ function M.origin(target)
   require('agent_config_planner_state').register(identity, target._cockpit and target._cockpit.section_title)
   -- Presentation stays outside immutable routing identity and reply revisions.
   local display = path .. '.display'
-  local cockpit = target._cockpit or {}
-  local name = cockpit.label or target.title or (cockpit.number and ('Chat ' .. cockpit.number))
+  local name = require('agent_config_planner_state').title(target)
   if not name then return path end
   local encoded = vim.json.encode({ name = name })
   if not vim.uv.fs_stat(display) or table.concat(vim.fn.readfile(display), '\n') ~= encoded then
@@ -68,6 +67,8 @@ function M.watch(target, watch_queue)
   local function poll()
     if stopped or polling or not target.acp_connection or not target.acp_connection:is_connected() then return end
     if not vim.api.nvim_buf_is_valid(target.bufnr) then stop(); return end
+    local scanned, err = pcall(require('agent_config_delegate').scan, 'notify', target)
+    if not scanned then vim.notify('Planner scan: ' .. tostring(err), vim.log.levels.ERROR) end
     polling = true
     local ok, origin = pcall(M.origin, target)
     local function error_message(err)

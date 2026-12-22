@@ -14,6 +14,8 @@ function M.plan_watch(plan, workspace)
   plans[plan] = state
   local timer = vim.uv.new_timer()
   function state.tick()
+    local ok, err = pcall(require('agent_config_delegate').scan, 'tick', state)
+    if not ok then vim.notify('Planner scan: ' .. tostring(err), vim.log.levels.ERROR) end
     if state.paused or not M.enabled() then return end
     for _, callback in pairs(state.callbacks) do callback() end
     if state.polling or state.paused or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end

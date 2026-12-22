@@ -95,7 +95,28 @@ if vim.env.ACP_SCENARIO:find('duplicate-', 1, true) == 1 then
 end
 local chat = assert(vim.env.ACP_SCENARIO == 'restart-resume' and module.start() or module.open())
 if vim.env.ACP_SCENARIO == 'restart-resume' then
-  assert(vim.wait(5000, function() return #vim.api.nvim_list_tabpages() == (vim.env.TASK_PLANNER_STATES and 4 or vim.env.TASK_MULTIPLE_PLANNERS and 5 or 4) end, 10), 'Normal startup must restore section tabs without selecting or resending')
+  assert(vim.wait(5000, function() return chat.acp_connection:is_connected() end))
+  local pending = vim.env.TASK_MULTIPLE_PLANNERS and not vim.env.TASK_PLANNER_STATES
+  if pending then
+    assert(vim.wait(5000, function() return #vim.api.nvim_list_tabpages() == 2 end))
+  end
+  assert(#vim.api.nvim_list_tabpages() == (pending and 2 or 1), 'Unexpected startup tabs ' .. module.tabline())
+  local select = vim.ui.select
+  local picker = assert(vim.fn.maparg('<Space>ao', 'n', false, true).callback)
+  vim.ui.select = function(rows, opts, choose)
+    for _, row in ipairs(rows) do
+      assert(opts.format_item(row):find(row.state, 1, true))
+      if row.state == 'active' then
+        choose(row)
+        local tab = vim.api.nvim_get_current_tabpage()
+        choose(row)
+        assert(tab == vim.api.nvim_get_current_tabpage())
+      end
+    end
+  end
+  picker()
+  vim.ui.select = select
+  vim.api.nvim_set_current_win(plan_window)
 end
 local function left_layout(target)
   assert(vim.api.nvim_win_get_position(target.ui.winnr)[2] <

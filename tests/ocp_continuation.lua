@@ -59,6 +59,53 @@ return function(chat, native_notify)
     return count
   end
   if vim.env.CONTINUATION_CASE then
+    if vim.env.CONTINUATION_CASE:match('^closed') then
+      data.finalized = { commit = string.rep('f', 40) }; save()
+      local identity = vim.json.decode(vim.fn.readfile(origin)[1])
+      identity.session = 'previous'
+      original_session = identity.session
+      local file = vim.fn.fnamemodify(origin, ':h') .. '/' ..
+        vim.fn.sha256(vim.json.encode({ identity.workspace, identity.adapter, identity.session })) .. '.json'
+      json(file, identity)
+      require('agent_config_planner_state').register(identity, 'Closed task')
+      local id = string.rep('d', 32)
+      local wid = string.rep('e', 32)
+      local record = vim.env.TASK_REPO .. '/.codex-tasks/' .. wid .. '.json'
+      json(file .. '.workers/' .. wid .. '.json', { id = wid, repo = vim.env.TASK_REPO })
+      local other = vim.deepcopy(data)
+      other.id, other.ocp_origin = wid, file
+      if vim.env.CONTINUATION_CASE == 'closed-notify' then
+        other.finalized = nil
+        other.notifications[1].delivery = 'pending'
+        json(record, other)
+        assert(vim.wait(12000, function() return prompts() == 1 end, 10), 'notification timeout')
+        assert(api.nvim_get_current_tabpage() == chat._cockpit.tab)
+        return
+      end
+      other.notifications = {}
+      json(record, other)
+      json(file .. '.actions/.questions', { [id] = { id = id, origin = file, text = 'Check',
+        actor = 'coordinator', state = 'pending', reason = 'Unanswered', delivery = 'delivered' } })
+      tick()
+      wait(function() return prompts() == 1 end)
+      assert(api.nvim_get_current_tabpage() == chat._cockpit.tab)
+      local owner = require('agent_config_delegate').focus_origin(identity)
+      local connection = owner.acp_connection
+      wait(function() return not owner.current_request and #owner._cockpit.queue == 0 end)
+      json(file .. '.actions/.questions', vim.empty_dict())
+      json(file .. '.actions/.recovery', { latest_user = { id = 'closed' } })
+      tick(); settle()
+      assert(api.nvim_buf_is_valid(owner.bufnr), 'current tab closed')
+      api.nvim_set_current_win(chat._cockpit.editor)
+      owner._cockpit.draft = { 'Keep' }
+      tick(); settle()
+      assert(api.nvim_buf_is_valid(owner.bufnr), 'draft lost')
+      owner._cockpit.draft = {}
+      tick()
+      wait(function() return not api.nvim_buf_is_valid(owner.bufnr) and not connection:is_connected() end)
+      assert(require('agent_config_planner_state').lookup(identity) == 'active')
+      return
+    end
     if vim.env.CONTINUATION_CASE == 'integration' then
       data.finalized = { commit = string.rep('f', 40) }; save()
       local function run(args, input)

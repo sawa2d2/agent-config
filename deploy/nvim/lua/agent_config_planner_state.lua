@@ -98,15 +98,20 @@ function M.lookup(identity)
     return item and item.state or nil
   end)
 end
-function M.active(workspace)
+function M.title(target)
+  local cockpit = target._cockpit or {}
+  local connection = target.acp_connection or {}
+  local session = connection.session_id or connection._agent_config_last_session
+  return cockpit.label or cockpit.section_title or cockpit.task_name or target.title
+    or (session and (target.adapter.name .. ' / ' .. session))
+    or (cockpit.number and ('New Planner ' .. cockpit.number))
+end
+function M.entries(workspace)
   return locked(workspace, function(value)
-    local active = {}
-    for _, item in ipairs(value.planners) do
-      if item.state == 'active' then
-        active[#active + 1] = { workspace = workspace, adapter = item.adapter, session = item.session }
-      end
-    end
-    return active
+    return vim.tbl_map(function(item)
+      local identity = { workspace = workspace, adapter = item.adapter, session = item.session }
+      return { identity = identity, state = item.state, name = item._comment, origin = origin(identity) }
+    end, value.planners)
   end)
 end
 function M.get(identity)

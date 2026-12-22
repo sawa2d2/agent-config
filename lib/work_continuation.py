@@ -435,6 +435,45 @@ def checked_progress(task):
     return value
 
 
+def planners(api, request):
+    """Inspect exact recipients in one process. Only their normal watchers may send."""
+    rows = []
+    for origin in request['origins']:
+        row = dict(origin=origin, workers=[], windows=[])
+        rows.append(row)
+        try:
+            query = dict(origin=origin, editor_pid=request['editor_pid'])
+            if request['mode'] in ('start', 'tick'):
+                state = command(api, 'continue', query)
+                row.update(actionable=bool(state['items']), finished=state.get('finished', False))
+            notices = notifications.command(api, 'poll', query, lambda worker: planner_worker(row, worker))
+            row['notification'] = any(item['delivery'] == 'pending' for item in notices)
+        except (ValueError, KeyError, OSError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+            row['error'] = str(error)
+    return rows
+
+
+def planner_worker(layout, worker):
+    from delegate_startup import StartupError, tmux
+    layout['workers'].append(worker['id'])
+    title = worker.get('task_description') or worker.get('user_request') or worker.get('branch')
+    if title and (not layout.get('title') or not worker.get('finalized')):
+        layout['title'] = ' '.join(title.split())[:120]
+    if worker.get('finalized') or not worker.get('pane'):
+        return
+    try:
+        fields = tmux('display-message', '-p', '-t', worker['pane'],
+                      '#{pid} #{pane_id} #{pane_pid} #{@codex_delegate_task} #{window_index}').split()
+    except StartupError:
+        return
+    if len(fields) != 5 or fields[:4] != [str(worker.get('tmux_server')), worker['pane'],
+                                         str(worker.get('pane_pid')), worker['id']]:
+        return
+    layout['windows'].append(fields[4])
+    if (worker.get('report') or {}).get('state') == 'running' and working_evidence(worker):
+        layout['running'] = True
+
+
 def snapshot(api, name, selected=None, selected_plans=None, selected_questions=None):
     actions, action_errors = [], []
     closure_pending = False

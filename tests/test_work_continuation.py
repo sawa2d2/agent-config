@@ -166,6 +166,21 @@ class Continuation(unittest.TestCase):
         self.save(plans.record(identity), task)
         return task
 
+    def test_planner_window_follows_exact_pane(self):
+        self.worker.update(pane='%8', pane_pid=42, tmux_server=7, report=dict(state='running'))
+        self.save(self.ledger, self.worker)
+        query = dict(origins=[str(self.origin)], editor_pid=os.getpid(), mode='start')
+        with patch('delegate_startup.tmux') as display:
+            display.return_value = '7 %8 42 ' + self.worker['id'] + ' 17'
+            row, = continuation.planners(api, query)
+            self.assertEqual(row['windows'], ['17'])
+            self.assertTrue(row['running'])
+            self.assertEqual(row['title'], 'feat/task')
+            display.return_value = '7 %8 43 ' + self.worker['id'] + ' 17'
+            row, = continuation.planners(api, query)
+            self.assertFalse(row['windows'])
+            self.assertFalse(row.get('running'))
+
     def test_question_exact_owner_scope_and_answer_lifecycle(self):
         self.worker['finalized'] = dict(commit='f'*40)
         self.save(self.ledger, self.worker)

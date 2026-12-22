@@ -475,6 +475,12 @@ class Notifications(unittest.TestCase):
                     self.setUp()
                 self.continuation_queue('worker_notifications_nvim.lua', 'disabled', value)
 
+    def test_closed_notification(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'closed-notify', '0')
+
+    def test_closed_owner(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'closed')
+
     def test_continuation_queue(self):
         self.continuation_queue('worker_notifications_nvim.lua')
 

@@ -73,7 +73,7 @@ def pending_reviews(data):
             if (item['review'] or {}).get('reported_at') != item['report']['reported_at']]
 
 
-def _command(api, action, request, selected=None):
+def _command(api, action, request, selected=None, inspect_worker=None):
     if not isinstance(request, dict) or not isinstance(request.get('origin'), str):
         raise ValueError('Notification request requires an origin file')
     if action not in ('poll', 'snapshot', 'progress') and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
@@ -92,6 +92,8 @@ def _command(api, action, request, selected=None):
             results.append(dict(worker=data['id'], repo=binding['repo'], report=current_report(data), finalized=data.get('finalized')))
             continue
         if action == 'poll':
+            if inspect_worker:
+                inspect_worker(data)
             if data.get('finalized') or worker_execution.transferred(data):
                 continue
             for item in data.get('notifications', []):
@@ -178,7 +180,7 @@ def coordinator_progress(request):
     return value
 
 
-def command(api, action, request):
+def command(api, action, request, inspect_worker=None):
     import orchestrator_handoff as handoff
     name = origin(api, request['origin'])
     recipient = origin(api, request.get('recipient', name))
@@ -191,7 +193,7 @@ def command(api, action, request):
         if action in ('poll', 'snapshot'):
             results = []
             for scope in scopes:
-                for item in _command(api, action, dict(request, origin=scope['origin']), scope['workers']):
+                for item in _command(api, action, dict(request, origin=scope['origin']), scope['workers'], inspect_worker):
                     results.append(dict(item, origin=scope['origin']))
             return results
         scope = next((s for s in scopes if s['origin'] == name and

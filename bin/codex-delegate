@@ -478,7 +478,7 @@ def main():
     parser.add_argument("--pane", action="store_true", help="split above the current tmux pane instead of creating a window")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cleanup-completed", action="store_true", help="close owned sole-pane windows with explicit completed reports; retain records")
-    mode.add_argument("--ocp", choices=("poll", "snapshot", "acknowledge-notice", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check", "continue-start", "continue-release", "continue-question", "continue-conversation", "progress", "handoff", "worker-tick", "worker-review", "worker-usage", "seen-watch", "gbatch-watch", "integration-start", "integration-status", "integration-refresh", "integration-result"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
+    mode.add_argument("--ocp", choices=("poll", "snapshot", "acknowledge-notice", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check", "continue-start", "continue-release", "continue-question", "continue-conversation", "progress", "handoff", "planners", "worker-tick", "worker-review", "worker-usage", "seen-watch", "gbatch-watch", "integration-start", "integration-status", "integration-refresh", "integration-result"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
     mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
@@ -543,6 +543,9 @@ def main():
         elif args.ocp == 'worker-review':
             import worker_review
             result = worker_review.run(sys.modules[__name__], json.load(sys.stdin))
+        elif args.ocp == "planners":
+            import work_continuation
+            result = work_continuation.planners(sys.modules[__name__], json.load(sys.stdin))
         elif args.ocp == "worker-tick":
             import work_continuation
             result = work_continuation.worker_tick(sys.modules[__name__], json.load(sys.stdin))

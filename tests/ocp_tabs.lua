@@ -28,7 +28,7 @@ local function check_tabline(targets)
       local selected = target._cockpit.tab == api.nvim_get_current_tabpage()
       assert(span.group == (selected and 'TabLineSel' or 'AgentCockpitTab'),
         'Inactive cockpit tabs must use their own lighter background')
-      local name = target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)
+      local name = require('agent_config_planner_state').title(target)
       local spinner = target._cockpit.spinner
       assert(text == ' ' .. name .. (spinner and (' ' .. spinner) or '') .. ' ',
         'Render only the title and optional active spinner: ' .. text)

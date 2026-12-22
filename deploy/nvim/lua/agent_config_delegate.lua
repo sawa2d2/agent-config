@@ -62,8 +62,8 @@ function M.tabline()
   for index, tab in ipairs(vim.api.nvim_list_tabpages()) do
     local target = conversations[tab]
     if target then
-      local name = (target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number))
-      name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%')
+      local name = require('agent_config_planner_state').title(target)
+      name = vim.fn.strcharpart(name, 0, 24):gsub('%%', '%%%%') .. (target._cockpit.windows or '')
       if target._cockpit.plan_task then name = name .. ' ' .. target._cockpit.plan_task:sub(1, 8) end
       local selected = tab == vim.api.nvim_get_current_tabpage()
       local state = target._cockpit.session_state
@@ -196,21 +196,13 @@ function M.refresh()
   if #candidates == 0 then return end
   vim.ui.select(candidates, { prompt = 'Close an unused idle Planner tab (cancel to keep all):',
     format_item = function(target)
-      return target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)
+      return require('agent_config_planner_state').title(target)
     end,
   }, function(target)
     if not target then return end
     local ok, err = pcall(function()
       assert(cleanup_eligible(target), 'Planner changed; tab retained')
-      local tab = target._cockpit.tab
-      -- Remove the layout association before close() deletes its chat window;
-      -- the ordinary WinClosed path otherwise invokes editor-wide confirm qall.
-      conversations[tab] = nil
-      for key, routed in pairs(routes) do if routed == target then routes[key] = nil end end
-      target:close()
-      if vim.api.nvim_tabpage_is_valid(tab) then
-        vim.cmd('tabclose ' .. vim.api.nvim_tabpage_get_number(tab))
-      end
+      close_layout(target)
     end)
     if not ok then notify('Planner cleanup: ' .. tostring(err)) end
   end)
@@ -467,6 +459,7 @@ local function setup_plan()
   if not plan_buffer then
     plan_buffer = vim.api.nvim_get_current_buf()
     require('agent_config_plan').setup(plan_buffer)
+    vim.keymap.set('n', '<Space>ao', M.pick, { buffer = plan_buffer })
     require('agent_config_continuation').plan_watch(plan_buffer, workspace)
     remember_cursor(vim.api.nvim_get_current_win())
     vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
@@ -791,6 +784,7 @@ function M.open(fresh, section_key, resume_origin, section_title)
     if blocker then notify('Planner layout retained: ' .. blocker); return end
     close_layout(target)
   end, { buffer = target.bufnr, desc = 'Mark this Planner done' })
+  vim.keymap.set('n', '<Space>ao', M.pick, { buffer = target.bufnr })
   vim.keymap.set('n', '<Space>aF', function() M.cleanup_planners() end,
     { buffer = target.bufnr, desc = 'Clean up done Planners' })
   vim.keymap.set({ 'n', 'i', 'x' }, '<C-c>', function()
@@ -868,7 +862,7 @@ local function origin_chat(identity)
     local connection = target.acp_connection
     if vim.api.nvim_tabpage_is_valid(tab) and connection and
         connection._agent_config_workspace == identity.workspace and
-        target.adapter.name == identity.adapter and (connection.session_id == identity.session or
+        target.adapter.name == identity.adapter and ((connection.session_id or connection._agent_config_last_session) == identity.session or
           (not connection.session_id and target._cockpit.resume_origin and
             target._cockpit.resume_origin.workspace == identity.workspace and
             target._cockpit.resume_origin.adapter == identity.adapter and
@@ -880,7 +874,7 @@ end
 
 function M.origin_title(identity)
   local target = origin_chat(identity)
-  if target then return target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number) end
+  if target then return require('agent_config_planner_state').title(target) end
   return 'Owning conversation unavailable (open to restore)'
 end
 
@@ -1062,56 +1056,128 @@ function M.cleanup_planners()
   end)
 end
 
--- Wait for the routed tabs to establish their exact identities before opening
--- additional recorded origins. Their loads are asynchronous.
-local function restore_recorded_origins()
-  for tab, target in pairs(conversations) do
-    if vim.api.nvim_tabpage_is_valid(tab) and target.acp_connection and
-        not target.acp_connection.session_id and not target.acp_connection._agent_config_session_error then
-      vim.defer_fn(restore_recorded_origins, 50)
-      return
+-- Discover closed owners without creating an ACP session for each ledger entry.
+local function planner_rows(mode, callback)
+  local rows, paths = {}, {}
+  for _, item in ipairs(require('agent_config_planner_state').entries(workspace)) do
+    local id, path = item.identity, item.origin
+    local target = origin_chat(id)
+    local inspect = mode == 'pick' or item.state == 'active'
+    if mode == 'notify' then
+      inspect = inspect and (not target or target == default_chat)
+        and (vim.uv.fs_stat(path .. '.workers') or vim.uv.fs_stat(path .. '.actions/.predecessor'))
+    elseif mode == 'tick' and target and target == default_chat then
+      inspect = false -- Default owns its existing watcher and never closes.
+    end
+    if inspect then
+      local ok, record = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
+      if ok and vim.deep_equal(record, id) then
+        rows[path] = item
+        paths[#paths + 1] = path
+      else
+        notify('Cannot restore Planner with missing or invalid origin: ' .. path)
+      end
     end
   end
-  local selected = vim.api.nvim_get_current_tabpage()
-  local window = vim.api.nvim_get_current_win()
-  local directory = vim.fn.stdpath('state') .. '/agent-config/cockpit/origins'
-  for _, identity in ipairs(require('agent_config_planner_state').active(workspace)) do
-    local key = vim.fn.sha256(vim.json.encode({ identity.workspace, identity.adapter, identity.session }))
-    local path = directory .. '/' .. key .. '.json'
-    local ok, record = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
-    if not ok or not vim.deep_equal(record, identity) then
-      notify('Cannot restore Planner with missing or invalid origin: ' .. path)
-    elseif not origin_chat(identity) then
-      M.focus_origin(identity)
+  if #paths == 0 then return callback({}) end
+  local function receive(result)
+    if result.code ~= 0 then notify('Planner inspection failed: ' .. result.stderr); return end
+    local list = vim.json.decode(result.stdout, { luanil = { object = true } })
+    for _, row in ipairs(list) do
+      local item = rows[row.origin]
+      row.identity, row.state = item.identity, item.state
+      local target = origin_chat(item.identity)
+      row.name = (target and target._cockpit.section_title) or item.name or row.title
+        or (item.identity.adapter .. ' / ' .. item.identity.session)
+      row.windows = #row.windows > 0 and (' #' .. table.concat(row.windows, ',#')) or ''
+      if row.error then notify('Planner ' .. row.name .. ': ' .. row.error) end
     end
+    callback(list)
   end
-  if vim.api.nvim_tabpage_is_valid(selected) then select_tab(selected) end
-  if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
+  local args = { 'codex-delegate', '--ocp', 'planners' }
+  local opts = { text = true, stdin = vim.json.encode({ origins = paths, editor_pid = vim.fn.getpid(),
+    mode = mode }) }
+  if mode == 'pick' then receive(vim.system(args, opts):wait())
+  else vim.system(args, opts, vim.schedule_wrap(receive)) end
 end
 
--- Always open Default; saved subsection tabs retain their existing routing.
+local function open_row(row)
+  local identity = vim.json.decode(table.concat(vim.fn.readfile(row.origin), '\n'))
+  assert(vim.deep_equal(identity, row.identity), 'Saved Planner identity changed')
+  local target = M.focus_origin(identity)
+  if target then
+    target._cockpit.task_name = row.name
+    target._cockpit.windows = row.windows
+  end
+  return target
+end
+
+function M.pick()
+  planner_rows('pick', function(rows)
+    vim.ui.select(rows, { prompt = 'Open Planner:', format_item = function(row)
+      return row.name .. row.windows .. ' [' .. row.state .. (origin_chat(row.identity) and ', open' or ', closed')
+        .. '] ' .. table.concat(row.workers, ', ') .. ' — ' .. row.identity.adapter .. '/' .. row.identity.session
+    end }, function(row) if row then open_row(row) end end)
+  end)
+end
+
+function M.scan(mode, clock)
+  if not plan_buffer or not workspace or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
+  if mode == 'notify' and clock ~= default_chat then return end
+  planner_rows(mode, function(rows)
+    if not vim.api.nvim_buf_is_loaded(plan_buffer) then return end
+    local window = vim.api.nvim_get_current_win()
+    for _, row in ipairs(rows) do
+      local target = origin_chat(row.identity)
+      local resume = row.actionable and mode == 'tick' and not clock.paused
+        and require('agent_config_continuation').enabled()
+      if not target and (row.notification or resume or (mode == 'start' and (row.running or row.actionable))) then
+        if require('agent_config_planner_state').lookup(row.identity) == 'active' then
+          target = open_row(row)
+          if target and resume then
+            if target.acp_connection:is_connected() then target._cockpit.continuation_poll()
+            else target._cockpit.resume_task_session = row.identity.session end
+          end
+          if vim.api.nvim_win_is_valid(window) then vim.api.nvim_set_current_win(window) end
+        end
+      elseif target then
+        target._cockpit.windows = row.windows
+        target._cockpit.task_name = row.name
+        if row.finished and not row.error and not row.notification and not row.running
+            and target ~= default_chat and vim.api.nvim_get_mode().mode == 'n'
+            and target._cockpit.tab ~= vim.api.nvim_get_current_tabpage() and not live_work(target)
+            and not target.acp_connection._active_prompt and not target._cockpit.steering
+            and not target._cockpit.continuation_paused and target.acp_connection:is_connected() then
+          close_layout(target)
+        end
+      end
+    end
+    vim.cmd('redrawtabline')
+  end)
+end
+
 function M.start()
-  local restore_sections = vim.env.AGENT_CONFIG_NO_LLM ~= '1'
-    and require('agent_config_plan').has_assigned_tasks(vim.api.nvim_get_current_buf())
-  if not restore_sections then
-    workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
-    if vim.env.AGENT_CONFIG_NO_LLM == '1' then
-      plan_buffer = vim.api.nvim_get_current_buf()
-      require('agent_config_plan').setup(plan_buffer)
-    else
-      setup_plan()
-    end
-    local editor = vim.api.nvim_get_current_win()
-    if vim.fn.exists(':CockpitPause') == 0 then
-      vim.api.nvim_create_user_command('CockpitPause', function()
-        require('agent_config_continuation').pause(plan_buffer, true)
-      end, {})
-      vim.api.nvim_create_user_command('CockpitResume', function()
-        require('agent_config_continuation').pause(plan_buffer, false)
-      end, {})
-    end
-    vim.api.nvim_set_current_win(editor)
-    if vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
+  workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE or vim.fn.expand('~/cockpit-workspace'))
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' then
+    plan_buffer = vim.api.nvim_get_current_buf()
+    require('agent_config_plan').setup(plan_buffer)
+  else
+    setup_plan()
+  end
+  local editor = vim.api.nvim_get_current_win()
+  if vim.fn.exists(':CockpitPause') == 0 then
+    vim.api.nvim_create_user_command('CockpitPause', function()
+      require('agent_config_continuation').pause(plan_buffer, true)
+    end, {})
+    vim.api.nvim_create_user_command('CockpitResume', function()
+      require('agent_config_continuation').pause(plan_buffer, false)
+    end, {})
+  end
+  vim.api.nvim_set_current_win(editor)
+  if vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
+  if require('agent_config_plan').has_assigned_tasks(plan_buffer) then
+    local ok, err = pcall(require('agent_config_sections').saved, plan_buffer)
+    if not ok then notify(tostring(err)) end
   end
   local chat = M.open()
   if not chat then return end
@@ -1122,28 +1188,8 @@ function M.start()
   if vim.fn.exists(':CockpitRestore') == 0 then
     vim.api.nvim_create_user_command('CockpitRestore', M.restore, {})
   end
-  if not restore_sections then
-    restore_recorded_origins()
-    return chat
-  end
-  local ok, sections = pcall(require('agent_config_sections').saved, plan_buffer)
-  if not ok then
-    notify(tostring(sections))
-    restore_recorded_origins()
-    return chat
-  end
-  for _, section in ipairs(sections) do
-    if not routes[section.key] and require('agent_config_cockpit').has_section(chat.adapter.name, section.key) then
-      local target = M.new(section.key, section.parent and (section.parent .. ' / ' .. section.title) or section.title)
-      if target then
-        routes[section.key] = target
-        target._cockpit.label = section.label
-      end
-    end
-  end
-  select_tab(chat._cockpit.tab)
-  vim.api.nvim_set_current_win(chat._cockpit.editor)
-  restore_recorded_origins()
+  if chat.acp_connection.session_id then M.scan('start')
+  else chat._cockpit.start_scan = function() M.scan('start') end end
   return chat
 end
 
@@ -1155,6 +1201,13 @@ function M.route(buffer, first, last)
   if target and (not vim.api.nvim_buf_is_valid(target.bufnr) or
       not vim.api.nvim_tabpage_is_valid(target._cockpit.tab)) then target = nil end
   local section_title = section.parent and (section.parent .. ' / ' .. section.title) or section.title
+  if not target and section.id and default_chat then
+    local identity = require('agent_config_cockpit').section_identity(default_chat.adapter.name, section.key)
+    if identity then
+      target = M.focus_origin(identity)
+      if not target then return end
+    end
+  end
   if not target then target = M.new(section.id and section.key or nil, section_title) end
   if not target then return end -- M.open already reported the specific failure.
   routes[section.key] = target
@@ -1264,7 +1317,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
   end
   local lines = {
     'Send to cockpit? [Y/n] — Enter / y / yes sends; n / no / Esc / Ctrl+C cancels',
-    'Conversation: ' .. (target._cockpit.label or target.title or ('Chat ' .. target._cockpit.number)) .. '  Agent: ' .. adapter.name .. '  ACP: ' .. tostring(session) .. '  Buffer: ' .. target.bufnr,
+    'Conversation: ' .. (require('agent_config_planner_state').title(target)) .. '  Agent: ' .. adapter.name .. '  ACP: ' .. tostring(session) .. '  Buffer: ' .. target.bufnr,
     'Path: ' .. task.path .. '  Routing: ' .. task.mode,
     task.use and ('Checked-out branch: ' .. task.use) or 'Branch: ' .. (task.branch ~= vim.NIL and task.branch or '(agent chooses if delegating)'),
     'Source: ' .. task.source .. '  Lines: ' .. (task.start[1] + 1) .. '-' .. (task['end'][1] + 1),

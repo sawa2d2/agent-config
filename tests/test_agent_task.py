@@ -379,6 +379,9 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
             origin.write_text(json.dumps(identity))
             folder = Path(str(origin) + '.actions')
             folder.mkdir(exist_ok=True)
+            question = key[:32]
+            (folder / '.questions').write_text(json.dumps({question: dict(id=question, origin=str(origin),
+                delivery='delivered', state='pending', actor='coordinator', reason='Unanswered', text='Read notes')}))
             (folder / '.recovery').write_text(json.dumps(dict(manual=True, latest_user=dict(id='unfinished'))))
         unlisted = dict(workspace=str(self.workspace), adapter='bob', session='unlisted-origin')
         unlisted_key = hashlib.sha256(json.dumps(list(unlisted.values()), separators=(',', ':')).encode()).hexdigest()
@@ -421,7 +424,7 @@ with open(os.environ['TASK_BASE'] + '/editor', 'w') as stream:
                           (self.base / 'acp.log').read_text().splitlines()[prior_events:]]
                 self.assertEqual(events.count('session/new'), 1 if restore == 'fresh' else 0,
                                  'Only a fresh Default may create a session')
-                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 6)
+                self.assertEqual(events.count('session/load'), 0 if restore == 'fresh' else 3)
                 self.assertEqual(events.count('session/prompt'), int(restore in ('zero', 'fresh')))
                 self.assertEqual(session.read_text(), 'silent only\nsilent tabonly\nedit ' + str(plan) + '\n')
 

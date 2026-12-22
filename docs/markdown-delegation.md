@@ -1193,7 +1193,7 @@ and live routes are checked again after selection. Cleanup uses the existing
 chat close lifecycle without the editor-wide quit path; it does not delete
 history, archive tasks, touch external Workers or alter session ownership.
 
-Startup retains the default and saved-section restoration paths and advertises
+Startup opens Default, restores saved sections on demand and advertises
 `:CockpitRestore` regardless of assigned tasks in the Plan. This explicit picker
 lists exact existing workspace origins that cannot be proven unused, including
 anonymous and removed-section conversations and inspection failures. Selection
@@ -1222,9 +1222,20 @@ States are held in `planner-ledger.json` in the cockpit workspace. Each entry ha
 adapter and session ID and an editable `active` or `done` state. Ledger entries
 may also include an editable `_comment` with the section title at creation;
 it is descriptive only and does not determine routing or session identity. Existing origin
-records remain the authority for conversation identity. At startup only active
-ledger entries for the workspace are restored, using their exact recorded origins;
-missing or invalid origins are reported. Section associations route only active
+records remain the authority for conversation identity. Startup opens Default and active owners of live running Workers,
+executable work or pending notifications. Saved sections alone do not open tabs.
+Missing or invalid origins are reported. The 30-second watcher can load a closed
+owner before continuing work when enabled. Worker notification delivery remains
+independent of that opt-in.
+
+Use `<Space>ao` in the plan or chat to select an open or closed Planner by title,
+state, Worker and exact session. A #number denotes a verified current tmux window
+and is only a display hint. Selection focuses or loads the conversation without
+sending a request. Re-selecting bound work follows its existing owner.
+The periodic check releases the ACP connection and layout of a finished background
+Planner when no local input, queue, other view, human wait or work needs it.
+Default and the current tab stay open. This leaves ledger state and history intact.
+Section associations route only active
 ledger entries. The ledger is initialized
 from the previous state-directory ledger when present, otherwise from recorded
 origins; retained `.planner-state` files are not read. The previous ledger is left
