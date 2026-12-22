@@ -286,6 +286,21 @@ if current != primary:""")
         result = self.cli('complete', data['id'], ok=False)
         self.assertIn('verified merge receipt', result.stdout)
 
+    def test_confirmed_plan_auto_merge_policy_is_explicit_and_frozen(self):
+        self.plan.write_text(
+            f'# Repo\n```agent-target\npath: {self.repo}\nmerge: auto\nverify: make check\n```\n- task\n')
+        lines = self.plan.read_text().splitlines()
+        request = dict(lines=lines, kind='line', start=[6, 0], end=[6, 0], source=str(self.plan))
+        task = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.assertEqual(task['completion']['auto_merge'], ['make', 'check'])
+        selected = json.loads(self.cli('send', data=dict(request=request, reviewed=task, confirmed=True)).stdout)
+        record = json.loads((self.base/'state/agent-config/plan-tasks'/(selected['completion']['id']+'.json')).read_text())
+        self.assertEqual(record['auto_merge'], ['make', 'check'])
+        request['lines'].insert(5, 'push: deny')
+        request.update(start=[7, 0], end=[7, 0])
+        denied = json.loads(self.cli('prepare', data=dict(request=request)).stdout)
+        self.assertNotIn('auto_merge', denied['completion'])
+
     def test_default_push_deny_refuses_finish_and_allows_feature_push(self):
         self.plan.write_text(f'# Repository\n```agent-target\npath: {self.repo}\npush: deny\n```\n- task\n')
         lines = self.plan.read_text().splitlines()
@@ -810,13 +825,14 @@ if current != primary:""")
 
     def test_unbound_worker_finish_after_source_worktree_removal(self):
         # Run the CLI from tracked source that gfinish actually removes.
-        for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py',
-                     'lib/worker_execution.py'):
+        for name in ('bin/agent-task', 'bin/codex-delegate'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        # The source checkout actually disappears; retain production imports
+        # rather than using a stale hand-maintained transitive module list.
+        shutil.copytree(ROOT / 'lib', self.repo / 'lib', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         self.git('add', 'bin', 'lib')
         self.git('commit', '-qm', 'fixture source')
         feature = self.git('rev-parse', 'HEAD')
@@ -857,13 +873,14 @@ if current != primary:""")
 
     def test_bound_worker_finish_after_source_worktree_removal(self):
         task = self.bound()
-        for name in ('bin/agent-task', 'bin/codex-delegate', 'lib/agent_cockpit.py',
-                     'lib/plan_completion.py', 'lib/agent_target.py', 'lib/delegate_startup.py',
-                     'lib/worker_notifications.py', 'lib/worker_log.py', 'lib/cockpit_actions.py',
-                     'lib/worker_execution.py'):
+        for name in ('bin/agent-task', 'bin/codex-delegate'):
             target = self.repo / name
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        # The source checkout actually disappears; retain production imports
+        # rather than using a stale hand-maintained transitive module list.
+        shutil.copytree(ROOT / 'lib', self.repo / 'lib', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         self.git('add', 'bin', 'lib')
         self.git('commit', '-qm', 'fixture source')
         self.git('switch', '-q', 'main')

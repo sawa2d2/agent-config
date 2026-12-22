@@ -91,7 +91,7 @@ When requested, review binds to the exact commit and report revision; stale
 judgments remain historical. Software verifies Git, binding, checks and receipt
 evidence where applicable. Managed Planner review remains unchanged.
 
-The Worker requests exact human merge approval and rechecks evidence
+Unless the confirmed saved plan explicitly opts into the automatic integration gate (see the merge approval documentation), the Worker requests exact human merge approval and rechecks evidence
 before finalization. Reuse `agent-task`/`gfinish` finish-binding, finish-record,
 finish-success/complete and complete-worker as applicable. Preserve editor-owned
 plan/archive protection and receipt-only retry. Reports, push and branch

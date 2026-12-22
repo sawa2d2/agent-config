@@ -116,6 +116,7 @@ actual next owner/action. Update on meaningful transitions, not pane liveness or
 worker turn-end. Worker completion means coordinator review, never automatic
 approval requests or done. Only existing authorized finalization completes tasks.
 Existing task records are authoritative; HTML comments are only projections.
+%(dag_instructions)s
 For reviewed delegated work without a plan ID, retain the next actor and work in
 the existing worker record: pass progress={state,actor,next} with --ocp review,
 or use codex-delegate --ocp progress with origin, worker and progress JSON.
@@ -138,6 +139,28 @@ completion archival.
 Selection submission starts a conversation;
 it is not blanket authorization to implement or delegate every idea.
 """
+
+
+DAG_INSTRUCTIONS = """For authorized Git implementation, inspect the code/contracts/build order and identify real
+prerequisites, not the order of bullets. Use agent-task dag (JSON stdin):
+{"op":"set","origin":"EXACT_ORIGIN","nodes":{"TASK_ID":[{"id":"PREREQUISITE_ID","reason":"concrete contract/evidence"}]}}
+Register dependencies before launching any affected tasks, including across selected repositories
+within the same plan; use an empty list for independent nodes. The owner must first record
+authorized coordinator progress for each affected ID. For one substantial merge:auto task,
+decompose the approved scope into independently verifiable children using:
+{"op":"expand","origin":"EXACT_ORIGIN","parent":"TASK_ID","tasks":[{"key":"contract","description":"Implement agreed contract","dependencies":[]},{"key":"consumer","description":"Implement consumer of contract","dependencies":[{"id":"contract","reason":"consumer imports contract"}]}]}
+Expansion inherits the parent's existing authority, not additional permission; save the original
+marker first. Do not expand if the work is better done as one coherent change or an existing
+approval/explicit branch assignment conflicts. Each child receives an exact ID; delegate it
+as its own --plan-task in a --worker-owned Codex launch, with its own spec and existing approval/auto-integration gates.
+Use {"op":"status","origin":"EXACT_ORIGIN"} to see ready nodes and dependency waves.
+Launch independent launchable tasks concurrently; resume existing bound tasks rather than redelegating them. Never start waiting or replan
+nodes or bind an expanded parent. Waiting nodes wake automatically on verified integration;
+a failed/withdrawn prerequisite requires inspecting evidence and revising dependencies
+with a concrete reason in the top-level reason field, or genuine Action Required if the original scope needs a decision.
+Never drop a necessary edge merely to force progress. Do not mark a report, seen branch or
+process exit as integrated. The root plan item archives only after all children are verified.
+If parent archival is pending, use agent-task complete PARENT_ID; do not redo integrated work."""
 
 
 def workspace():
@@ -270,6 +293,7 @@ def send(task, completion=None):
                     "omit execute_command.cwd or keep it at that workspace." if worker == 'bob' else
                     "For authorized delegation, use `" + command + "`."),
         plan_binding=plan_binding,
+        dag_instructions=DAG_INSTRUCTIONS if codex and selected else "",
         git_description=("For Git delegation, preserve available original wording with `--user-request TEXT`, "
                          "or provide a concise derived `--task-description TEXT`; never label your worker "
                          "prompt as original user text or invent a plan association." if codex else
@@ -287,11 +311,18 @@ def send(task, completion=None):
                        "The coordinator may implement several items in one branch by explicitly associating their IDs. "
                        "Do not infer that association merely from this selection. " + binding + " "
                        "Save the corresponding markers before delegation. Finalize only the explicitly "
-                       "bound items together through the existing authorized agent-task finish flow.\n")
+                       "bound items together through the existing authorized agent-task finish flow.\n" +
+                       ("For each opted-in merge: auto item, assign a separate single-branch --worker-owned Codex Worker "
+                        "with an agreed spec, in dependency order; do not group these into a branch or bypass the gate. "
+                        "Its Worker runs agent-task finish --auto after completing the report.\n"
+                        if any(item.get('auto_merge') for item in completion) else ""))
     else:
         association = ("\nPlan task identity: " + completion['id'] +
-                       ". " + binding + " Save the plan marker first. "
-                       "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n") if completion else ''
+                       ". " + binding + " Save the plan marker first. " +
+                       ("This task has explicit merge: auto authority; use a single --worker-owned Codex branch and agreed --spec. "
+                        "After completed report, use agent-task finish --auto -y -m MESSAGE; the executable gate checks policy, review and integration.\n"
+                        if completion.get('auto_merge') else
+                        "Finalize only after the user grants A for this assigned worktree, using `agent-task finish -y -m MESSAGE`.\n")) if completion else ''
     return dict(plan_targets=[item['id'] for item in selected], content=(intro + "\nRouting (keep the specified working directory):\n" +
                          json.dumps({key: task[key] for key in
                                      ("path", "mode", "repo", "subdir", "branch", "git_authorization", "default_push")},

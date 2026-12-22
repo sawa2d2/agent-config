@@ -131,6 +131,9 @@ def manual_complete(request):
         data = json.loads(path.read_text()) if path.exists() else dict(task)
         if any(data.get(key) != task.get(key) for key in ('id', 'source', 'done')):
             raise ValueError('Manual completion identity changed')
+        import task_dag
+        if data.get('dag_parent') or data['id'] in task_dag.Graph().children:
+            raise ValueError('Expanded DAG tasks require verified child finalization')
         if data.get('branches'):
             raise ValueError('Parallel plans require individual branch finalization')
         if legacy_retry and 'outcome' not in data and any(
@@ -241,7 +244,7 @@ def validate_scope(data, scope):
         raise ValueError('Parallel plan belongs to another Planner')
 
 
-def validate_delegation(task_id, cwd=None, scope=None):
+def validate_delegation(task_id, cwd=None, scope=None, origin=None):
     data = json.loads(record(task_id).read_text())
     common, _, _ = context(cwd)
     expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
@@ -250,8 +253,15 @@ def validate_delegation(task_id, cwd=None, scope=None):
     if data.get('merged') or data.get('binding') or data.get('completed'):
         raise ValueError('selected task is already bound, merged or completed; inspect agent-task list')
     validate_scope(data, scope)
+    import task_dag
+    graph = task_dag.Graph()
+    if data.get('dag_parent') and data.get('continuation_origin') != origin:
+        raise ValueError('DAG child requires its exact authorized Planner origin')
+    graph.gate(data)
+    if scope and data.get('dag_parent'):
+        raise ValueError('DAG children require individual branch binding')
     # Do not launch a worker whose identity exists only in an unsaved buffer.
-    marker = ' <!-- agent-task:' + task_id + ' -->'
+    marker = ' <!-- agent-task:' + graph.marker_task(data)['id'] + ' -->'
     if sum(line.endswith(marker) for line in read_text(Path(data['source'])).splitlines()) != 1:
         raise ValueError('save the selected plan marker before delegation; inspect agent-task list')
 
@@ -382,14 +392,20 @@ def bound_tasks(task_id):
     return tasks
 
 
-def bind(task_id, cwd=None, scope=None, worker=None):
+def bind(task_id, cwd=None, scope=None, worker=None, origin=None):
     requested = [task_id] if isinstance(task_id, str) else task_id
     common, branch, binding = context(cwd)
     with locked():
         ids = binding_ids(json.loads(binding.read_text())) if binding.exists() else []
         ids = list(dict.fromkeys(ids + requested))
         tasks = [json.loads(record(identity).read_text()) for identity in ids]
+        import task_dag
+        graph = task_dag.Graph()
         for data in tasks:
+            graph.gate(data, cwd=cwd)
+            if data.get('dag_parent') and (scope or len(ids) != 1 or not worker
+                                           or origin != data.get('continuation_origin')):
+                raise ValueError('DAG children require a single branch and exact owning Codex Worker launch')
             validate_scope(data, scope)
             expected = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=data['repo']).stdout.strip())
             if common != expected:
@@ -572,12 +588,29 @@ def complete_one(task_id):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
-        if not data.get('merged'):
+        import task_dag
+        graph = task_dag.Graph()
+        aggregate = task_id in graph.children
+        if aggregate:
+            status = graph.status(task_id)
+            if status['state'] not in ('aggregate', 'satisfied') or not all(
+                    graph.task(child).get('completed') is True for child in graph.children[task_id]):
+                raise ValueError('DAG parent completion requires all verified and completed children')
+            data['dag_receipts'] = {child: graph.task(child)['receipt'] for child in graph.children[task_id]}
+        elif not data.get('merged'):
             raise ValueError('completion requires a verified merge receipt')
         if data.get('completed'):
             print('Plan task already completed: ' + task_id)
             return
-        binding = Path(data['binding']) if not data.get('branches') else None
+        if data.get('dag_parent'):
+            graph.marker_task(data)
+            if graph.receipt(data) is None:
+                raise ValueError('DAG child completion requires verified receipt')
+            data['completed'] = True
+            write(path, data)
+            print('Completed internal DAG child ' + task_id)
+            return
+        binding = Path(data['binding']) if not (data.get('branches') or aggregate) else None
         if binding and binding.exists() and task_id not in binding_ids(json.loads(binding.read_text())):
             raise ValueError('branch binding changed; preserve both tasks')
         if data.get('branches') and data.get('server') and not Path(data['server']).exists():
@@ -609,6 +642,9 @@ def complete_one(task_id):
 def complete(task_id, delegate=None):
     if ':' in task_id:
         return complete_parallel(*task_id.split(':', 1), delegate)
+    import task_dag
+    if task_id in task_dag.Graph().children:
+        return complete_one(task_id)
     # Validate the whole explicit group before moving anything. Each member's
     # receipt and completion remain durable if a later archive needs recovery.
     with locked():
@@ -628,6 +664,16 @@ def complete(task_id, delegate=None):
             if binding_ids(json.loads(binding.read_text())) != [task['id'] for task in tasks]:
                 raise ValueError('branch binding changed; preserve associated tasks')
             binding.unlink()
+    # Only the root bullet is archived; retry through the normal Planner watcher
+    # if the owning editor is temporarily unavailable.
+    for parent in {task.get('dag_parent') for task in tasks} - {None}:
+        graph = task_dag.Graph()
+        if graph.status(parent)['state'] == 'aggregate' and all(
+                graph.task(child).get('completed') for child in graph.children[parent]):
+            try:
+                complete_one(parent)
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                print('DAG parent archive pending: ' + str(error))
     if delegate is None:
         delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
     for task in tasks:
@@ -661,6 +707,9 @@ def finish_binding():
                 task.get('binding') != str(binding) or task.get('branch') != branch or task.get('merged')
                 for task in tasks):
             raise ValueError('plan task/branch association disagrees; refusing finalization')
+        import task_dag
+        for task in tasks:
+            task_dag.gate(task, cwd=Path.cwd())
         if any(task.get('default_push') == 'deny' for task in tasks):
             raise ValueError('push: deny forbids default-branch squash/merge/push, including offline finalization; verified feature-branch pushes remain allowed')
     return task_id
@@ -936,11 +985,14 @@ def finish(args):
     # Keep -m's value and everything after -- literal, as in gfinish.
     options = iter(args)
     target = None
+    automatic = False
     for option in options:
         if option == '--':
             break
         if option == '-m':
             next(options, None)
+        if option == '--auto':
+            automatic = True
         if option == '--worktree':
             value = next(options, None)
             if target is not None or value not in roots:
@@ -949,6 +1001,9 @@ def finish(args):
     if target is not None:
         os.chdir(target)
     task_id = finish_binding()
+    if automatic:
+        import auto_integration
+        auto_integration.preflight()
     branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.strip()
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
@@ -987,6 +1042,9 @@ def retarget(task_id, repo):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
+        import task_dag
+        if task_id in task_dag.Graph().members() or data.get('dag_parent'):
+            raise ValueError('Cannot retarget a task with DAG dependencies')
         if data.get('branches') or data.get('binding') or data.get('merged'):
             raise ValueError('cannot retarget a bound or merged task')
         data['repo'] = str(target)
@@ -1022,6 +1080,10 @@ def bind_pr_one(task_id, url):
     with locked():
         path = record(task_id)
         data = json.loads(path.read_text())
+        import task_dag
+        task_dag.gate(data)
+        if data.get('dag_parent'):
+            raise ValueError('Internal DAG children require verified automatic squash')
         if data.get('branches'):
             raise ValueError('Parallel plans require individual branch finalization')
         binding = Path(data['binding'])
@@ -1089,6 +1151,8 @@ def reconcile():
                 for item in tasks_in_branch:
                     item.update(merged=True, receipt=dict(kind='github-pr', url=pr['html_url'],
                                 id=pr['id'], merged_at=pr['merged_at'], commit=pr['merge_commit_sha']))
+                    if pr['base'].get('ref'):
+                        item['receipt']['default_ref'] = 'refs/heads/' + pr['base']['ref']
                     write(record(item['id']), item)
         try:
             complete(task['id'])

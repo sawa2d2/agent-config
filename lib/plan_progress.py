@@ -29,6 +29,9 @@ def answer_outcome(request):
     with plans.locked():
         path = plans.record(request['id'], create=False)
         data = json.loads(path.read_text())
+        import task_dag
+        if data.get('dag_parent') or data['id'] in task_dag.Graph().children:
+            raise ValueError('Expanded DAG tasks require verified child finalization')
         owner = cockpit_actions.origin(request)
         if owner != data.get('continuation_origin'):
             raise ValueError('Answer outcome requires the existing exact continuation owner')
@@ -60,6 +63,9 @@ def close_research(request):
     with plans.locked():
         path = plans.record(request['id'], create=False)
         data = json.loads(path.read_text())
+        import task_dag
+        if data.get('dag_parent') or data['id'] in task_dag.Graph().children:
+            raise ValueError('Expanded DAG tasks require verified child finalization')
         owner = cockpit_actions.origin(request)
         if data.get('id') != request['id'] or (data.get('continuation_origin') not in (None, owner)):
             raise ValueError('Research closure requires the exact plan ID and existing continuation owner')
@@ -243,6 +249,8 @@ def project(request):
 
 def update(request):
     data = answer_outcome(request) if request.get("operation") == "answer-outcome" else set_progress(request)
+    if data.get('dag_parent'):
+        return dict(id=data['id'], progress=progress(data))
     if not data.get('server') or not Path(data['server']).exists():
         raise ValueError('Progress recorded; owning editor unavailable. Reopen/reselect this task and retry; plan untouched')
     expression = "luaeval(\"require('agent_config_plan').progress(_A)\", " + json.dumps(json.dumps(data)) + ')'

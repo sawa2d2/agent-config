@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_cockpit import directory, edit, route_existing, routing, send, workspace
 import plan_completion
 import cockpit_actions
-from agent_target import Invalid, require, scopes, default_push
+from agent_target import Invalid, require, scopes, default_push, auto_merge
 
 
 def git(path, *args):
@@ -134,6 +134,15 @@ def prepare(request):
                 git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"
                 if route["mode"] == "worktree" else "No delegated commit or push")
 
+    # A confirmed saved plan selection is the only source of automatic merge authority.
+    # Multi-target and directory launches retain manual finalization.
+    if not multi and task["mode"] == "worktree" and task["completion"]:
+        verify = auto_merge(nodes, sorted(target_ids)[0])
+        if verify:
+            items = task["completion"] if isinstance(task["completion"], list) else [task["completion"]]
+            for item in items:
+                item["auto_merge"] = verify
+
     if multi:
         targets = []
         for target_id, fields in zip(sorted(target_ids), configs):
@@ -176,6 +185,10 @@ def main():
             result = (plan_completion.manual_prepare(request) if action == "manual-prepare" else
                       plan_completion.manual_complete(request))
             print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if action == "dag" and len(sys.argv) == 2:
+            import task_dag
+            print(json.dumps(task_dag.command(json.load(sys.stdin)), ensure_ascii=False))
             return 0
         if action == "timing" and len(sys.argv) == 3:
             import task_timing
@@ -220,6 +233,10 @@ def main():
             data = json.load(sys.stdin)
             plan, done = plan_completion.move(data["plan"], data["done"], data["id"], data.get("outcome"))
             print(json.dumps(dict(plan=plan, done=done), ensure_ascii=False))
+            return 0
+        if action == "auto-check" and len(sys.argv) == 6:
+            import auto_integration
+            auto_integration.check(*sys.argv[2:])
             return 0
         if action in ("migrate-history", "reconcile-worker", "complete-worker", "bind", "finish", "finish-binding", "finish-success", "finish-record", "retarget", "complete", "list", "bind-pr", "reconcile"):
             return plan_completion.command(action, sys.argv[2:])

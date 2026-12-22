@@ -24,6 +24,22 @@ Only the human submission activates the existing delivery path.
 
 - For delegated branches without a plan task ID, use `agent-task finish` with the usual gfinish arguments after explicit `A` approval. It records unified completion history from the explicit worker association and verified finalization receipt, without selecting or removing a plan item. Direct gfinish plan hooks do not record unbound workers. After history failure, retry only `agent-task complete-worker WORKER_ID`; this requires the persisted finalized receipt. Deploy the matching agent-config runtime before relying on this behavior.
 
+## Opt-in automatic integration (Codex detached Worker)
+
+The human may explicitly configure `merge: auto` plus `verify: COMMAND` in the saved
+`agent-target` block of a new, confirmed plan task. The default is manual; `push: deny`
+always wins. For one bound Codex Worker with explicit transferred ownership and an agreed
+spec, complete work and report exact commits/checks, then invoke
+`agent-task finish --auto -y -m "summary"` from the assigned worktree.
+The existing independent reviewer must approve the exact report/commit; the configured
+command is executed on the exact candidate squash in a disposable checkout. Any conflict,
+rejected review, failed check, changed base/feature or open human action stops publication.
+Repair the feature and report/retry within the same agreed scope; escalate actual ambiguous
+decisions or permission failures. Never fabricate A, change the merge/verify policy,
+or bypass runtime permissions. Existing manual, multi-branch and offline finalization are
+unchanged. The plan watcher can resume the exact unfinished opted-in worker.
+Deploy matching agent-config and dotfiles before enabling the option.
+
 ## Checking the Bob 2.1.0 path
 
 Run the installed bundle and the finalization gate against temporary worktrees:

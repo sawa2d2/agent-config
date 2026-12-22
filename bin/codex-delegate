@@ -307,6 +307,16 @@ def branch_command(data):
             'The verified acknowledgment transfers execution, not provenance or additional authority. '
             'Use worker-associated Action Required records for genuine human answers. '
             'Finalize only through existing agent-task/gfinish receipt and archival procedures.')
+    ids = plan_completion.worker_plan_ids(data)
+    if data.get('execution_policy') == 'worker' and len(ids) == 1:
+        import auto_integration
+        task = read(plan_completion.record(ids[0], create=False))
+        if auto_integration.policy(task):
+            command[-1] += ('\nThe saved plan explicitly authorizes merge: auto. After a completed report, '
+                'run agent-task finish --auto -y -m MESSAGE in your assigned worktree. '
+                'The executable gate runs the independent review and exact integration verification. '
+                'On review, check or merge conflict failure, fix the assigned change, verify and report a new revision, '
+                'then retry; for a real human decision use Action Required. Never invent A or bypass a failing gate.')
     # Reject an oversized prompt before any task state, worktree or window.
     check_length(command)
     return command
@@ -353,7 +363,10 @@ def launch(args, context):
         scope = dict(origin=ocp_origin, branches=sorted(args.plan_branch), branch=args.branch)
     if args.plan_task:
         for identity in args.plan_task:
-            plan_completion.validate_delegation(identity, cwd=root, scope=scope)
+            plan_completion.validate_delegation(identity, cwd=root, scope=scope, origin=ocp_origin)
+            if read(plan_completion.record(identity, create=False)).get('dag_parent') and (
+                    not args.worker_owned or len(args.plan_task) != 1):
+                raise ValueError('DAG children require a single --worker-owned Codex launch with spec')
     data = dict(id=task_id, ocp_origin=ocp_origin, branch=args.branch, prompt=prompt, plan_task=args.plan_task[0] if args.plan_task else None,
                 plan_tasks=args.plan_task,
                 user_request=args.user_request, task_description=args.task_description, worktree=None,
@@ -424,6 +437,8 @@ def retry(context, task_id):
             if (task.get('binding') != str(binding) or task.get('branch') != branch
                     or task.get('merged') or task.get('completed')):
                 raise ValueError('Assigned plan task changed')
+            import task_dag
+            task_dag.gate(task, cwd=directory)
         origin = data.get('ocp_origin')
         if origin:
             owner = plan_completion.branch_owner(root, data['branch'])
@@ -452,7 +467,7 @@ def start_worker(context, data, command, selected=None, scope=None):
             directory = run("gwt-path", "-b", args.branch)
             update(context, task_id, worktree=directory)
             if data['plan_tasks']:
-                plan_completion.bind(data['plan_tasks'], cwd=directory, scope=scope, worker=task_id)
+                plan_completion.bind(data['plan_tasks'], cwd=directory, scope=scope, worker=task_id, origin=ocp_origin)
             trust_worktree(directory)
             if selected:
                 subprocess.run([BACKLOG, "select", selected], cwd=directory, check=True)

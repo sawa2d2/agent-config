@@ -1,5 +1,6 @@
 """Shared fenced agent-target and ATX heading parser for routing and plan views."""
 import re
+import shlex
 
 class Invalid(ValueError):
     pass
@@ -29,17 +30,22 @@ def scopes(lines):
                         require('ignore' not in fields, f"Duplicate ignore directive at line {index + 1}")
                         fields['ignore'] = True
                     else:
-                        match = re.fullmatch(r"[ \t]*(path|branch|use|lead|push)[ \t]*:[ \t]*(\S(?:.*\S)?)[ \t]*", line)
+                        match = re.fullmatch(r"[ \t]*(path|branch|use|lead|push|merge|verify)[ \t]*:[ \t]*(\S(?:.*\S)?)[ \t]*", line)
                         require(match, f"Malformed agent-target field at line {index + 1}")
                         key, value = match.groups()
                         require(key not in fields, f"Duplicate field {key} at line {index + 1}")
                         require(key != "push" or value == "deny", "push must be deny")
+                        require(key != "merge" or value in ("manual", "auto"), "merge must be manual or auto")
                         fields[key] = value
                         nodes[owner]["field_lines"][key] = index + 1
             if closing:
                 if fields is not None:
                     require(fields, "Empty agent-target block")
                     require(not ("branch" in fields and "use" in fields), "branch and use are mutually exclusive")
+                    require((fields.get("merge") == "auto") == ("verify" in fields),
+                            "merge: auto requires verify: COMMAND (and vice versa)")
+                    if "verify" in fields:
+                        require(bool(shlex.split(fields["verify"])), "verify must be a nonempty command")
                     nodes[owner]["config"] = fields
                 fence, fields = None, None
         else:
@@ -80,6 +86,14 @@ def default_push(nodes, owner):
         if config.get('push') == 'deny':
             return 'deny'
         owner = nodes[owner]['parent']
+    return None
+
+
+def auto_merge(nodes, owner):
+    """Opt-in is local to the explicit target; inherited deny always wins."""
+    fields = nodes[owner]["config"] or {}
+    if fields.get("merge") == "auto" and default_push(nodes, owner) != "deny":
+        return shlex.split(fields["verify"])
     return None
 
 
