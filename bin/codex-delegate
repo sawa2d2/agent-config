@@ -27,6 +27,9 @@ import worker_execution
 from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
 
 
+BACKLOG = str(Path(__file__).resolve().with_name("agent-backlog"))
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -288,9 +291,24 @@ def delegation_policy(args, origin):
 def worker_command(model):
     command = [launcher("codex"), "--sandbox", "danger-full-access",
                "--ask-for-approval", "on-request"]
-    model = worker_model("codex", model)
     if model:
         command += ["--model", model]
+    return command
+
+
+def branch_command(data):
+    command = worker_command(data["launch_options"]["model"])
+    command.append(worker_prompt(data["prompt"], data["id"]))
+    if data.get('spec'):
+        command[-1] += '\n' + task_spec.instructions(data['spec'])
+    if data.get('execution_policy') == 'worker':
+        command[-1] += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
+            'Acknowledge responsibility in your first running report with --ack-worker-ownership. '
+            'The verified acknowledgment transfers execution, not provenance or additional authority. '
+            'Use worker-associated Action Required records for genuine human answers. '
+            'Finalize only through existing agent-task/gfinish receipt and archival procedures.')
+    # Reject an oversized prompt before any task state, worktree or window.
+    check_length(command)
     return command
 
 
@@ -304,11 +322,10 @@ def launch(args, context):
     if Path(args.worktree_subdir).is_absolute() or ".." in Path(args.worktree_subdir).parts:
         raise ValueError("--worktree-subdir must be a relative path without '..'")
     git("check-ref-format", "--branch", args.branch)
-    task_cli = str(Path(__file__).resolve().with_name("agent-backlog"))
     selected = None
     prompt = args.prompt
     if not prompt:
-        selected = run(task_cli, "selected")
+        selected = run(BACKLOG, "selected")
         if not selected:
             raise ValueError("no task selected; select one or pass a prompt")
         prompt = f"Use the takeover skill for task {selected}; verify Git state before continuing."
@@ -337,19 +354,6 @@ def launch(args, context):
     if args.plan_task:
         for identity in args.plan_task:
             plan_completion.validate_delegation(identity, cwd=root, scope=scope)
-    command = worker_command(args.model)
-    command.append(worker_prompt(prompt, task_id))
-    if policy:
-        command[-1] += '\n' + task_spec.instructions(spec_path)
-    if args.worker_owned:
-        command[-1] += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
-            'Acknowledge responsibility in your first running report with --ack-worker-ownership. '
-            'The verified acknowledgment transfers execution, not provenance or additional authority. '
-            'Use worker-associated Action Required records for genuine human answers. '
-            'Finalize only through existing agent-task/gfinish receipt and archival procedures.')
-    # Reject an oversized prompt before any task state, worktree or window.
-    check_length(command)
-    validate_session(args)
     data = dict(id=task_id, ocp_origin=ocp_origin, branch=args.branch, prompt=prompt, plan_task=args.plan_task[0] if args.plan_task else None,
                 plan_tasks=args.plan_task,
                 user_request=args.user_request, task_description=args.task_description, worktree=None,
@@ -362,6 +366,12 @@ def launch(args, context):
         data['permissions'] = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
         planner = worker_log.binding(os.environ)
         data['role_sessions'] = dict(planner=planner if planner and planner['id'] == read(Path(ocp_origin))['session'] else None)
+    data['launch_options'] = dict(model=worker_model('codex', args.model), pane=args.pane,
+                                  session=args.session, worktree_subdir=args.worktree_subdir,
+                                  source_pane=os.environ.get('TMUX_PANE', ''),
+                                  socket=os.environ['TMUX'].split(',')[0])
+    command = branch_command(data)
+    validate_session(args)
     with writing(*context) as state:
         if policy:
             replace(spec_path, spec)
@@ -369,16 +379,87 @@ def launch(args, context):
     if ocp_origin:
         worker_notifications.register(sys.modules[__name__], ocp_origin, root, task_id)
     print(f"codex-delegate: task {task_id}", flush=True)
+    start_worker(context, data, command, selected, scope)
+
+
+def retry(context, task_id):
+    root, common, worktrees = context
+    if not os.environ.get('TMUX') or not re.fullmatch('[0-9a-f]{32}', task_id):
+        raise ValueError('Retry requires tmux and a valid task ID')
+    with writing(*context) as state:
+        path = state / (task_id + '.json')
+        data = read(path)
+        if (data['id'] != task_id or data['launch'] != 'failed' or data.get('finalized')
+                or any(data.get(key) is not None for key in (
+                    'pane', 'pane_pid', 'window', 'session', 'tmux_server', 'report',
+                    'codex_session', 'execution', 'execution_ack'))
+                or data.get('role_sessions', {}).get('worker')):
+            raise ValueError('Worker may already have started; refusing retry')
+        if 'launch_options' not in data and 'failed_stage' not in data:
+            # Older ledgers have no phase. Only this exact lookup precedes launch_pane.
+            match = re.fullmatch(
+                r"Command '\('tmux', 'display-message', '-p', '-t', '(%[0-9]+)', '#\{session_id\}'\)' timed out after 5 seconds",
+                data.get('launch_error', ''))
+            if not match:
+                raise ValueError('No proof of failure before pane creation')
+            data['launch_options'] = dict(model=None, pane=False, session=None, worktree_subdir='.',
+                                          source_pane=match[1], socket=os.environ['TMUX'].split(',')[0])
+        elif data.get('failed_stage') != 'resolve_session' or not data.get('launch_options'):
+            raise ValueError('No proof of failure before pane creation')
+        options = data['launch_options']
+        if (options['socket'] != os.environ['TMUX'].split(',')[0]
+                or (options['pane'] and options['source_pane'] != os.environ.get('TMUX_PANE'))):
+            raise ValueError('Retry requires the original tmux target')
+        directory = Path(data['worktree'])
+        if directory not in worktrees[1:] or not directory.is_dir():
+            raise ValueError('Assigned worktree unavailable')
+        actual, branch, binding = plan_completion.context(directory)
+        if actual != common or branch != 'refs/heads/' + data['branch']:
+            raise ValueError('Assigned branch changed')
+        ids = plan_completion.worker_plan_ids(data)
+        if ids != (plan_completion.binding_ids(read(binding)) if binding.exists() else []):
+            raise ValueError('Assigned plan binding changed')
+        for identity in ids:
+            task = plan_completion.worker_task(read(plan_completion.record(identity, create=False)), data)
+            if (task.get('binding') != str(binding) or task.get('branch') != branch
+                    or task.get('merged') or task.get('completed')):
+                raise ValueError('Assigned plan task changed')
+        origin = data.get('ocp_origin')
+        if origin:
+            owner = plan_completion.branch_owner(root, data['branch'])
+            if not owner or owner['origin'] != origin:
+                raise ValueError('Worker origin changed')
+        if data.get('orchestration') or data.get('spec'):
+            if data.get('spec') != str(path.with_suffix('.spec')):
+                raise ValueError('Worker spec path changed')
+            read(Path(data['spec']))
+        command = branch_command(data)
+        # Consume the proof under the registry lock before any tmux operation.
+        data.pop('launch_error', None)
+        data.pop('failed_stage', None)
+        data.update(launch='starting', updated_at=now())
+        replace(path, data)
+    start_worker(context, data, command)
+
+
+def start_worker(context, data, command, selected=None, scope=None):
+    root = context[0]
+    task_id, directory, ocp_origin = data['id'], data['worktree'], data['ocp_origin']
+    args = argparse.Namespace(**data['launch_options'], branch=data['branch'])
+    resolving = False
     try:
-        directory = run("gwt-path", "-b", args.branch)
-        update(context, task_id, worktree=directory)
-        if args.plan_task:
-            plan_completion.bind(args.plan_task, cwd=directory, scope=scope, worker=task_id)
-        trust_worktree(directory)
-        if selected:
-            subprocess.run([task_cli, "select", selected], cwd=directory, check=True)
-        session = args.session or run("tmux", "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""), "#{session_id}")
+        if not directory:
+            directory = run("gwt-path", "-b", args.branch)
+            update(context, task_id, worktree=directory)
+            if data['plan_tasks']:
+                plan_completion.bind(data['plan_tasks'], cwd=directory, scope=scope, worker=task_id)
+            trust_worktree(directory)
+            if selected:
+                subprocess.run([BACKLOG, "select", selected], cwd=directory, check=True)
+        resolving = True
+        session = args.session or run("tmux", "display-message", "-p", "-t", args.source_pane, "#{session_id}")
         server = run("tmux", "display-message", "-p", "-t", session, "#{pid}")
+        resolving = False
         update(context, task_id, session=session, tmux_server=server)
         launch_dir = worktree_directory(directory, args.worktree_subdir)
 
@@ -403,7 +484,7 @@ def launch(args, context):
                 return bool(report and report["state"] in ("running", "completed"))
 
             wait_for(acknowledged, 90, "the worker's explicit running/completed report")
-        if args.worker_owned:
+        if data.get('execution_policy') == 'worker':
             import orchestrator_handoff
             import cockpit_actions
             with orchestrator_handoff.locked(ocp_origin), cockpit_actions.locked(ocp_origin), writing(*context) as state:
@@ -426,7 +507,8 @@ def launch(args, context):
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             detail += ": " + error.stderr.strip()
-        update(context, task_id, launch="failed", launch_error=detail)
+        update(context, task_id, launch="failed", launch_error=detail,
+               failed_stage='resolve_session' if resolving else None)
         raise ValueError(f"task {task_id}: partial launch failed: {detail}; inspect --status; retained worktree/window/handoff are not removed. No automatic retry: inspect --status and the pane before retrying to avoid duplicate agents") from error
     try:
         register_seen_branch(root, args.branch)
@@ -441,7 +523,7 @@ def launch_directory(args):
     directory = Path(args.cwd).resolve(strict=True)
     if not directory.is_dir():
         raise ValueError(f"not a directory: {directory}")
-    command = worker_command(args.model)
+    command = worker_command(worker_model("codex", args.model))
     command.append(directory_prompt(args.branch))
     check_length(command)
     validate_session(args)
@@ -482,6 +564,7 @@ def main():
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
     mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
+    mode.add_argument("--retry", metavar="ID", help="retry a failed pre-pane tmux lookup in the assigned worktree")
     mode.add_argument("--status", metavar="ID", help="inspect stored result, Git refs and on-demand pane identity")
     mode.add_argument("--report", metavar="ID", help="worker report: ID {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
     parser.add_argument("--summary")
@@ -513,6 +596,12 @@ def main():
                 argv = ["--", *argv]
             break
     args = parser.parse_args(prefix + argv)
+    if args.retry is not None:
+        allowed = parser.parse_args([])
+        allowed.retry, allowed.repo = args.retry, args.repo
+        if args != allowed:
+            parser.error('--retry accepts only the existing Worker ID and optional --repo')
+        return retry(repository(args.repo), args.retry)
     if args.spec:
         args.spec = str(Path(args.spec).absolute())
     if (args.spec or args.evaluation_owner or args.orchestration_reason) and (args.cwd or args.ocp or args.list or args.log or args.logs or args.status or args.report or args.cleanup_completed):

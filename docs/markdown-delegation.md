@@ -276,6 +276,16 @@ them. Binding an item to a different repository/branch fails. This does not gran
 merge permission. The worker ledger retains `plan_task` as the first ID for
 compatibility and `plan_tasks` as the full explicit list.
 
+If tmux session or server lookup failed after binding and before pane creation,
+inspect the Worker with `codex-delegate --repo /target/repo --status WORKER_ID`.
+Retry from the original tmux server with
+`codex-delegate --repo /target/repo --retry WORKER_ID`. For a split, use the
+original pane. Retry reuses the worktree, binding, origin, spec and saved launch
+options. Older records qualify only for the exact five-second session ID lookup
+timeout. They retain the source pane ID in the error but lack launch options,
+so retry opens a window at the worktree root with the default model.
+Sent, already claimed and ambiguous attempts cannot be retried.
+
 When the user explicitly corrects an unbound task's target repository, preserve
 its ID and source with `agent-task retarget ID /correct/repo`, then launch
 `codex-delegate --repo /correct/repo --plan-task ID fix/task "Authorized prompt"`.

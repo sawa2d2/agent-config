@@ -44,7 +44,8 @@ elif name == 'ps':
         subprocess.run(['/bin/ps', *a], check=True)
         sys.exit(0)
     print('100 1 bash bash')
-    print('101 100 codex codex')
+    pid = (base / 'worker.pid').read_text() if os.environ.get('OWNED') else '101'
+    print(pid + ' 100 codex codex')
 elif name == 'codex':
     if a == ['app-server']:
         for line in sys.stdin:
@@ -71,9 +72,23 @@ elif name == 'codex':
             branch = subprocess.check_output(['git', 'symbolic-ref', 'HEAD'], text=True).strip()
             binding = common / ('plan-task-' + hashlib.sha256(branch.encode()).hexdigest() + '.json')
             assert json.loads(binding.read_text())['id'] == os.environ['EXPECTED_PLAN_ID']
+        ack = []
+        if os.environ.get('OWNED'):
+            import time
+            (base / 'worker.pid').write_text(str(os.getpid()))
+            thread = str(uuid.uuid4())
+            os.environ['CODEX_THREAD_ID'] = thread
+            folder = Path.home() / '.codex/sessions/2026/12/01'
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / ('rollout-test-' + thread + '.jsonl')).write_text(
+                json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=os.getcwd()))) + '\\n' +
+                json.dumps(dict(type='event_msg', payload=dict(type='task_started', turn_id='one'))) + '\\n')
+            ack = ['--ack-worker-ownership']
         subprocess.run([os.environ['TEST_CLI'], '--report', task,
                         os.environ.get('WORKER_REPORT', 'running'), '--summary', 'Fixture worker acknowledged',
-                        '--checks', 'fixture startup'], check=True)
+                        '--checks', 'fixture startup', *ack], check=True)
+        if ack:
+            time.sleep(4)
 else:
     with (base / 'tmux.log').open('a') as f: f.write(json.dumps(a) + '\\n')
     if os.environ.get('FAIL_TMUX') == a[0]:
@@ -81,6 +96,9 @@ else:
         sys.exit(1)
     if a[0] == 'display-message':
         if a[-1] == '#{session_id}':
+            if os.environ.get('TIMEOUT_SESSION'):
+                import time
+                time.sleep(6)
             if a[a.index('-t') + 1] == '$99': sys.exit(1)
             print('$42' if a[a.index('-t') + 1] == '$42' else '$7')
         elif a[-1] == '#{pid}': print('123')
@@ -90,6 +108,9 @@ else:
         else:
             pane = a[a.index('-t') + 1]
             token = (base / ('pane-' + pane)).read_text()
+            if '#{pane_pid}' in a[-1]:
+                print('123\\t' + token + '\\t100\\t0')
+                sys.exit(0)
             print(os.environ.get('SERVER', '123') + '\\t' + token + '\\t' + os.environ.get('DEAD', '0'))
     elif a[0] in ('new-window', 'split-window'):
         directory = str(Path(a[a.index('-c') + 1]).resolve())
@@ -97,7 +118,7 @@ else:
         trusted = {directory, root_result.stdout.strip()} if root_result.returncode == 0 else {directory}
         assert any(json.loads(line)['keyPath'] in {'projects.' + json.dumps(p, ensure_ascii=False) + '.trust_level' for p in trusted}
                    for line in (base / 'trust.log').read_text().splitlines())
-        pane = '%' + uuid.uuid4().hex
+        pane = '%' + str(uuid.uuid4().int)
         (base / ('dir-' + pane)).write_text(a[a.index('-c') + 1])
         receiver = [sys.executable, a[-2], '--exec-file', a[-1]]
         subprocess.Popen(receiver, cwd=directory, env=dict(os.environ, AUTO_REPORT='1'),
@@ -305,6 +326,11 @@ assert (base / 'tmux.log').read_bytes() == tmux_before
 failed = launch('feat/fail-window', extra={'FAIL_TMUX': 'new-window'}, ok=False)
 assert failed['launch'] == 'failed' and failed['pane'] is None and Path(failed['worktree']).is_dir()
 (primary / '.agent-handoff.md').write_text('retained on failure')
+for uncertain in (first, failed):
+    path = primary / '.codex-tasks' / (uncertain['id'] + '.json')
+    snapshot_before = path.read_bytes(), (base / 'tmux.log').read_bytes()
+    call('--retry', uncertain['id'], ok=False)
+    assert snapshot_before == (path.read_bytes(), (base / 'tmux.log').read_bytes())
 failed = launch('feat/fail-send', extra={'FAIL_TMUX': 'set-option'}, ok=False)
 assert failed['launch'] == 'failed' and failed['pane']
 assert (primary / '.agent-handoff.md').read_text() == 'retained on failure'
@@ -557,7 +583,55 @@ for subdir in ('.', 'docs with spaces'):
         plan.write_text(plan.read_text().replace('- untouched', '- untouched <!-- agent-task:' + identity + ' -->'))
     branch = 'feat/plan-root' if subdir == '.' else 'feat/plan-subdir'
     before = plan.read_bytes()
-    call('--repo', str(plan_repo), '--ocp-origin', str(origin), '--plan-task', identity, '--worktree-subdir', subdir, branch, 'explicit authorized prompt', cwd=cockpit, extra={'EXPECTED_PLAN_ID': identity})
+    legacy = subdir == '.'
+    options = [] if legacy else ['-m', 'original-model', '--pane']
+    launch_args = ['--repo', str(plan_repo), '--ocp-origin', str(origin), '--plan-task', identity,
+                   '--worker-owned', '--spec', str(spec), '--worktree-subdir', subdir, *options,
+                   branch, 'explicit authorized prompt']
+    start = (base / 'tmux.log').stat().st_size
+    result = call(*launch_args, cwd=cockpit, extra={'TIMEOUT_SESSION': '1', 'AGENT_CONFIG_ACP_WORKER_MODEL': 'codex'}, ok=False)
+    assert 'session_id' in result.stderr and 'timed out after 5 seconds' in result.stderr, result.stderr
+    failed = next(t for t in listing(plan_repo) if t['branch'] == branch)
+    ledger = plan_repo / '.codex-tasks' / (failed['id'] + '.json')
+    original = json.loads(ledger.read_text())
+    if legacy:
+        original.pop('failed_stage', None)
+        original.pop('launch_options', None)  # Story ledger predates saved options.
+        ledger.write_text(json.dumps(original))
+    plan_record = base / 'plan-state/agent-config/plan-tasks' / (identity + '.json')
+    binding = Path(json.loads(plan_record.read_text())['binding'])
+    preserved = {p: p.read_bytes() for p in (plan_record, binding, Path(original['spec']))}
+    retry = ['--repo', str(plan_repo), '--retry', failed['id']]
+    extra = dict(EXPECTED_PLAN_ID=identity, OWNED='1', AGENT_CONFIG_ACP_WORKER_MODEL='codex:changed')
+    for change in (dict(launch='sent'), dict(pane='%12'), dict(report={'state': 'running'}),
+                   dict(codex_session={'id': 'existing'})):
+        ledger.write_text(json.dumps(dict(original, **change)))
+        snapshot_before = ledger.read_bytes(), (base / 'tmux.log').read_bytes()
+        call(*retry, cwd=cockpit, ok=False)
+        assert snapshot_before == (ledger.read_bytes(), (base / 'tmux.log').read_bytes())
+    ledger.write_text(json.dumps(original))
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        attempts = list(pool.map(lambda _: subprocess.run([cli, *retry], cwd=cockpit, env=env | extra,
+                                                          text=True, capture_output=True), range(2)))
+    assert sorted(r.returncode for r in attempts) == [0, 1], attempts
+    assert any('refusing retry' in r.stderr for r in attempts), attempts
+    verified = ledger.read_bytes()
+    call(*retry, cwd=cockpit, ok=False)
+    assert ledger.read_bytes() == verified
+    assert all(p.read_bytes() == content for p, content in preserved.items())
+    assert (plan_repo / '.seen-branches.txt').read_text().splitlines().count(branch) == 1
+    commands = [json.loads(line) for line in (base / 'tmux.log').read_bytes()[start:].splitlines()]
+    windows = [a for a in commands if a[0] in ('new-window', 'split-window')]
+    assert len(windows) == 1 and windows[0][0] == ('new-window' if legacy else 'split-window')
+    assert Path(windows[0][windows[0].index('-c') + 1]) == Path(original['worktree']) / subdir
+    args = json.loads((base / 'codex.args').read_text())
+    assert original['spec'] in args[-1] and original['prompt'] in args[-1]
+    assert 'changed' not in args
+    assert ('--model' not in args if legacy else args[args.index('--model') + 1] == 'original-model')
+    recovered = json.loads(verified)
+    assert recovered['launch'] == 'verified' and recovered['execution']['owner'] == 'worker'
+    for key in ('id', 'branch', 'worktree', 'ocp_origin', 'plan_tasks', 'spec', 'orchestration'):
+        assert original[key] == recovered[key]
     task = next(t for t in listing(plan_repo) if t['branch'] == branch)
     assert task['plan_task'] == identity
     assert plan.read_bytes() == before  # startup/report never archive

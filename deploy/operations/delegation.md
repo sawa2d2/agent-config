@@ -2,6 +2,23 @@
 
 Read before launching, coordinating, or reporting delegated work.
 
+**Keep the original request separate from recovery work**
+
+Before delegating, compare the proposed repository, change and observable
+result with the user's request. If the proposal only removes a blocker, name
+the original outcome and the separate recovery change in the approval request
+and Worker prompt. State what will still be unfinished after recovery. A request
+to retry an operation alone does not authorize changing the launcher. Check
+existing approvals before requesting any additional scope.
+
+The recovery Worker identifies its repository and limited result in its
+completion summary. The Planner checks the original Worker's latest report
+and Git state, reports both outcomes separately, and resumes the original
+authorized work through its existing binding when safe. Only evidence against
+the original requirements can establish completion of the user's request.
+If the user questions the scope, check the original request, approval and
+assignments before explaining why the work was delegated.
+
 For each new Codex OCP branch delegation from a Codex Planner, agree on each
 requirement and expected observable behavior with the user during the existing
 approval flow. Clarify ambiguity with Decide. Include the agreed observations in
