@@ -220,6 +220,49 @@ reason. Behavior changes and uncertain impact require normal verification;
 other mandatory checks and existing approval boundaries remain in force.
 Repository edits alone do not install the skill or change user settings.
 
+## Agent message board
+
+The existing cockpit origins and delegate task IDs are persistent routing
+identities (across turns and exact-session resume). Agents in one Plan workspace
+can address each other, search their shared message history, and discover tasks
+across repository scopes. The board stores messages in local SQLite at
+`$XDG_STATE_HOME/agent-config/agent-board.sqlite3` (default
+`~/.local/state/agent-config/agent-board.sqlite3`); no service or new dependency
+is required. The task registry is a read-only view of the existing Plan ledger
+and DAG, not a separate source of execution authority.
+
+Use `agent-task board` with JSON stdin. The cockpit provides the exact origin;
+a Worker supplies its own delegate ID as `worker`. For example, substitute the
+actual origin and recipient returned from `agents`:
+
+```bash
+agent-task board <<'JSON'
+{"op":"agents","origin":"/absolute/origin.json"}
+JSON
+agent-task board <<'JSON'
+{"op":"post","origin":"/absolute/origin.json","to":"worker:EXACT_ID","topic":"contract","body":"The interface is ready; inspect the linked task."}
+JSON
+```
+
+Other operations: `inbox` (including delivery state), `search` (`query`),
+`tasks` (current progress, dependency and launchability), `ack` (message
+`id`), and `post` with optional `reply_to`. Each operation takes the origin
+and, for a Worker, its worker ID. IDs are scoped routing labels, not authentication
+credentials; this is a local same-user coordination plane, not a security boundary.
+
+With `AGENT_CONFIG_AUTO_CONTINUE=1`, the existing Plan watcher resumes active
+or parked Planners for pending addressed messages and delivers them to idle,
+explicitly transferred Detached Workers. Managed Workers may read/post directly,
+but their execution stays with the Planner; address that Planner for an automatic
+wake. Busy, paused, retired and finalized recipients are not forced into a new
+execution; open Worker human actions also retain their existing send fence. A message is peer evidence, never an approval,
+assignment transfer, merge authorization or instruction to bypass a DAG gate.
+Only one existing delivery reservation can send at a time. After uncertain
+transport, `sending` remains inspectable in the inbox rather than replaying;
+acknowledge only after reviewing the exact message. Successful turn delivery
+does not attest task completion. The Plan editor must remain open for automatic
+wakeups; an independent always-on daemon is not introduced.
+
 ## Codex task coordination
 
 `./install` removes the former repository-owned `gfinish` rule symlink. Custom
