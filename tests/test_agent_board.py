@@ -73,6 +73,19 @@ class AgentBoard(unittest.TestCase):
         board.command(dict(origin=self.b, op='ack', id=message['id']))
         self.assertEqual(board.command(dict(origin=self.b, op='inbox'))[0]['delivery'], 'delivered')
 
+    def test_board_receipt_error_does_not_retain_completed_turn_reservation(self):
+        message = self.post()
+        item, = self.call()['items']
+        args = dict(revisions=[item['revision']])
+        self.assertTrue(self.call('continue-claim', **args))
+        self.assertTrue(self.call('continue-start', **args))
+        with patch.object(board, 'transition', side_effect=board.sqlite3.OperationalError('database unavailable')):
+            self.assertTrue(self.call('continue-release', completed=True))
+        self.assertIsNone(self.call()['reservation'])
+        self.assertFalse(self.call()['items'])
+        self.assertEqual(board.command(dict(origin=self.b, op='inbox'))[0]['delivery'], 'sending')
+        board.command(dict(origin=self.b, op='ack', id=message['id']))
+
     def test_workspace_search_and_reply(self):
         message = self.post()
         self.assertEqual(len(board.command(dict(origin=self.b, op='search', query='contract'))), 1)
@@ -128,6 +141,15 @@ class AgentBoard(unittest.TestCase):
         record['progress']['authorized'] = True
         plans.write(plans.record(task_id), record)
         self.assertTrue(board.command(dict(origin=self.a, op='tasks'))[0]['launchable'])
+        import task_dag
+        plans.write(task_dag.graph_path(), dict(nodes={task_id: []}, children={}))
+        dag = task_dag.report(task_dag.Graph(), self.b)['tasks'][task_id]
+        view = board.command(dict(origin=self.a, op='tasks'))[0]
+        self.assertEqual(view['launchable'], dag['launchable'])
+        self.assertEqual(view['dependency']['state'], dag['state'])
+        source.write_text('- Task without saved marker\n')
+        self.assertFalse(board.command(dict(origin=self.a, op='tasks'))[0]['launchable'])
+        self.assertFalse(task_dag.report(task_dag.Graph(), self.b)['tasks'][task_id]['launchable'])
         self.assertFalse(board.command(dict(origin=self.c, op='tasks')))
 
 

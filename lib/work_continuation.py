@@ -152,7 +152,10 @@ def worker_tick(api, request):
                                 continue
                             if observed['lifecycle'] == 'task_complete':
                                 handoff = flight.get('next_handoff', handoff)
-                            agent_board.transition(name, flight.get('board_sends', []), 'delivered', worker_id)
+                            try:
+                                agent_board.transition(name, flight.get('board_sends', []), 'delivered', worker_id)
+                            except (ValueError, OSError, agent_board.sqlite3.Error) as error:
+                                results.append(dict(worker=worker_id, state='blocked', reason='Agent board receipt: ' + str(error)))
                             release_reserved(path, previous=flight['token'], handoff=handoff)
                         if flight and flight['state'] == 'queued':
                             if flight['expires'] > time.time():
@@ -282,7 +285,14 @@ def worker_tick(api, request):
                         if step == 'board':
                             instruction = 'Inspect coordination messages only; preserve the existing task wait, do not reopen completed work or infer new authority. '
                         flight['board_sends'] = [message['id'] for message in board_messages]
-                        agent_board.transition(name, flight['board_sends'], 'sending', worker_id)
+                        try:
+                            agent_board.transition(name, flight['board_sends'], 'sending', worker_id)
+                        except (ValueError, OSError, agent_board.sqlite3.Error) as error:
+                            results.append(dict(worker=worker_id, state='blocked', reason='Agent board: ' + str(error)))
+                            if step == 'board':
+                                release_reserved(path, handoff=handoff)
+                                continue
+                            flight['board_sends'], board_messages = [], []
                         start_reserved(path, flight)
                         worker_execution.send(worker,
                             'Worker continuation ' + token + ': Continue only the already authorized assigned work for worker ' +
@@ -1047,7 +1057,12 @@ def recipient_command(api, action, request, name, handoff):
             if owns:
                 optional_recovery(recovery.released, api, folder, flight, request.get('completed') is True)
                 if request.get('completed') is True:
-                    agent_board.transition(name, flight.get('board_sends', []), 'delivered')
+                    try:
+                        agent_board.transition(name, flight.get('board_sends', []), 'delivered')
+                    except (ValueError, OSError, agent_board.sqlite3.Error) as error:
+                        # The turn is proven finished; retain the uncertain board
+                        # receipt for manual inbox acknowledgement, not a lease.
+                        print('Agent board receipt: ' + str(error), file=sys.stderr)
                     record_reconciles(api, folder, flight.get('reconciles', []))
                     for key in flight.get('gbatch_sends', []):
                         gbatch_watch.delivery(api, folder, key, 'delivered')
@@ -1131,11 +1146,16 @@ def recipient_command(api, action, request, name, handoff):
                 # Fence even an uncertain delivery before handing the prompt to ACP.
                 flight['gbatch_sends'] = [item['gbatch'] for item in result['items']
                                          if item.get('gbatch') and item['revision'] in expected]
-                for key in flight['gbatch_sends']:
-                    gbatch_watch.delivery(api, folder, key, 'sending')
                 flight['board_sends'] = [item['board'] for item in result['items']
                                          if item.get('board') and item['revision'] in expected]
-                agent_board.transition(name, flight['board_sends'], 'sending')
+                try:
+                    agent_board.transition(name, flight['board_sends'], 'sending')
+                except (ValueError, OSError, agent_board.sqlite3.Error) as error:
+                    print('Agent board dispatch: ' + str(error), file=sys.stderr)
+                    release_reserved(path, **(dict(history=history, uncertain=uncertain) if history or uncertain else {}))
+                    return False
+                for key in flight['gbatch_sends']:
+                    gbatch_watch.delivery(api, folder, key, 'sending')
             start_reserved(path, flight)
             return True
         if action == 'continue-claim':

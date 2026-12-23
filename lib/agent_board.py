@@ -20,12 +20,17 @@ def identity(origin, worker=None):
                 origin=origin, worker=worker, workspace=record['workspace'])
 
 
-def agents(origin):
+def workspace_origins(origin):
     workspace = identity(origin)['workspace']
     for path in sorted(Path(origin).parent.glob('*.json')):
         if api.read(path).get('workspace') != workspace:
             continue
-        yield identity(str(path))
+        yield str(path)
+
+
+def agents(origin):
+    for path in workspace_origins(origin):
+        yield identity(path)
         for ref in sorted(Path(str(path) + '.workers').glob('*.json')):
             agent = identity(str(path), ref.stem)
             worker = api.worker(str(path), ref.stem)
@@ -87,25 +92,17 @@ def transition(origin, ids, state, worker=None):
 def tasks(origin):
     """Read the canonical Plan registry, not a second claim/approval ledger."""
     import task_dag
-    owners = {agent['origin'] for agent in agents(origin)}
+    owners = set(workspace_origins(origin))
     graph = task_dag.Graph()
     result = []
     for path in sorted(plans.state(create=False).glob('*.json')):
-        task = api.read(path)
+        task = graph.task(path.stem)
         if task.get('continuation_origin') not in owners:
             continue
-        progress = task.get('progress') or {}
-        status = graph.status(task['id'], 'execution') if task['id'] in graph.members() else (
-            dict(state='satisfied', reason='Completed') if task.get('completed') or task.get('merged') else
-            dict(state='ready', reason='No task dependencies'))
+        status = graph.status(task['id'], 'execution')
         result.append(dict(id=task['id'], origin=task['continuation_origin'], repo=task.get('repo'),
-                           description=task.get('description'), progress=progress, dependency=status,
-                           launchable=(status['state'] == 'ready' and not task.get('completed') and not task.get('merged')
-                                       and not task.get('binding') and not task.get('branches')
-                                       and progress.get('actor') == 'coordinator' and progress.get('authorized') is True
-                                       and progress.get('state') in ('pending', 'running')
-                                       and progress.get('scope', 'execute') == 'execute'
-                                       and graph.saved(task))))
+                           description=task.get('description'), progress=task.get('progress') or {},
+                           dependency=status, launchable=task_dag.launchable(task, status)))
     return result
 
 
