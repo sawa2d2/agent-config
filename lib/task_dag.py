@@ -383,6 +383,16 @@ def expand(request, origin):
         return report(verified, origin)
 
 
+def launchable(task, status):
+    """One projection of executable coordinator work; never grants authority."""
+    progress = task.get('progress') or {}
+    return (status['state'] == 'ready' and not task.get('completed') and not task.get('merged')
+            and not task.get('binding') and not task.get('branches')
+            and progress.get('actor') == 'coordinator' and progress.get('authorized') is True
+            and progress.get('state') in ('pending', 'running')
+            and progress.get('scope', 'execute') == 'execute')
+
+
 def report(graph, origin):
     result = {}
     for identity in sorted(graph.members()):
@@ -390,15 +400,10 @@ def report(graph, origin):
         if task.get('continuation_origin') == origin:
             status = graph.status(identity, 'execution')
             integration = graph.status(identity)
-            progress = task.get('progress') or {}
             result[identity] = dict(status, integration=integration, dependencies=graph.nodes.get(identity, []),
                                     children=graph.children.get(identity, []), description=task.get('description'),
                                     parent=task.get('dag_parent'), branch=task.get('branch'),
-                                    launchable=(status['state'] == 'ready' and not task.get('binding')
-                                                and not task.get('branches') and progress.get('actor') == 'coordinator'
-                                                and progress.get('authorized') is True
-                                                and progress.get('state') in ('pending', 'running')
-                                                and progress.get('scope', 'execute') == 'execute'))
+                                    launchable=launchable(task, status))
     return dict(tasks=result, waves=[[i for i in wave if i in result] for wave in graph.waves
                                     if any(i in result for i in wave)],
                 execution_waves=[[i for i in wave if i in result] for wave in graph.execution_waves

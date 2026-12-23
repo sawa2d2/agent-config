@@ -4,6 +4,7 @@
 Protocol and supported Markdown: docs/markdown-delegation.md.
 """
 import json
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -189,6 +190,10 @@ def main():
                       plan_completion.manual_complete(request))
             print(json.dumps(result, ensure_ascii=False))
             return 0
+        if action == "board" and len(sys.argv) == 2:
+            import agent_board
+            print(json.dumps(agent_board.command(json.load(sys.stdin)), ensure_ascii=False))
+            return 0
         if action == "dag" and len(sys.argv) == 2:
             import task_dag
             print(json.dumps(task_dag.command(json.load(sys.stdin)), ensure_ascii=False))
@@ -258,7 +263,7 @@ def main():
             args = parser.parse_args(sys.argv[2:])
             return edit(args.no_llm, args if args.web else None)
         require(action in ("prepare", "send") and len(sys.argv) == 2,
-                "Usage: agent-task actions-status | action-web --workspace PATH | action-popup --workspace PATH --json | plan-web | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [--worktree /absolute/root] [gfinish arguments]")
+                "Usage: agent-task board < request.json | actions-status | action-web --workspace PATH | action-popup --workspace PATH --json | plan-web | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [--worktree /absolute/root] [gfinish arguments]")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
             print(json.dumps({"cancelled": True}))
@@ -306,7 +311,7 @@ def main():
             result["completion"] = completion
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))
         return 1
 
