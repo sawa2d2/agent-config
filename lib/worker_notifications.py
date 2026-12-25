@@ -24,6 +24,20 @@ def register(api, name, root, task_id):
     api.replace(directory / (task_id + '.json'), dict(repo=str(root), id=task_id))
 
 
+def missing_repository(binding, worker_id):
+    """Only an absent repository root makes a registration skippable during discovery."""
+    if binding['id'] != worker_id or not re.fullmatch(r'[0-9a-f]{32}', worker_id):
+        raise ValueError('Invalid worker task binding')
+    repo = Path(binding['repo'])
+    if not repo.is_absolute():
+        raise ValueError('Worker repository must be absolute')
+    try:
+        repo.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def record(data, report):
     if {k: v for k, v in (data.get('report') or {}).items() if k != 'reported_at'} != {k: v for k, v in report.items() if k != 'reported_at'}:
         data.pop('coordinator_progress', None)  # A new report requires a fresh next-step attestation.
@@ -84,9 +98,14 @@ def _command(api, action, request, selected=None, inspect_worker=None):
         binding = api.read(ref)
         if selected is not None and binding['id'] not in selected:
             continue
+        if action in ('poll', 'snapshot'):
+            if missing_repository(binding, ref.stem):
+                continue
+        elif ref.stem != request['worker']:
+            continue
         path = Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json')
         data = api.read(path)
-        if data.get('ocp_origin') != name or data['id'] != binding['id']:
+        if data.get('ocp_origin') != name or data['id'] != binding['id'] or data['id'] != ref.stem:
             raise ValueError('Worker origin association changed')
         if action == 'snapshot':
             results.append(dict(worker=data['id'], repo=binding['repo'], report=current_report(data), finalized=data.get('finalized')))
@@ -99,8 +118,6 @@ def _command(api, action, request, selected=None, inspect_worker=None):
             for item in data.get('notifications', []):
                 if item['delivery'] != 'delivered':
                     results.append(dict(item, worker=data['id'], repo=binding['repo']))
-            continue
-        if data['id'] != request['worker']:
             continue
         os.chdir(binding['repo'])
         with api.writing(*api.repository()) as state:

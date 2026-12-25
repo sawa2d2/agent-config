@@ -29,6 +29,8 @@ local function run()
   save(ledger, {id = worker, branch = 'feat/worker', worktree = repo, ocp_origin = origin,
     execution = {owner = 'worker'}, execution_policy = 'worker'})
   save(origin .. '.workers/' .. worker .. '.json', {id = worker, repo = repo})
+  local stale = string.rep('a', 32)
+  save(origin .. '.workers/' .. stale .. '.json', {id = stale, repo = vim.env.TASK_BASE .. '/deleted'})
   vim.fn.writefile({'Local output ready'}, repo .. '/result.txt')
   assert(command({'git', 'add', 'result.txt'}).code == 0)
   assert(command({'git', 'commit', '-qm', 'Produce local output'}).code == 0)

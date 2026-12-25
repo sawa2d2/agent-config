@@ -79,10 +79,12 @@ def save(path, record):
             os.unlink(temporary)
 
 
-def worker(name, task_id):
+def worker(name, task_id, *, discovery=False):
     if not isinstance(task_id, str) or not re.fullmatch('[0-9a-f]{32}', task_id):
         raise ValueError('Invalid worker ID')
     ref = read(Path(name + '.workers') / (task_id + '.json'))
+    if discovery and worker_notifications.missing_repository(ref, task_id):
+        return None
     task = read(Path(ref['repo']) / '.codex-tasks' / (task_id + '.json'))
     if ref['id'] != task_id or task['id'] != task_id or task.get('ocp_origin') != name:
         raise ValueError('Worker origin association changed')
@@ -238,8 +240,8 @@ def command(request):
             name = worker_log.origin(sys.modules[__name__], str(path))
             if request.get('notice_destination') == identity:
                 for ref in sorted(Path(name + '.workers').glob('*.json')):
-                    task = worker(name, ref.stem)
-                    if task.get('finalized') or not worker_execution.transferred(task):
+                    task = worker(name, ref.stem, discovery=True)
+                    if task is None or task.get('finalized') or not worker_execution.transferred(task):
                         continue
                     for event in task.get('notifications', []):
                         if event['state'] == 'completed' and not event.get('notice_acknowledged'):

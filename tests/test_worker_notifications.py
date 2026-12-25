@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Isolated report/Neovim checks with fake ACP and an opt-in real Codex model."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -195,6 +196,72 @@ class Notifications(unittest.TestCase):
         self.assertIn('PASS detached completion', result.stderr + result.stdout)
         requests = [json.loads(line) for line in (self.base/'acp.log').read_text().splitlines()]
         self.assertFalse(any(call['method'] == 'session/prompt' for call in requests))
+
+    def test_plan_deleted_worker_repository(self):
+        if not PLUGIN.is_dir():
+            self.skipTest('Set CODECOMPANION_RUNTIME to installed CodeCompanion 19.27.0')
+        self.prepare()
+        self.env.pop('TMUX', None)
+        self.env.pop('PLAN_FILE', None)
+        self.env.update(AGENT_CONFIG_ACP_PLANNER_MODEL='codex', ACP_SCENARIO='resume', TASK_REPO=str(self.repo),
+                        AGENT_CONFIG_AUTO_CONTINUE='0',
+                        CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent / 'plenary-nvim'),
+                        XDG_CONFIG_HOME=str(self.base / 'config'), XDG_DATA_HOME=str(self.base / 'data'),
+                        XDG_CACHE_HOME=str(self.base / 'cache'))
+        test_agent_task.seed_previous_planner(self.workspace, self.env['XDG_STATE_HOME'], 'codex')
+        identity = dict(workspace=str(self.workspace), adapter='codex', session='previous')
+        key = hashlib.sha256(json.dumps(list(identity.values()), separators=(',', ':')).encode()).hexdigest()
+        origin = self.base / 'state/nvim/agent-config/cockpit/origins' / (key + '.json')
+        refs = Path(str(origin) + '.workers')
+        refs.mkdir(parents=True)
+        origin.write_text(json.dumps(identity))
+        worker = 'a' * 32
+        registration = json.dumps(dict(repo=str(self.base / 'deleted'), id=worker))
+        ref = refs / (worker + '.json')
+        ref.write_text(registration)
+        live = 'b' * 32
+        (refs / (live + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=live)))
+        ledger = self.repo / '.codex-tasks'
+        ledger.mkdir()
+        (ledger / (live + '.json')).write_text(json.dumps(dict(
+            id=live, branch='feat/worker', worktree=str(self.repo), ocp_origin=str(origin))))
+        self.env['TASK_WORKER'] = live
+        (self.workspace / 'plan.md').write_text(f'# Target\n```agent-target\npath: {self.repo}\n```\n- Inspect live target\n')
+        self.script('codex-acp', (ROOT / 'tests/agent_task_acp.py').read_text())
+        nvim = shutil.which('nvim')
+        self.script('nvim', f"os.execv({nvim!r}, [{nvim!r}, '--headless', '-u', "
+                    "os.environ['TASK_ROOT'] + '/tests/plan_deleted_worker.lua', '-i', 'NONE', '-n'] + sys.argv[1:])")
+        result = subprocess.run([str(ROOT / 'bin/plan')], env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(ref.read_text(), registration)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = map(json.loads, (self.base / 'acp.log').read_text().splitlines())
+        prompts = [event['params'] for event in events if event.get('method') == 'session/prompt']
+        self.assertEqual([p['sessionId'] for p in prompts], ['previous', 'previous'])
+        text = ' '.join(part['text'] for part in prompts[0]['prompt'])
+        self.assertIn(str(self.repo), text)
+        self.assertIn('Inspect live target', text)
+        self.assertIn('Worker ' + live + ' [completed]', prompts[1]['prompt'][0]['text'])
+
+    def test_deleted_repository_is_skipped_only_in_discovery(self):
+        origin = self.base / 'origin.json'
+        origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='codex', session='owner')))
+        refs = Path(str(origin) + '.workers')
+        refs.mkdir()
+        worker = 'a' * 32
+        repo = self.base / 'deleted'
+        ref = refs / (worker + '.json')
+        ref.write_text(json.dumps(dict(repo=str(repo), id=worker)))
+        request = dict(origin=str(origin))
+        poll = self.cli('--ocp', 'poll', request=request)
+        self.assertEqual(poll.returncode, 0, poll.stderr)
+        self.assertEqual(json.loads(poll.stdout), [])
+        claim = self.cli('--ocp', 'claim', request=dict(request, worker=worker, id='b' * 32))
+        self.assertNotEqual(claim.returncode, 0)
+        self.assertIn(str(repo), claim.stderr)
+        repo.mkdir()
+        poll = self.cli('--ocp', 'poll', request=request)
+        self.assertNotEqual(poll.returncode, 0)
+        self.assertIn(str(repo / '.codex-tasks' / ref.name), poll.stderr)
 
     def test_transition_and_delivery_errors(self):
         self.prepare()

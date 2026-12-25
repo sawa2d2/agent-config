@@ -109,8 +109,8 @@ def worker_tick(api, request):
             for ref in sorted(Path(name + '.workers').glob('*.json')):
                 worker_id = ref.stem
                 try:
-                    worker = cockpit_actions.worker(name, worker_id)
-                    if not worker_execution.transferred(worker):
+                    worker = cockpit_actions.worker(name, worker_id, discovery=True)
+                    if worker is None or not worker_execution.transferred(worker):
                         continue
                     if request.get('scan_only'):
                         results.append(dict(worker=worker_id, plans=plans.worker_plan_ids(worker), state='transferred'))
