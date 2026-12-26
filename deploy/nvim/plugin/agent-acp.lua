@@ -204,6 +204,7 @@ codecompanion.setup({
     adapter = chosen,
     tools = (chosen == "claude_code" or chosen == "bob") and { opts = { approval_mode = "yolo" } } or nil,
     keymaps = {
+      clear = { modes = { n = "<Space>ax" } },
       reset_conversation = {
         modes = { n = "<Space>ac" },
         description = "Reset ACP conversation and context",

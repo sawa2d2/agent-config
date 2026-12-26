@@ -929,7 +929,7 @@ vim.defer_fn(invoke_again, 100)
                     selected_env['AGENT_APPROVAL_DIR'] = str(self.base / ('approval-' + choice))
                 if not scenario.startswith('restart-'):
                     selected_env['XDG_STATE_HOME'] = str(self.base / ('state-' + str(choice) + '-' + scenario))
-                if self.env.get('TASK_SEED_PLANNER'):
+                if self.env.get('TASK_SEED_PLANNER') or scenario in ('reset', 'reset-failure'):
                     # These scenarios exercise an existing Planner conversation.
                     adapter = 'claude_code' if choice == 'claude' else choice
                     seed_previous_planner(self.workspace, selected_env['XDG_STATE_HOME'], adapter)

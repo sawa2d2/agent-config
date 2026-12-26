@@ -69,7 +69,7 @@ successor derives the same binding from its validated predecessor transition.
 3. **staged:** Create a separate ACP chat using `session/new` in the same
    workspace/adapter. Require a distinct session ID and origin in the same routing
    directory. Retain source identity, buffer, history, route and drafts. This never
-   invokes source `chat:clear()`, `gx` or the `<Space>ac` reset path. The new buffer's
+   invokes source `chat:clear()`, `<Space>ax` or the `<Space>ac` reset path. The new buffer's
    constructor-generated context labels are cleared synchronously before user input
    can occur; subsequent drafts are preserved and block takeover.
 4. **acknowledged:** The [takeover skill](../deploy/skills/takeover/SKILL.md) performs

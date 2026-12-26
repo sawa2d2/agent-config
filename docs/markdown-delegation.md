@@ -583,8 +583,10 @@ In the ACP chat buffer, normal-mode `<Space>ac` starts a new conversation with
 workspace even after `:lcd` changes, and bypasses automatic workspace resume.
 An explicit reset also updates the saved default/section association; workers
 from the old conversation keep their original notification origin.
-The old session remains available in the agent's history. The stock `gx` only
-clears local messages and does not reset the agent's conversation.
+The old session remains available in the agent's history. Use `<Space>ax` to
+clear local messages and context while keeping the agent's conversation.
+Neovim's `gx` and the right-click **Open in web browser** menu item open the
+URL under the cursor without clearing the chat.
 
 `<Space>al` uses authentication advertised by the selected ACP agent:
 

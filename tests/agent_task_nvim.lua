@@ -860,8 +860,28 @@ if scenario:find('reset', 1, true) == 1 or scenario:find('login', 1, true) == 1 
     require('agent_config_plan').mark(request, selected)
     local records = task_cli('list')
     local saved = vim.fn.readfile(request.source)
-    -- Control: the stock UI clear leaves the server-side conversation intact.
-    chat:clear()
+    local url = 'https://example.org/docs?a=1&b=2#section'
+    local link = { role = 'user', content = 'Read ' .. url }
+    chat:add_message(link)
+    chat:add_buf_message(link)
+    chat.context_items = { { id = 'link-context' } }
+    local function conversation()
+      return vim.deepcopy({ chat.acp_connection.session_id, chat.messages, chat.context_items,
+        vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false) })
+    end
+    local before = conversation()
+    assert(vim.fn.search('https://example.org', 'w') > 0)
+    local opened, original_open = {}, vim.ui.open
+    vim.ui.open = function(path) table.insert(opened, path) end
+    vim.cmd([[emenu PopUp.Open\ in\ web\ browser]])
+    vim.ui.open = original_open
+    local intact = vim.deep_equal(before, conversation())
+    assert(vim.deep_equal(opened, { url }) and intact,
+      ('opened=%s intact=%s'):format(vim.inspect(opened), tostring(intact)))
+
+    keys('<Space>ax')
+    assert(not vim.inspect(chat.messages):find(url, 1, true) and #chat.context_items == 0)
+    assert(not table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), '\n'):find(url, 1, true))
     assert(chat.acp_connection.session_id == 'previous')
     local old = { role = 'user', content = 'Old conversation secret' }
     chat:add_message(old)
