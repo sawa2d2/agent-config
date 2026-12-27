@@ -56,12 +56,21 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [[ $(opt @agent_status) == 'done' ]] && break;
 # before stale_after has passed since the update; checks leave room for that.
 t set-option -g @agent_status_stale_after 3
 bash "$status" working
+TMUX_PANE=$(t display-message -p -t "$other" '#{pane_id}') bash "$status" working
 sleep 1
+for state in done working waiting prompt clear working; do bash "$status" "$state"; done
+# Count only direct jobs of this isolated server, excluding shell descendants.
+server=$(t display-message -p '#{pid}')
+jobs=$(ps -axww -o ppid=,command= | awk -v server="$server" -v watch="agent-tmux-status __watch $window" '
+  $1 == server && index($0, watch) { count++ }
+  END { print count + 0 }')
+[[ $jobs == 0 ]] || fail "$jobs watcher jobs sleeping in $window"
 bash "$status" working
 sleep 1
 [[ $(opt @agent_status) == working ]] || fail "turned stale despite an update: $(opt @agent_status)"
 for _ in {1..20}; do [[ $(opt @agent_status) == stale ]] && break; sleep 0.2; done
 [[ $(opt @agent_status) == stale && $(opt @agent_attention) == 1 ]] || fail "not stale: $(opt @agent_status)"
+[[ $(t show-options -wqv -t "$other" @agent_status) == stale ]] || fail 'other window did not turn stale'
 # Finished work is never marked stale.
 bash "$status" working
 bash "$status" 'done'

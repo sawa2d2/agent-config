@@ -35,24 +35,34 @@ stale_after() {
   [[ $value =~ ^[0-9]+$ ]] && printf '%s' "$value" || printf 300
 }
 
-# Internal: started through tmux run-shell, so it outlives the hook process.
-# Sleeps until the working window would turn stale, then marks it unless an
-# update arrived meanwhile.
+# Keep the earliest check across restarts. Only a shorter deadline needs
+# to supersede it. set -o stops the command sequence if a timer exists.
+schedule_check() {
+  local due=$1 delay=$2
+  tmux if-shell -F -t "$window" "#{>:#{@agent_watch_at},$due}" \
+    "set-option -wu -t $window @agent_watch_at" \; \
+    set-option -wo -t "$window" @agent_watch_at "$due" \; \
+    run-shell -b -d "$delay" "$(printf '%q' "$self") __watch $window $due" 2>/dev/null
+}
+
+# tmux holds the timer without a sleeping process. A superseded callback
+# must leave the current timer alone.
 if [[ $state == __watch ]]; then
-  window=${2:-}
-  while true; do
-    IFS=$'\t' read -r status at < <(tmux display-message -p -t "$window" '#{@agent_status}	#{@agent_status_at}' 2>/dev/null) || exit 0
-    [[ $status == working && $at =~ ^[0-9]+$ ]] || exit 0
-    remaining=$((at + $(stale_after) - $(date +%s)))
-    if ((remaining > 0)); then
-      sleep "$remaining"
-      continue
-    fi
-    tmux set-option -wq -t "$window" @agent_status stale \; \
-      set-option -wq -t "$window" @agent_attention 1 2>/dev/null
-    notify
-    exit 0
-  done
+  window=$2
+  IFS='|' read -r status at < <(tmux if-shell -F -t "$window" "#{==:#{@agent_watch_at},$3}" \
+    "set-option -wu -t $window @agent_watch_at ; display-message -p -t $window '#{@agent_status}|#{@agent_status_at}'" 2>/dev/null) || exit 0
+  [[ $status == working && $at =~ ^[0-9]+$ ]] || exit 0
+  due=$((at + $(stale_after)))
+  remaining=$((due - $(date +%s)))
+  if ((remaining > 0)); then
+    schedule_check "$due" "$remaining"
+  else
+    changed=$(tmux if-shell -F -t "$window" "#{==:#{@agent_status}|#{@agent_status_at},working|$at}" \
+      "set-option -w -t $window @agent_status stale ; \
+       set-option -w -t $window @agent_attention 1 ; display-message -p stale" 2>/dev/null)
+    [[ $changed == stale ]] && notify
+  fi
+  exit 0
 fi
 
 case $state in
@@ -103,9 +113,10 @@ IFS='|' read -r previous previous_attention < <(tmux display-message -p -t "$win
 attention=$previous_attention
 [[ -n $seen ]] && attention=
 [[ $state == working ]] || attention=1
+at=$(date +%s)
 tmux set-option -wq -t "$window" @agent_status "$state" \; \
   set-option -wq -t "$window" @agent_status_pane "$pane" \; \
-  set-option -wq -t "$window" @agent_status_at "$(date +%s)" 2>/dev/null
+  set-option -wq -t "$window" @agent_status_at "$at" 2>/dev/null
 if [[ -n $attention ]]; then
   tmux set-option -wq -t "$window" @agent_attention 1 2>/dev/null
 else
@@ -113,8 +124,8 @@ else
 fi
 # Tool hooks refresh a working window often; redraw only on changes.
 [[ $previous == "$state" && $previous_attention == "$attention" ]] || notify
-# One watcher per working period: a new one starts when work (re)starts.
-if [[ $state == working && $previous != working ]]; then
-  tmux run-shell -b "$(printf '%q' "$self") __watch $window" 2>/dev/null
+if [[ $state == working ]]; then
+  timeout=$(stale_after)
+  schedule_check "$((at + timeout))" "$timeout"
 fi
 exit 0
