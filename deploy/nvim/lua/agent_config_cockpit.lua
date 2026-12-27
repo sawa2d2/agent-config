@@ -200,14 +200,14 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
     if ok and establishment_request and message.method == establishment_request.method then
       establishment_request.id = message.id
     end
-    if ok and chat.adapter.name == 'bob' and message.method == 'session/prompt' then
-      prompt_request = { method = message.method, id = message.id }
-    end
-    local entry = chat._cockpit.queue[1]
-    if ok and message.method == 'session/prompt' and entry and entry.state == 'Sending' then
-      entry.transport_attempted = true
-      entry.rpc_id = message.id
-      self._agent_config_transport_entry = entry
+    if ok and message.method == 'session/prompt' then
+      local lease, entry = chat._cockpit.execution, chat._cockpit.queue[1]
+      prompt_request = { id = message.id, lease = lease }
+      if lease then lease.transport_attempted = true end
+      if entry and entry.state == 'Sending' then
+        entry.transport_attempted = true
+        prompt_request.entry = entry
+      end
     end
     return write_message(self, data)
   end
@@ -227,25 +227,23 @@ function M.attach(chat, workspace, fresh, section_key, default, resume_origin)
         message.error.message:gsub('%c', ' '):sub(1, 240) or 'Unknown error'
       establishment_request.error = establishment_request.method .. ' (' .. code .. '): ' .. detail
     end
-    if ok and prompt_request and prompt_request.id == message.id and not message.method then
-      if type(message.error) == 'table' then
+    if ok and prompt_request and message.id and prompt_request.id == message.id and not message.method and
+        (type(message.error) == 'table' or (type(message.result) == 'table' and type(message.result.stopReason) == 'string')) then
+      if chat.adapter.name == 'bob' and type(message.error) == 'table' then
         -- Bob keeps exception details in error.data. Reference the local log
         -- without copying private details or the payload into OCP diagnostics.
         local code = type(message.error.code) == 'number' and tostring(message.error.code) or 'unknown'
         local detail = type(message.error.message) == 'string' and
           message.error.message:gsub('%c', ' '):sub(1, 240) or 'Unknown error'
-        vim.notify('agent-task: ' .. prompt_request.method .. ' (' .. code .. '): ' .. detail ..
-          ' [request ID: ' .. tostring(prompt_request.id) .. '; local ACP log: ' ..
+        vim.notify('agent-task: session/prompt (' .. code .. '): ' .. detail ..
+          ' [request ID: ' .. tostring(message.id) .. '; local ACP log: ' ..
           (self._rpc_log and self._rpc_log.path or 'unavailable') .. ']', vim.log.levels.ERROR)
       end
+      -- Ctrl+C may have detached the submitted entry and completed the UI.
+      local finished = prompt_request
       prompt_request = nil
-    end
-    -- Ctrl+C may have detached the submitted entry from the FIFO.
-    local entry = self._agent_config_transport_entry
-    if ok and entry and entry.rpc_id == message.id and
-        (message.error or (message.result and message.result.stopReason)) then
-      entry.transport_finished = true
-      self._agent_config_transport_entry = nil
+      if finished.entry then finished.entry.transport_finished = true end
+      if finished.lease then require('agent_config_handoff').release(chat, finished.lease) end
     end
     local result = handle_rpc(self, line)
     loading_update_matches = nil

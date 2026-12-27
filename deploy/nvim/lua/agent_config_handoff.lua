@@ -21,6 +21,12 @@ local function idle(chat)
 end
 local function revision(chat) return chat._cockpit.input_revision or 0 end
 
+function M.release(chat, lease)
+  if chat._cockpit.execution ~= lease then return end
+  local ok, err = pcall(M.call, { op = 'release', origin = lease.origin, token = lease.token })
+  if ok then chat._cockpit.execution = nil else vim.notify('agent-task: ' .. tostring(err), vim.log.levels.ERROR) end
+end
+
 function M.allowed(chat, transition)
   if chat._cockpit.handoff_staging and not transition then return false end
   local status = call({ op = 'status', origin = origin(chat) })

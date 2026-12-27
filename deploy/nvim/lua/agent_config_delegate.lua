@@ -662,14 +662,14 @@ function M.open(fresh, section_key, resume_origin, section_title)
           self._cockpit.plan_scope = { session = self.acp_connection.session_id, targets = vim.deepcopy(targets) }
           notify('Plan scope: ' .. table.concat(targets, ', ') .. '; :CockpitScope chat ends this scope when idle')
         end
-        self._cockpit.execution = { origin = owner, token = lease.token }
+        local execution = { origin = owner, token = lease.token }
+        self._cockpit.execution = execution
         self._cockpit.explicit_prompt = (entry and entry.user_message) or
           (not (opts and opts.auto_submit) and not (opts and opts.cockpit_control))
         local sent, result = pcall(submit, self, opts)
         self._cockpit.explicit_prompt = nil
-        if not sent or not self.current_request then
-          handoff.call(vim.tbl_extend('force', self._cockpit.execution, { op = 'release' }))
-          self._cockpit.execution = nil
+        if not execution.transport_attempted and (not sent or not self.current_request) then
+          handoff.release(self, execution)
         end
         if not sent then error(result) end
         return result
@@ -710,14 +710,13 @@ function M.open(fresh, section_key, resume_origin, section_title)
     end } },
   })
   if not chat then notify('Could not open CodeCompanion chat'); return end
-  local function release()
+  -- Local cancellation can complete the UI before ACP confirms the prompt ended.
+  chat:add_callback('on_completed', function()
     local lease = chat._cockpit.execution
-    if not lease then return end
-    local ok, err = pcall(require('agent_config_handoff').call, vim.tbl_extend('force', lease, { op = 'release' }))
-    if ok then chat._cockpit.execution = nil else notify(tostring(err)) end
-  end
-  chat:add_callback('on_completed', release)
-  -- Cancellation alone is not proof the remote request stopped: completion releases.
+    if lease and not lease.transport_attempted and not chat.current_request then
+      require('agent_config_handoff').release(chat, lease)
+    end
+  end)
   local function enqueue(target, entry)
     table.insert(target._cockpit.queue, entry)
     watch_queue(target)

@@ -345,6 +345,11 @@ for line in sys.stdin:
         cancellations += 1
         with open(os.environ['TASK_BASE'] + '/cancelled', 'w') as stream:
             stream.write(str(cancellations))
+        if scenario == 'cancel-recovery':
+            deadline = time.monotonic() + 10
+            while not Path(os.environ['TASK_BASE'], 'ack-cancel').exists():
+                if time.monotonic() > deadline: raise AssertionError('Cancellation not released')
+                time.sleep(0.01)
         request = dict(id=pending_prompt)
         pending_prompt = None
         result = dict(stopReason='cancelled')

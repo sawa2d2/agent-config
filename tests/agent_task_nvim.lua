@@ -1016,7 +1016,7 @@ if scenario == 'activity' or scenario == 'prompt-error' then
   vim.cmd('qa!')
   return
 end
-if scenario == 'recovery-failed' or scenario == 'cancel-recovery' then
+if scenario == 'recovery-failed' or scenario == 'cancel-recovery' or scenario == 'execution-release' then
   vim.api.nvim_set_current_win(chat.ui.winnr)
   local function compose(content)
     vim.api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { content })
@@ -1028,6 +1028,33 @@ if scenario == 'recovery-failed' or scenario == 'cancel-recovery' then
       if event.method == 'session/prompt' then result[#result + 1] = event.params.prompt end
     end
     return result
+  end
+  if scenario == 'execution-release' then
+    -- Keep the real prompt response and editor reset, omit the UI completion notification.
+    local callbacks = chat.callbacks.on_completed
+    chat.callbacks.on_completed = {}
+    compose('First request')
+    keys('<C-s>')
+    local lease = assert(chat._cockpit.execution)
+    local path = lease.origin .. '.actions/.execution'
+    wait_for(function() return #prompts() == 1 and not chat.current_request and not chat.acp_connection._active_prompt end)
+    chat.callbacks.on_completed = callbacks
+    assert(not chat.tool_orchestrator and not chat._cockpit.sending and #chat._cockpit.queue == 0)
+    if chat._cockpit.execution then
+      assert(chat._cockpit.execution == lease and vim.json.decode(vim.fn.readfile(path)[1]).token == lease.token)
+    end
+    compose('Follow-up draft')
+    chat._cockpit.handoff_staging = true
+    keys('<C-s>')
+    assert(#prompts() == 1 and not chat.current_request and require('agent_config_input').message(chat).content == 'Follow-up draft')
+    chat._cockpit.handoff_staging = nil
+    keys('<C-s>')
+    assert(chat.current_request, table.concat(messages, '\n'))
+    wait_for(function() return #prompts() == 2 and not chat.current_request end)
+    assert(prompts()[2][1].text == 'Follow-up draft' and #prompts()[2] == 1)
+    assert(not chat._cockpit.execution and vim.json.decode(vim.fn.readfile(path)[1]) == vim.NIL)
+    vim.cmd('qa!')
+    return
   end
   local failed_entry, active_entry
   local failures, completions = 0, 0
@@ -1069,6 +1096,17 @@ if scenario == 'recovery-failed' or scenario == 'cancel-recovery' then
   vim.cmd('close')
   vim.api.nvim_set_current_win(chat.ui.winnr)
   keys('<C-c>') -- Repeated cancellation must retain the recoverable text.
+  if active_entry then
+    -- Neither local stop nor a different request's response proves cancellation.
+    chat.acp_connection:handle_rpc_message(vim.json.encode({
+      jsonrpc = '2.0', id = -999, result = { stopReason = 'end_turn' },
+    }))
+    keys('<C-s>')
+    assert(not chat.current_request and #prompts() == 1 and chat._cockpit.execution,
+      'Keep the execution fenced until the matching cancellation response')
+    vim.fn.writefile({}, vim.env.TASK_BASE .. '/ack-cancel')
+    wait_for(function() return not chat._cockpit.execution end)
+  end
   compose('Fresh request after cancellation')
   keys('<C-s>')
   wait_for(function() return not chat.current_request and #prompts() == (active_entry and 2 or 1) end)

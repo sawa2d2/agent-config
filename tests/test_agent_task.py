@@ -743,9 +743,15 @@ else:
         self.headless_nvim([('bob', case) for case in ('request-queue', 'request-rapid', 'queue-cli-error', 'queue-submit-error', 'queue-acp-error', 'queue-session-change')])
 
     def test_queue_cancel_recovery(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', case) for case in ('recovery-failed', 'cancel-recovery', 'cancel-normal', 'cancel-insert')])
 
+    def test_execution_release(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
+        self.headless_nvim([('codex', 'execution-release')])
+
     def test_live_input_queue(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('bob', 'live-input')])
 
     def stage_approval_hook(self):
@@ -1054,6 +1060,8 @@ vim.defer_fn(invoke_again, 100)
                 self.assertEqual(methods.count('session/load'), (2 if scenario == 'clear-delegate-success' else int(scenario not in ('new', 'list-failure'))))
                 self.assertEqual(methods.count('authenticate'), (2 if choice == 'codex' else 1) * int(choice in ('bob', 'codex') and scenario in ('login', 'login-failure')))
                 expected_prompts = (1 if scenario == 'recovery-failed' else 2) if scenario in ('recovery-failed', 'cancel-recovery') else (2 if scenario == 'queue-acp-error' else 1) if scenario.startswith('queue-') else 3 if scenario in ('request-queue', 'request-rapid', 'live-input', 'multi-plan', 'multi-plan-dirty') else 2 if scenario == 'tabs' else int(scenario.startswith(('cancel-', 'auto-send', 'input-protection', 'message-boundaries')) or scenario in ('resume', 'reset', 'activity', 'prompt-error'))
+                if scenario == 'execution-release':
+                    expected_prompts = 2
                 if scenario == 'approval':
                     expected_prompts = 9
                 if scenario == 'next-message':
