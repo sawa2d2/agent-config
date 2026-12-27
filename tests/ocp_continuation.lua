@@ -47,10 +47,19 @@ return function(chat, native_notify)
   local function tick()
     if not ticks[1] then return end
     if vim.env.CONTINUATION_CASE and vim.env.CONTINUATION_CASE ~= 'park-planner' then return ticks[1]() end
-    -- Keep injected races and drafts in place through both scheduled reads.
+    -- Keep injected races and drafts in place through the last deferred launch.
+    local launches, ready, yielded = {}, true, true
     local system, pending = vim.system, 0
     vim.system = function(args, opts, callback)
-      if args[3] ~= 'continue' and args[3] ~= 'planners' then return system(args, opts, callback) end
+      local action = args[3]
+      local scan = action == 'planners' and vim.json.decode(opts.stdin).mode == 'tick'
+      if action ~= 'continue' and action ~= 'worker-tick' and not scan then
+        return system(args, opts, callback)
+      end
+      yielded = yielded and ready
+      ready = false
+      vim.schedule(function() ready = true end)
+      table.insert(launches, action == 'continue' and vim.json.decode(opts.stdin).origin or action)
       pending = pending + 1
       return system(args, opts, function(result)
         callback(result)
@@ -58,8 +67,10 @@ return function(chat, native_notify)
       end)
     end
     ticks[1]()
-    vim.schedule(function() vim.system = system end)
-    wait(function() return vim.system == system and pending == 0 end)
+    wait(function() return (stops[1] or vim.tbl_contains(launches, 'worker-tick')) and pending == 0 end)
+    vim.system = system
+    assert(yielded, 'Watcher launched consecutive checks without servicing scheduled input')
+    return launches
   end
   local function settle()
     if vim.env.CONTINUATION_CASE then vim.wait(250, function() return false end, 10); return end
@@ -445,7 +456,12 @@ return function(chat, native_notify)
     native_notify(message, ...)
   end
   for _ = 1, 2 do
-    tick(); settle() -- One plan clock dispatches both conversation callbacks.
+    local launches = tick()
+    settle()
+    local expected = { 'planners', origin, notices.origin(other_chat), 'worker-tick' }
+    table.sort(expected)
+    table.sort(launches)
+    assert(vim.deep_equal(launches, expected), vim.inspect(launches))
     assert(api.nvim_get_current_tabpage() == active_tab and api.nvim_get_current_win() == active_win)
     assert(vim.deep_equal(active_cursor, api.nvim_win_get_cursor(active_win)), 'diagnostics moved cursor')
     assert(vim.api.nvim_get_mode().mode ~= 'r', 'diagnostics blocked input')

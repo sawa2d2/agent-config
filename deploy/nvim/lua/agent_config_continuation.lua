@@ -13,11 +13,7 @@ function M.plan_watch(plan, workspace)
   local state = { callbacks = {}, paused = false, workspace = workspace }
   plans[plan] = state
   local timer = vim.uv.new_timer()
-  function state.tick()
-    local ok, err = pcall(require('agent_config_delegate').scan, 'tick', state)
-    if not ok then vim.notify('Planner scan: ' .. tostring(err), vim.log.levels.ERROR) end
-    if state.paused or not M.enabled() then return end
-    for _, callback in pairs(state.callbacks) do callback() end
+  local function poll_workers()
     if state.polling or state.paused or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
     state.polling = true
     local started, failure = pcall(vim.system, { 'codex-delegate', '--ocp', 'worker-tick' }, { text = true, timeout = 25000,
@@ -38,6 +34,24 @@ function M.plan_watch(plan, workspace)
       state.status = { { state = 'blocked', reason = tostring(failure) } }
       vim.b[plan].agent_config_worker_continuation = state.status
     end
+  end
+  function state.tick()
+    local ok, err = pcall(require('agent_config_delegate').scan, 'tick', state)
+    if not ok then vim.notify('Planner scan: ' .. tostring(err), vim.log.levels.ERROR) end
+    if state.paused or not M.enabled() then return end
+    -- Let Neovim service input between process launches. Chats can close or
+    -- be restored by the scan while this tick is in progress.
+    local targets = vim.tbl_keys(state.callbacks)
+    local index = 1
+    local function advance()
+      if plans[plan] ~= state or state.paused or not M.enabled() then return end
+      if index > #targets then return poll_workers() end
+      local callback = state.callbacks[targets[index]]
+      index = index + 1
+      if callback then callback() end
+      vim.defer_fn(advance, 1)
+    end
+    vim.defer_fn(advance, 1)
   end
   timer:start(30000, 30000, vim.schedule_wrap(state.tick))
   vim.api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, { buffer = plan, once = true, callback = function()
