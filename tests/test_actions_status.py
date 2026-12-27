@@ -1,4 +1,5 @@
 """Noninteractive tmux badge compatibility, using isolated durable state."""
+import fcntl
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 
 import test_action_web
+import delegate_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,7 +67,6 @@ class Status(unittest.TestCase):
 
     def test_empty_and_active_status(self):
         origin = self.add_origin(self.base / 'cockpit-workspace', 'fixture')
-        self.assert_status('')
         self.add_action(origin, 1)
         self.add_action(origin, 2, delivery='pending')
         self.add_action(origin, 3, delivery='sent')
@@ -83,7 +84,73 @@ class Status(unittest.TestCase):
         self.assert_status('● 5\n')
         self.env['COCKPIT_WORKSPACE'] = str(self.base / 'other-workspace')
         self.assert_status('● 5\n')
-        self.assertEqual({p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}, before)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+
+    def action(self, origin, **request):
+        env = dict(self.env)
+        env.pop('PREPARED', None)
+        return json.loads(subprocess.check_output([sys.executable, ROOT/'bin/agent-task', 'action'],
+            input=json.dumps(dict(request, origin=str(origin))), env=env, text=True))
+
+    def test_existing_workspace_and_changes_need_no_history_or_rpc_on_redisplay(self):
+        workspace = self.base / 'cockpit-workspace'
+        origin = self.add_origin(workspace, 'existing')
+        self.add_action(origin, 1)
+        for i in range(493):
+            self.add_origin(workspace, str(i))
+        # A held owner would trigger synchronous discovery in the old command.
+        lock = self.state/'agent-config/cockpit/owner.lock'
+        lock.parent.mkdir(parents=True)
+        owner = lock.open('w')
+        self.addCleanup(owner.close)
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        json.dump(dict(server=str(lock), tmux='socket,1,0', pane='%1'), owner)
+        owner.flush()
+        self.env['PYTHONPATH'] = str(self.base)
+        (self.base/'sitecustomize.py').write_text('''
+import os, sys
+def audit(event, args):
+    if event == 'subprocess.Popen':
+        raise AssertionError('external probe')
+    if os.getenv('PREPARED') and event in ('open', 'os.scandir', 'os.listdir'):
+        path = str(args[0])
+        origins = os.environ['ORIGINS']
+        if (path == origins and event != 'open') or (path.startswith(origins) and '.json' in path):
+            raise AssertionError('conversation read: ' + path)
+sys.addaudithook(audit)
+''')
+        self.assert_status('● 1\n')
+        self.env.update(PREPARED='1', ORIGINS=str(self.origins))
+        self.assert_status('● 1\n')
+        self.assert_status('● 1\n')
+        item = self.action(origin, op='set', title='Verify', category='verification', request='Report')
+        for response in ('I will do it now', 'It worked'):
+            fields = dict(id=item['id'], response=response, response_revision=item.get('response_revision', 0),
+                          expected={k: item.get(k) for k in ('category', 'request', 'candidates', 'reply')})
+            self.action(origin, op='claim', **fields)
+            self.assert_status('● 2\n')
+            item = self.action(origin, op='sent', **fields)
+            self.assert_status('● 2\n' if response == 'I will do it now' else '● 1\n')
+        self.action(origin, op='set', id=item['id'], title='Again', category='verification', request='Retry')
+        self.assert_status('● 2\n')
+        self.action(origin, op='resolve', id=item['id'], resolution='Handled')
+        self.assert_status('● 1\n')
+
+    def test_empty_then_worker_finalized(self):
+        origin = self.add_origin(self.base/'cockpit-workspace', 'worker')
+        self.assert_status('')
+        worker = 'a' * 32
+        ref = Path(str(origin) + '.workers') / (worker + '.json')
+        ref.parent.mkdir()
+        ref.write_text(json.dumps(dict(id=worker, repo=str(self.base))))
+        path = self.base/'.codex-tasks'/ref.name
+        path.parent.mkdir()
+        task = dict(id=worker, ocp_origin=str(origin))
+        delegate_registry.replace(path, task)
+        self.action(origin, op='set', title='Choose', category='decision', request='Pick', worker=worker)
+        self.assert_status('● 1\n')
+        delegate_registry.replace(path, dict(task, finalized={'commit': 'fixture'}))
+        self.assert_status('')
 
     @unittest.skipIf(os.geteuid() == 0, 'Root bypasses directory permissions')
     def test_inaccessible_origins_is_an_error(self):
@@ -144,9 +211,21 @@ class CockpitBadge(test_action_web.Cockpit):
         self.assertEqual(badges(other), ['● 1\n', '● 1\n'])
         self.assertEqual(badges(live_workspace), ['● 1\n', '● 1\n'])
         self.assertEqual(badges(live_workspace, other), ['● 2\n', '● 2\n'])
+        # Disconnect and reconnect without a native answer event.
+        rpc("execute('lua saved_connection = action_web_targets[1].acp_connection; action_web_targets[1].acp_connection = nil')")
+        wait(lambda: badges(live_workspace) == ['', ''])
+        rpc("execute('lua action_web_targets[1].acp_connection = saved_connection')")
+        wait(lambda: badges(live_workspace) == ['● 1\n', '● 1\n'])
         self.assertEqual(submit(prompt, 'candidate', 'CSV'), dict(ok=True))
         action(op='resolve', id=decision['id'], resolution='Handled')
         self.assertEqual(badges(live_workspace, other), ['', ''])
+        # Simulate an abrupt owner exit with an unanswered question on disk.
+        rpc('luaeval(' + json.dumps(
+            "require('codecompanion.interactions.chat.helpers.question_prompt').ask(action_web_targets[1], "
+            "{index=1,total=1,question={question='Again?'},callback=function() end})") + ')')
+        self.assertEqual(badges(live_workspace), ['● 1\n', '● 1\n'])
+        Path(env['AGENT_CONFIG_COCKPIT_LOCK']).unlink()
+        self.assertEqual(badges(live_workspace), ['', ''])
 
 
 if __name__ == '__main__':

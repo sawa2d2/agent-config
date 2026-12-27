@@ -3,6 +3,7 @@
 local M = {}
 local api = vim.api
 local pending = {}
+local publish
 
 local function current(item)
   local chat, connection = item.chat, item.connection
@@ -50,6 +51,7 @@ local function register(chat, title, offered, include_line)
   item.id = vim.fn.sha256(vim.v.servername .. ':' .. vim.fn.getpid() .. ':' .. tostring(vim.uv.hrtime()))
   item.origin = require('agent_config_progress').origin(chat)
   pending[chat.bufnr] = item
+  publish()
   require('agent_config_actions').refresh()
 end
 
@@ -107,11 +109,18 @@ function M.install()
     callback = function(ev)
       if ev.data and pending[ev.data.bufnr] then
         pending[ev.data.bufnr] = nil
+        publish()
         require('agent_config_actions').refresh()
       end
     end,
   })
-  api.nvim_create_autocmd('BufWipeout', { callback = function(ev) pending[ev.buf] = nil end })
+  api.nvim_create_autocmd('BufWipeout', { callback = function(ev)
+    if pending[ev.buf] then
+      pending[ev.buf] = nil
+      vim.schedule(publish)
+    end
+  end })
+  publish()
 end
 
 local function context(item)
@@ -160,6 +169,36 @@ function M.shared(workspace, origins)
     end
   end
   return rows
+end
+
+-- A zero count also identifies a second editor for the same workspace.
+local last_count, checking
+publish = function()
+  local lock = vim.env.AGENT_CONFIG_COCKPIT_LOCK
+  if not lock or not vim.env.TMUX then return end
+  local workspace = vim.uv.fs_realpath(vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE)
+  local origins = require('agent_config_progress').directory()
+  local count = #M.shared(workspace, origins)
+  -- Cancellation, remapping and ACP disconnects need not emit a finish event.
+  if next(pending) and not checking then
+    checking = vim.defer_fn(function()
+      checking = nil
+      publish()
+    end, 500)
+  end
+  if count == last_count then return end
+  local directory = vim.fs.dirname(lock) .. '/prompts/' .. vim.fn.sha256(workspace)
+  local path = directory .. '/' .. vim.fs.basename(lock)
+  local temporary = path .. '.' .. vim.fn.getpid()
+  local record = { server = vim.v.servername, inode = assert(vim.uv.fs_stat(vim.v.servername)).ino,
+    tmux = vim.env.TMUX, pane = vim.env.TMUX_PANE, origins = origins, count = count }
+  vim.fn.mkdir(directory, 'p', 448)
+  assert(vim.fn.writefile({ vim.json.encode(record) }, temporary, 'b') == 0)
+  assert(vim.uv.fs_rename(temporary, path))
+  if not last_count then
+    api.nvim_create_autocmd('VimLeavePre', { callback = function() vim.fn.delete(path) end })
+  end
+  last_count = count
 end
 
 -- Capture the native custom-answer continuation so both clients finish the

@@ -441,12 +441,12 @@ def edit(no_llm=False, web=None, improve=None):
             thread = threading.Thread(target=host.serve_forever, daemon=True)
             thread.start()
             try:
-                return open_editor(home, note, server, no_llm)
+                return open_editor(home, note, server, owner.name, no_llm)
             finally:
                 host.shutdown()
                 host.server_close()
                 thread.join()
-        return open_editor(home, note, server, no_llm, improve)
+        return open_editor(home, note, server, owner.name, no_llm, improve)
 
 
 def plan_server(note):
@@ -537,9 +537,10 @@ def existing_pane(running, session=None):
     return 0
 
 
-def open_editor(home, note, server, no_llm=False, improve=None):
+def open_editor(home, note, server, owner_lock, no_llm=False, improve=None):
     cli = Path(__file__).resolve().parent.parent / "bin/agent-task"
     env = dict(os.environ, AGENT_CONFIG_DELEGATE_WORKSPACE=str(home),
+               AGENT_CONFIG_COCKPIT_LOCK=owner_lock,
                AGENT_CONFIG_DELEGATE_RUNTIME=str(cli.parent.parent / "deploy/nvim"),
                AGENT_CONFIG_NO_LLM="1" if no_llm else "0")
     if not no_llm:

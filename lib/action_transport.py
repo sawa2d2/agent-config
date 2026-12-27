@@ -15,16 +15,11 @@ def clean(value):
     return ' '.join(str(value).split()).translate({n: None for n in range(32)})
 
 
-def visible(item):
-    return item.get('delivery') != 'sent' or (
-        item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))
-
-
 def listing(args, include_sent=False, include_prompts=False):
     items = cockpit_actions.command(dict(op='list', directory=args.origins, workspace=args.workspace))
     if include_prompts:
         items.extend(live_prompts(args))
-    return [item for item in items if include_sent or visible(item)]
+    return [item for item in items if include_sent or cockpit_actions.visible(item)]
 
 
 def live_prompts(args):
@@ -36,9 +31,37 @@ def live_prompts(args):
         return []
 
 
+def prompt_count(state, origins, workspace):
+    """Only a unique, still-held editor lease can contribute native prompts."""
+    directory = state / 'agent-config/cockpit'
+    published = directory / 'prompts' / cockpit_actions.workspace_key(workspace)
+    counts = []
+    for path in published.glob('*.lock'):
+        lock = directory / path.name
+        try:
+            if lock.is_symlink() or lock.stat().st_uid != os.getuid():
+                continue
+            with lock.open() as stream:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    try:
+                        owner = json.load(stream)
+                    except json.JSONDecodeError:
+                        continue  # A replacement owner is starting.
+                    snapshot = cockpit_actions.read(path)
+                    if any(owner.get(k) != snapshot[k] for k in ('server', 'tmux', 'pane')):
+                        continue
+                    socket = Path(owner['server']).stat()
+                    if socket.st_uid == os.getuid() and socket.st_ino == snapshot['inode']:
+                        counts.append(snapshot['count'] if snapshot['origins'] == str(origins) else 0)
+        except FileNotFoundError:
+            continue  # Editor exited during the read.
+    return counts[0] if len(counts) == 1 else 0
+
+
 def status():
     """Print the legacy tmux badge without opening any action interface."""
-    from types import SimpleNamespace
     workspaces = set()
     for entry in os.environ.get('AGENT_CONFIG_ACTIONS_WORKSPACES', '').split(os.pathsep):
         if entry:
@@ -52,22 +75,8 @@ def status():
     app = os.environ.get('NVIM_APPNAME') or 'nvim'
     origins = Path(os.environ.get('AGENT_CONFIG_OCP_ORIGINS') or
                    state / app / 'agent-config/cockpit/origins').expanduser().resolve()
-    try:
-        # Unlike glob, scandir reports inaccessible directories. Only an unused
-        # host's absent origins directory means there is nothing to display.
-        with os.scandir(origins) as entries:
-            paths = [Path(entry.path) for entry in entries if entry.name.endswith('.json')]
-    except FileNotFoundError:
-        return 0
-    count = 0
-    for path in paths:
-        if cockpit_actions.read(path)['workspace'] not in workspaces:
-            continue
-        items = cockpit_actions.command(dict(op='list', origin=str(path)))
-        count += sum(visible(item) for item in items)
-    for workspace in workspaces:
-        args = SimpleNamespace(origins=str(origins), workspace=workspace)
-        count += sum(visible(item) for item in live_prompts(args))
+    count = sum(cockpit_actions.badge_count(origins, workspace) +
+                prompt_count(state, origins, workspace) for workspace in workspaces)
     if count:
         print(f'● {count}')
     return 0

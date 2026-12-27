@@ -103,6 +103,7 @@ class Cockpit(unittest.TestCase):
                        TASK_ROOT=str(ROOT), TASK_BASE=temporary, TASK_REPO=temporary, TASK_LOG=str(base/'sent'),
                        AGENT_CONFIG_DELEGATE_WORKSPACE=str(workspace), AGENT_CONFIG_ACP_PLANNER_MODEL='codex',
                        AGENT_CONFIG_OCP_ORIGINS=str(origins), ACP_SCENARIO='actions',
+                       AGENT_CONFIG_COCKPIT_LOCK=str(state/'agent-config/cockpit/web.lock'),
                        CODECOMPANION_RUNTIME=str(PLUGIN), PLENARY_RUNTIME=str(PLUGIN.parent/'plenary-nvim'),
                        AGENT_APPROVAL_DIR=str(base/'approvals'),
                        PATH=str(binary)+os.pathsep+str(ROOT/'bin')+os.pathsep+os.environ['PATH'])
@@ -111,7 +112,7 @@ class Cockpit(unittest.TestCase):
             socket = str(base / 'tmux')
             def tmux(*args):
                 return subprocess.check_output(['tmux', '-S', socket, *args], text=True).strip()
-            tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'web', '-x', '160', '-y', '50')
+            tmux('-f', '/dev/null', 'new-session', '-d', '-c', str(workspace), '-s', 'web', '-x', '160', '-y', '50')
             cleanup.callback(subprocess.run, ['tmux', '-S', socket, 'kill-server'], capture_output=True)
             pane = tmux('display-message', '-p', '#{pane_id}')
             server_pid = tmux('display-message', '-p', '#{pid}')

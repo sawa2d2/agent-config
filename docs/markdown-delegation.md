@@ -998,8 +998,13 @@ total visible Action Required count for the workspaces listed in
 `AGENT_CONFIG_ACTIONS_WORKSPACES`. Set it in the badge command's environment
 to colon-separated absolute paths, for example
 `AGENT_CONFIG_ACTIONS_WORKSPACES=/work/a:/work/b`. Each workspace counts once,
-including durable entries and live prompts from its connected cockpit. An unset
-or empty list, or a total count of zero, produces no output. The interactive `actions` command has been removed.
+including durable entries and live prompts from its connected cockpit.
+The first badge read imports existing actions once per workspace. Subsequent
+reads use saved counts updated by action writes and Worker finalization.
+The editor publishes native prompt counts while it owns the cockpit lock.
+Restart an already running editor after upgrading to enable prompt publication.
+An unset or empty list, or a total count of zero, produces no output.
+The interactive `actions` command has been removed.
 Existing user tmux configuration is not modified automatically.
 
 The dotfiles tmux **prefix+a** entry point opens its Action Required fzf picker.

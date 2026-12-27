@@ -1,6 +1,7 @@
 """Explicit user-action records beside the existing exact conversation origins."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,6 +90,82 @@ def worker(name, task_id, *, discovery=False):
     if ref['id'] != task_id or task['id'] != task_id or task.get('ocp_origin') != name:
         raise ValueError('Worker origin association changed')
     return task
+
+
+def visible(item):
+    return item.get('delivery') != 'sent' or (
+        item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))
+
+
+def open_actions(name):
+    for entry in sorted(Path(name + '.actions').glob('*.json')):
+        item = read(entry)
+        if item['origin'] != name:
+            raise ValueError('Action origin association changed')
+        if item['status'] == 'open' and not (item.get('worker') and worker(name, item['worker']).get('finalized')):
+            yield entry, item
+
+
+def workspace_key(workspace):
+    return hashlib.sha256(workspace.encode()).hexdigest()
+
+
+def count_origin(counts, path):
+    count = sum(visible(item) for _, item in open_actions(str(path)))
+    if count:
+        counts[path.name] = count
+    else:
+        counts.pop(path.name, None)
+
+
+@contextmanager
+def badge_lock(origins):
+    # Serialize initial import and changes across independent conversation locks.
+    fd = os.open(origins, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def badge_count(origins, workspace):
+    path = origins / ('.badge-' + workspace_key(workspace))
+    try:
+        return sum(read(path).values())
+    except FileNotFoundError:
+        if not origins.exists():
+            return 0
+    with badge_lock(origins):
+        if path.exists():
+            return sum(read(path).values())
+        # Import pre-existing workspaces once, without window or editor discovery.
+        counts = {}
+        with os.scandir(origins) as entries:
+            for entry in entries:
+                if entry.name.endswith('.json') and read(Path(entry.path))['workspace'] == workspace:
+                    count_origin(counts, Path(entry.path))
+        save(path, counts)
+        return sum(counts.values())
+
+
+@contextmanager
+def badge_change(name):
+    if not Path(name).is_file():
+        yield
+        return
+    origin_path = Path(name)
+    with badge_lock(origin_path.parent):
+        path = origin_path.parent / ('.badge-' + workspace_key(read(origin_path)['workspace']))
+        if not path.exists():
+            yield
+            return
+        counts = read(path)
+        # A crash between the source and badge writes forces a fresh import.
+        path.unlink()
+        yield
+        count_origin(counts, origin_path)
+        save(path, counts)
 
 
 def window(name, task_id):
@@ -248,28 +325,23 @@ def command(request):
                             items.append(dict(category='notice', id=event['id'], worker=task['id'],
                                               branch=task['branch'], report=worker_notifications.notification_report(task, event),
                                               origin=name, destination=identity))
-            for entry in sorted(Path(name + '.actions').glob('*.json')):
-                item = read(entry)
-                if item['origin'] != name:
-                    raise ValueError('Action origin association changed')
-                if (item['status'] == 'open' and not (item.get('worker')
-                        and worker(name, item['worker']).get('finalized'))):
-                    if item.get('integration'):
-                        import parallel_integration
-                        try:
-                            current = parallel_integration.verification_current(name, item['integration'])
-                        except (ValueError, KeyError, OSError, TypeError):
-                            current = False
-                        if not current:
-                            item['request'] = 'STALE — do not perform this verification. ' + item['request']
-                    item.setdefault('created_at', entry.stat().st_mtime)
-                    item['destination'] = identity
-                    if item.get('worker'):
-                        task = worker(name, item['worker'])
-                        if worker_execution.transferred(task):
-                            item['execution'] = task['execution']
-                    item['window'] = window(name, item['worker']) if item.get('worker') else None
-                    items.append(item)
+            for entry, item in open_actions(name):
+                if item.get('integration'):
+                    import parallel_integration
+                    try:
+                        current = parallel_integration.verification_current(name, item['integration'])
+                    except (ValueError, KeyError, OSError, TypeError):
+                        current = False
+                    if not current:
+                        item['request'] = 'STALE — do not perform this verification. ' + item['request']
+                item.setdefault('created_at', entry.stat().st_mtime)
+                item['destination'] = identity
+                if item.get('worker'):
+                    task = worker(name, item['worker'])
+                    if worker_execution.transferred(task):
+                        item['execution'] = task['execution']
+                item['window'] = window(name, item['worker']) if item.get('worker') else None
+                items.append(item)
         return items
     if op in ('jump', 'navigate'):
         if op == 'navigate' and (set(request) != {'op', 'origin', 'id'} or not request['origin']):
@@ -469,7 +541,8 @@ def command(request):
                 record['response_revision'] = previous['response_revision']
             if worker_id:
                 record['worker'] = worker_id
-        save(path, record)
+        with badge_change(name):
+            save(path, record)
         if direct:
             content = request.get('response')
             if content is not None:
@@ -481,5 +554,6 @@ def command(request):
             # it; neither a second key nor a timer may replay uncertain input.
             worker_execution.send(task, content)
             record['delivery'] = 'sent'
-            save(path, record)
+            with badge_change(name):
+                save(path, record)
         return record
