@@ -230,6 +230,26 @@ function M.attach(chat)
     group = group, buffer = buffer, callback = restore,
   })
 
+  -- Avoid highlighting the whole conversation on each keystroke.
+  local paused = false
+  api.nvim_create_autocmd('InsertEnter', {
+    group = group, buffer = buffer, callback = function()
+      local highlighter = vim.treesitter.highlighter.active[buffer]
+      if highlighter and highlighter.tree:lang() == 'markdown' then
+        vim.treesitter.stop(buffer)
+        paused = true
+      end
+    end,
+  })
+  api.nvim_create_autocmd('InsertLeave', {
+    group = group, buffer = buffer, callback = function()
+      if paused then
+        paused = false
+        vim.treesitter.start(buffer, 'markdown')
+      end
+    end,
+  })
+
   -- Only these synchronous CodeCompanion mutation boundaries may replace
   -- history. Nesting is intentional: ready/clear/submit call render methods.
   local function wrap(object, name, input_boundary)

@@ -9,6 +9,7 @@ local chat = assert(require('codecompanion.interactions.chat').new({
   adapter = 'copilot', buffer_context = require('codecompanion.utils.context').get(0),
 }))
 local input = dofile(vim.env.OCP_INPUT_LUA or 'deploy/nvim/lua/agent_config_input.lua')
+chat._cockpit = {}
 input.attach(chat)
 api.nvim_win_set_buf(0, chat.bufnr)
 vim.bo[chat.bufnr].filetype = 'markdown'
@@ -60,3 +61,29 @@ api.nvim_buf_set_lines(chat.bufnr, chat.header_line, -1, false, { 'Next draft �
 assert(input.message(chat).content == 'Next draft 日本語', 'Keep the input reader working')
 class._edit = edit
 print('PASS: full replay avoids obsolete tree copies; text, parsing, highlight and draft preserved')
+
+local function type_text(buffer, expect_highlight)
+  local active = vim.treesitter.highlighter.active
+  local during
+  vim.keymap.set('i', '<F12>', function() during = active[buffer] ~= nil end, { buffer = buffer })
+  api.nvim_feedkeys(api.nvim_replace_termcodes('A入力<F12><Esc>', true, false, true), 'xt', false)
+  vim.keymap.del('i', '<F12>', { buffer = buffer })
+  assert(during == expect_highlight, 'Unexpected insert-mode highlighting')
+end
+
+api.nvim_win_set_cursor(0, { api.nvim_buf_line_count(chat.bufnr), 0 })
+type_text(chat.bufnr, false)
+assert(vim.treesitter.highlighter.active[chat.bufnr].tree:lang() == 'markdown')
+assert(input.message(chat).content == 'Next draft 日本語入力')
+vim.treesitter.stop(chat.bufnr)
+type_text(chat.bufnr, false)
+assert(not vim.treesitter.highlighter.active[chat.bufnr], 'Keep disabled highlighting off')
+
+vim.cmd('enew')
+local normal = api.nvim_get_current_buf()
+vim.bo[normal].filetype = 'markdown'
+vim.treesitter.start(normal, 'markdown')
+local original = vim.treesitter.highlighter.active[normal]
+type_text(normal, true)
+assert(vim.treesitter.highlighter.active[normal] == original)
+print('PASS: only active cockpit Markdown highlighting pauses during input')
