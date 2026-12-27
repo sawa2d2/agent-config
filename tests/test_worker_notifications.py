@@ -545,6 +545,12 @@ class Notifications(unittest.TestCase):
     def test_closed_notification(self):
         self.continuation_queue('worker_notifications_nvim.lua', 'closed-notify', '0')
 
+    def test_background_planner_scans(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'closed-scan')
+
+    def test_pending_start_with_continuation_disabled(self):
+        self.continuation_queue('worker_notifications_nvim.lua', 'closed-start', '0')
+
     def test_closed_owner(self):
         self.continuation_queue('worker_notifications_nvim.lua', 'closed')
 
@@ -593,7 +599,7 @@ class Notifications(unittest.TestCase):
             env['CONTINUATION_CASE'] = case
         result = subprocess.run(['nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-l',
                                  str(ROOT/'tests'/script)], cwd=self.workspace,
-                                env=env, text=True, capture_output=True, timeout=200 if case == 'repeat' else 120)
+                                env=env, text=True, capture_output=True, timeout=520 if case == 'repeat' else 120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_report_delivery_restart(self):

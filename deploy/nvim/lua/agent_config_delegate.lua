@@ -1082,7 +1082,7 @@ local function update_planner_title(target, row)
 end
 
 -- Discover closed owners without creating an ACP session for each ledger entry.
-local function planner_rows(mode, callback)
+local function planner_rows(mode, callback, done)
   local rows, paths = {}, {}
   for _, item in ipairs(require('agent_config_planner_state').entries(workspace)) do
     local id, path = item.identity, item.origin
@@ -1122,8 +1122,11 @@ local function planner_rows(mode, callback)
   local args = { 'codex-delegate', '--ocp', 'planners' }
   local opts = { text = true, stdin = vim.json.encode({ origins = paths, editor_pid = vim.fn.getpid(),
     mode = mode }) }
-  if mode == 'pick' then receive(vim.system(args, opts):wait())
-  else vim.system(args, opts, vim.schedule_wrap(receive)) end
+  if mode == 'pick' then return receive(vim.system(args, opts):wait()) end
+  vim.system(args, opts, vim.schedule_wrap(function(result)
+    done(pcall(receive, result))
+  end))
+  return true
 end
 
 local function open_row(row)
@@ -1144,17 +1147,32 @@ function M.pick()
   end)
 end
 
-function M.scan(mode, clock)
-  if not plan_buffer or not workspace or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
-  if mode == 'notify' and clock ~= default_chat then return end
-  planner_rows(mode, function(rows)
+local scanning, pending
+local function run_scan()
+  local request = pending
+  pending = nil
+  if not vim.api.nvim_buf_is_loaded(plan_buffer) or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
+  -- Both full scans include notifications, but startup also restores chats
+  -- when continuation is disabled. Keep that intent alongside a pending tick.
+  local clock = request.tick
+  local mode = clock and 'tick' or request.start and 'start' or 'notify'
+  if mode == 'notify' and request.notify ~= default_chat then return end
+  scanning = true
+  local function done(ok, err)
+    scanning = false
+    if not ok then notify('Planner scan: ' .. tostring(err)) end
+    if pending then run_scan() end
+  end
+  local ok, started = pcall(planner_rows, mode, function(rows)
     if not vim.api.nvim_buf_is_loaded(plan_buffer) then return end
     local window = vim.api.nvim_get_current_win()
     for _, row in ipairs(rows) do
       local target = origin_chat(row.identity)
       local resume = row.actionable and mode == 'tick' and not clock.paused
         and require('agent_config_continuation').enabled()
-      if not target and (row.notification or resume or (mode == 'start' and (row.actionable or (row.running and not require('agent_config_continuation').enabled())))) then
+      local restore = request.start and (row.actionable or
+        (row.running and not require('agent_config_continuation').enabled()))
+      if not target and (row.notification or resume or restore) then
         if require('agent_config_planner_state').lookup(row.identity) == 'active' then
           target = open_row(row)
           if target and resume then
@@ -1191,7 +1209,16 @@ function M.scan(mode, clock)
       end
     end
     vim.cmd('redrawtabline')
-  end)
+  end, done)
+  if not ok or not started then done(ok, started) end
+end
+
+function M.scan(mode, clock)
+  if not plan_buffer or not workspace or vim.env.AGENT_CONFIG_NO_LLM == '1' then return end
+  if mode == 'notify' and clock ~= default_chat then return end
+  pending = pending or {}
+  pending[mode] = clock or true
+  if not scanning then run_scan() end
 end
 
 function M.start()

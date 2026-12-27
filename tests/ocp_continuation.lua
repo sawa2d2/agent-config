@@ -44,8 +44,27 @@ return function(chat, native_notify)
   json(origin .. '.workers/' .. worker .. '.json', { id = worker, repo = vim.env.TASK_REPO })
   save()
   local function wait(test) assert(vim.wait(5000, test, 10), 'continuation timeout') end
-  local function tick() if ticks[1] then ticks[1]() end end
-  local function settle() vim.wait(250, function() return false end, 10) end
+  local function tick()
+    if not ticks[1] then return end
+    if vim.env.CONTINUATION_CASE and vim.env.CONTINUATION_CASE ~= 'park-planner' then return ticks[1]() end
+    -- Keep injected races and drafts in place through both scheduled reads.
+    local system, pending = vim.system, 0
+    vim.system = function(args, opts, callback)
+      if args[3] ~= 'continue' and args[3] ~= 'planners' then return system(args, opts, callback) end
+      pending = pending + 1
+      return system(args, opts, function(result)
+        callback(result)
+        vim.schedule(function() pending = pending - 1 end)
+      end)
+    end
+    ticks[1]()
+    vim.schedule(function() vim.system = system end)
+    wait(function() return vim.system == system and pending == 0 end)
+  end
+  local function settle()
+    if vim.env.CONTINUATION_CASE then vim.wait(250, function() return false end, 10); return end
+    wait(function() return not chat._cockpit.queue_timer end)
+  end
   local original_session = chat.acp_connection.session_id
   local function prompts()
     local count = 0
@@ -87,6 +106,13 @@ return function(chat, native_notify)
       return
     end
     if vim.env.CONTINUATION_CASE:match('^closed') then
+      local release
+      local startup = vim.env.CONTINUATION_CASE == 'closed-start'
+      if startup or vim.env.CONTINUATION_CASE == 'closed-scan' then
+        data.task_description = 'Current title'
+        save()
+        release = dofile(vim.env.TASK_ROOT .. '/tests/ocp_planner_scans.lua')(chat, origin, tick, startup)
+      end
       data.finalized = { commit = string.rep('f', 40) }; save()
       local identity = vim.json.decode(vim.fn.readfile(origin)[1])
       identity.session = 'previous'
@@ -111,9 +137,21 @@ return function(chat, native_notify)
       end
       other.notifications = {}
       json(record, other)
-      json(file .. '.actions/.questions', { [id] = { id = id, origin = file, text = 'Check',
-        actor = 'coordinator', state = 'pending', reason = 'Unanswered', delivery = 'delivered' } })
-      tick()
+      if not startup then
+        json(file .. '.actions/.questions', { [id] = { id = id, origin = file, text = 'Check',
+          actor = 'coordinator', state = 'pending', reason = 'Unanswered', delivery = 'delivered' } })
+      end
+      if release then release(file) else tick() end
+      if startup then
+        wait(function()
+          for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
+            local event = vim.json.decode(line)
+            if event.method == 'session/load' and event.params.sessionId == identity.session then return true end
+          end
+        end)
+        assert(prompts() == 0 and api.nvim_get_current_tabpage() == chat._cockpit.tab)
+        return
+      end
       wait(function() return prompts() == 1 end)
       assert(api.nvim_get_current_tabpage() == chat._cockpit.tab)
       local owner = require('agent_config_delegate').focus_origin(identity)
@@ -365,8 +403,16 @@ return function(chat, native_notify)
   hold_enqueue = false
   tick()
   wait(function() return prompts() == 3 and not chat.current_request and #chat._cockpit.queue == 0 end)
+  -- If parking disconnected the session before the snapshot arrived, the
+  -- watcher discards that read. The next poll must refresh the parked tab.
+  local function refresh()
+    local before = chat._cockpit.continuation
+    tick(); settle()
+    if chat._cockpit.parked and chat._cockpit.continuation == before then tick(); settle() end
+    assert(chat._cockpit.continuation ~= before, 'stale continuation status')
+  end
   data.finalized = { commit = string.rep('f', 40) }; save()
-  tick(); settle()
+  refresh()
   assert(prompts() == 3, 'completed woke')
   assert(chat._cockpit.recovered_workers == 1, 'finalized worker retained in live presentation')
   assert(chat._cockpit.continuation.reason:find('Finalized:', 1, true))
@@ -374,7 +420,7 @@ return function(chat, native_notify)
   local task = string.rep('c', 32)
   local record = vim.env.XDG_STATE_HOME .. '/agent-config/plan-tasks/' .. task .. '.json'
   json(record, { id = task })
-  tick(); settle()
+  refresh()
   assert(prompts() == 3 and #chat._cockpit.queue == 0, 'ownerless work executed')
   assert(chat._cockpit.continuation.state == 'blocked', 'ownerless work silently idle')
   assert(chat._cockpit.continuation.reason:find('No continuation owner', 1, true))
@@ -550,7 +596,7 @@ return function(chat, native_notify)
       request = 'Which existing plan should the second tab attach to?' }) }):wait()
   assert(details.code == 0, details.stderr)
   question_update('blocked', 'user', 'Awaiting requested details', { vim.json.decode(details.stdout).id })
-  tick(); settle()
+  refresh()
   assert(prompts() == 7 and chat._cockpit.continuation.state == 'blocked')
   local cockpit = require('agent_config_delegate')
   assert(not cockpit.tabline():find('Continue', 1, true))

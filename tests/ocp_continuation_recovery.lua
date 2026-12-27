@@ -112,14 +112,17 @@ return function(f)
   if case == 'repeat' then
     -- Run the watcher autonomously on a shortened test clock. No per-turn input.
     local clock = vim.uv.new_timer()
-    clock:start(500, 500, vim.schedule_wrap(function()
+    -- Leave time for the dummy turn and its release between automatic polls.
+    clock:start(2000, 2000, vim.schedule_wrap(function()
       if f.prompts() < count then f.tick() end
     end))
-    local completed = vim.wait(180000, function()
+    -- Allow the same five seconds per turn as the individual recovery cases.
+    local completed = vim.wait(count * 5000, function()
       return f.prompts() == count and not chat.current_request and #chat._cockpit.queue == 0
     end, 100)
     clock:stop(); clock:close()
-    assert(completed, 'Automatic retriggers completed: ' .. f.prompts() .. '/' .. count)
+    assert(completed, 'Automatic retriggers completed: ' .. f.prompts() .. '/' .. count ..
+      ' ' .. vim.inspect(chat._cockpit.continuation))
   else
     for expected = (case == 'finished' or case == 'crash') and 2 or 1, count do
       f.tick()
