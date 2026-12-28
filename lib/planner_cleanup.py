@@ -33,7 +33,7 @@ def origins_directory():
 
 
 def origin_path(identity):
-    key = json.dumps([identity['workspace'], identity['adapter'], identity['session']], separators=(',', ':'))
+    key = json.dumps([identity['workspace'], identity['adapter'], identity['session']], ensure_ascii=False, separators=(',', ':'))
     return origins_directory() / (hashlib.sha256(key.encode()).hexdigest() + '.json')
 
 

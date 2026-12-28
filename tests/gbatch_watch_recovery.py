@@ -1,7 +1,11 @@
 """Real local gbatch-watch conflict and exact Planner continuation checks."""
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import signal
 import subprocess
 import time
@@ -147,9 +151,95 @@ class Recovery(unittest.TestCase):
             self.assertEqual(send.call_args.args[0][:-1], [ROOT/'bin/agent-send', '--window', '@7',
                              '--origin', owner, '--revise-worker', worker_id, '--'])
 
+    def planner(self, workspace, session, state='active'):
+        ledger = workspace/'planner-ledger.json'
+        data = json.loads(ledger.read_text()) if ledger.exists() else dict(workspace=str(workspace), planners=[])
+        data['planners'].append(dict(adapter='codex', session=session, state=state))
+        ledger.write_text(json.dumps(data))
+        identity = dict(workspace=str(workspace), adapter='codex', session=session)
+        directory = Path(self.env['XDG_STATE_HOME'])/'nvim/agent-config/cockpit/origins'
+        directory.mkdir(parents=True, exist_ok=True)
+        key = json.dumps(list(identity.values()), ensure_ascii=False, separators=(',', ':'))
+        path = directory/(hashlib.sha256(key.encode()).hexdigest() + '.json')
+        path.write_text(json.dumps(identity))
+        return path
+
+    def test_watch_selection(self):
+        self.env.pop('AGENT_CONFIG_OCP_ORIGINS', None)
+        self.env.pop('TMUX', None)
+        self.script('git-seen', """
+import time
+print(json.dumps([sys.argv[1:], os.getcwd(), os.environ['AGENT_CONFIG_SEEN_ORIGIN']]), flush=True)
+time.sleep(10)
+""")
+        def run(*args, expected=None, choice=None, error=None):
+            with contextlib.ExitStack() as stack:
+                stdin = subprocess.DEVNULL
+                if choice:
+                    master, stdin = pty.openpty()
+                    stack.callback(os.close, master)
+                    stack.callback(os.close, stdin)
+                    os.write(master, (choice + '\n').encode())
+                with subprocess.Popen([ROOT/'bin/agent-seen-watch', *args], cwd=self.repo/'docs',
+                                      env=self.env, stdin=stdin, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as child:
+                    try:
+                        if error:
+                            output, reason = child.communicate(timeout=5)
+                            self.assertNotEqual(child.returncode, 0)
+                            self.assertEqual(output, '')
+                            self.assertIn(error, reason)
+                            return
+                        self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                        line = child.stdout.readline()
+                        if not line:
+                            self.fail(child.stderr.read())
+                        self.assertEqual(json.loads(line), [['watch'], str(self.repo), str(expected)])
+                        child.send_signal(signal.SIGINT)
+                        self.assertEqual(child.wait(timeout=5), 130)
+                        if choice:
+                            menu = child.stderr.read()
+                            self.assertIn('first', menu)
+                            self.assertIn('second', menu)
+                    finally:
+                        if child.poll() is None:
+                            child.terminate()
+
+        first = self.planner(self.workspace, 'first')
+        run(expected=first)
+        other = self.base/'別 workspace'
+        other.mkdir()
+        self.planner(other, 'done', 'done')
+        retired = self.planner(other, 'retired')
+        actions = Path(str(retired) + '.actions')
+        actions.mkdir()
+        (actions/'.handoff').write_text(json.dumps(dict(phase='active')))
+        run('--workspace', other, error='No eligible Planner')
+        mismatch = self.planner(other, 'mismatch')
+        mismatch.write_text(first.read_text())
+        selected = self.planner(other, 'another')
+        run('--workspace', other, expected=selected)
+        second = self.planner(self.workspace, 'second')
+        run(error='Multiple eligible Planners')
+        run(choice='0', error='Invalid Planner selection')
+        run(choice='2', expected=second)
+        thread = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        inherited = self.planner(self.workspace, thread)
+        self.env.update(AGENT_CONFIG_OCP_ORIGINS=str(inherited.parent), CODEX_THREAD_ID=thread,
+                        AGENT_CONFIG_OCP_ADAPTER='codex', AGENT_CONFIG_OCP_WORKSPACE=str(self.workspace))
+        run('--workspace', other, expected=inherited)
+        run('--origin', first, '--workspace', other, '--worker', 'a'*32, expected=first)
+        self.env.pop('CODEX_THREAD_ID')
+        run('--workspace', other, error='no exact Codex conversation identity')
+        self.env.pop('AGENT_CONFIG_OCP_ORIGINS')
+        self.env.pop('AGENT_CONFIG_DELEGATE_WORKSPACE')
+        run(error='Specify --workspace')
+
     def test_foreground_watch(self):
         self.fixture()
-        owner, _ = self.owners()
+        self.env.pop('AGENT_CONFIG_OCP_ORIGINS', None)
+        self.env.pop('TMUX', None)
+        self.planner(self.workspace, 'owner')
         remote = self.base/'remote.git'
         self.git('init', '--bare', str(remote))
         self.git('remote', 'add', 'origin', str(remote))
@@ -160,7 +250,7 @@ class Recovery(unittest.TestCase):
         record.write_text('later\n')
         log = self.base/'watch.log'
         evidence = self.repo/'.git/git-seen-conflict'
-        command = [ROOT/'bin/agent-seen-watch', '--origin', owner]
+        command = [ROOT/'bin/agent-seen-watch']
 
         def wait_for(test):
             for _ in range(250):

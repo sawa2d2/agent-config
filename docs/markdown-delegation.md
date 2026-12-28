@@ -2170,14 +2170,25 @@ commit, operation and expected result. A changed head or dirty worker or
 integration worktree marks that Verify stale and prevents submission as current. Do not create a Verify
 for automated checks. No temporary integration branch is pushed or merged.
 
-For continuous publication to `origin/seen`, run this foreground command
-from any worktree of the authorized repository in the Worker's tmux server:
+For continuous publication to `origin/seen`, run `agent-seen-watch` in the
+foreground from any worktree of the authorized repository. The current
+directory determines the Git repository. The workspace selects the Planner.
 
 ```sh
+agent-seen-watch
+agent-seen-watch --workspace /path/to/cockpit-workspace
 agent-seen-watch --origin /exact/owning/origin.json --worker "$authorized_worker_id"
 ```
 
-The exact cockpit origin can also be inherited. Supply only previously
+An explicit `--origin` takes priority over an inherited exact cockpit origin.
+Without either, supply `--workspace PATH` or set `AGENT_CONFIG_DELEGATE_WORKSPACE`.
+The command-line workspace takes precedence over the environment. It starts
+automatically for one active Planner with a matching origin and current
+ownership. For multiple eligible Planners, select a number at the terminal
+or supply `--origin` for noninteractive use. With no eligible Planner or an
+ambiguous noninteractive choice, it exits before starting Git publication.
+
+For scoped repairs, run in the Worker's tmux server and supply only previously
 authorized repair Workers. Repeat `--worker` for separate assignments.
 The command runs `git seen watch` and rechecks the ordered primary list
 and local tips after a conflict. It sends one scoped `agent-send` correction

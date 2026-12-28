@@ -15,6 +15,7 @@ import cockpit_actions
 import delegate_registry
 import gbatch_watch
 import orchestrator_handoff
+import planner_cleanup
 import worker_execution
 
 
@@ -108,12 +109,55 @@ def watch(root, origin, ids):
         time.sleep(3)
 
 
+def watch_origin(args):
+    if args.origin or os.environ.get('AGENT_CONFIG_OCP_ORIGINS'):
+        return cockpit_actions.origin(vars(args))
+
+    if not args.workspace:
+        raise ValueError('Specify --workspace PATH, set AGENT_CONFIG_DELEGATE_WORKSPACE or supply --origin')
+    workspace = Path(args.workspace).expanduser().resolve()
+    _, ledger = planner_cleanup.read_ledger(workspace)
+    candidates = []
+    for item in ledger['planners']:
+        if item['state'] != 'active':
+            continue
+        identity = dict(workspace=str(workspace), adapter=item['adapter'], session=item['session'])
+        path = planner_cleanup.origin_path(identity)
+        try:
+            if cockpit_actions.read(path) != identity:
+                raise ValueError('origin identity differs from ledger entry')
+            origin = cockpit_actions.origin(dict(origin=str(path)))
+            if orchestrator_handoff.scopes(cockpit_actions, origin):
+                candidates.append((item, origin))
+        except (OSError, ValueError) as error:
+            print(f'Skipping Planner {path}: {error}', file=sys.stderr)
+
+    if not candidates:
+        raise ValueError(f'No eligible Planner in {workspace}')
+    if len(candidates) == 1:
+        return candidates[0][1]
+    if not sys.stdin.isatty():
+        raise ValueError(f'Multiple eligible Planners in {workspace}. Specify --origin.')
+    for index, (item, _) in enumerate(candidates, 1):
+        print(f"{index}. {item['adapter']} {item['session']}", file=sys.stderr)
+    print('Select Planner number: ', end='', file=sys.stderr, flush=True)
+    choice = sys.stdin.readline().strip()
+    if not choice.isdecimal() or not 1 <= int(choice) <= len(candidates):
+        raise ValueError('Invalid Planner selection')
+    return candidates[int(choice) - 1][1]
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--origin', help='exact OCP origin (default: inherited cockpit origin)')
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        'Run in the Git repository to publish. One eligible Planner is selected automatically. '
+        'For multiple Planners, choose a number at the terminal or specify --origin.'))
+    parser.add_argument('--origin', help='exact OCP origin (overrides inherited cockpit origin)')
+    parser.add_argument('--workspace', metavar='PATH', default=os.environ.get('AGENT_CONFIG_DELEGATE_WORKSPACE'),
+                        help='select an active Planner when no exact origin is supplied or inherited '
+                        '(default: AGENT_CONFIG_DELEGATE_WORKSPACE)')
     parser.add_argument('--worker', action='append', default=[], help='authorized repair Worker ID (repeatable)')
     args = parser.parse_args()
-    origin = cockpit_actions.origin(vars(args))
+    origin = watch_origin(args)
     root, common, _ = delegate_registry.repository()
     if not orchestrator_handoff.scopes(cockpit_actions, origin):
         raise ValueError('Planner is not an active owner')
