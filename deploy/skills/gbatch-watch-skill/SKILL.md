@@ -19,16 +19,9 @@ Run `git seen rebuild` from any worktree to rebuild local `seen` from local
 from the next candidate unless another listed source includes them. A merge
 conflict leaves the previous seen tip intact.
 
-For continuous rebuilding and publication to `origin/seen`, first confirm
-the request authorizes that publication. In a cockpit, run
-`agent-seen-watch --origin /exact/owning/origin.json --worker "$authorized_worker_id"`
-in the foreground on the same tmux server. Specify only explicitly authorized
-repair Workers. Omit `--worker` for publication without automatic repair.
-The command keeps watching during conflicts and decisions, resumes on
-changed inputs and retries other Git failures after three seconds. Check
-the terminal for unresolved ownership or uncertain sends. Stop with Ctrl+C.
+For authorized publication, run `agent-seen-watch` until Ctrl+C. It retries Git every three seconds and asks `AGENT_CONFIG_ACP_PLANNER_MODEL` in the seen worktree once per conflicting branch until publication succeeds. Other errors never start an agent. Inspect failed requests before resending.
 
-Outside a cockpit run `git seen watch`. For a single watcher that exits
+For a single watcher that exits
 on conflict and hands recovery to the Planner, use:
 
 ```sh

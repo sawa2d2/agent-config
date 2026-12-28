@@ -1,11 +1,7 @@
 """Real local gbatch-watch conflict and exact Planner continuation checks."""
-import contextlib
-import hashlib
 import json
 import os
 from pathlib import Path
-import pty
-import select
 import signal
 import subprocess
 import time
@@ -127,169 +123,97 @@ class Recovery(unittest.TestCase):
                 if watcher.poll() is None:
                     os.killpg(watcher.pid, signal.SIGTERM)
 
-    def test_scoped_repair_waits_and_sends_once(self):
-        from unittest.mock import patch
-        import runpy
-
-        owner, _ = self.owners()
-        worker_id = 'a' * 32
-        worker = dict(id=worker_id, branch='change', window='@7', report=dict(state='completed'),
-                      execution=dict(owner='worker', route=dict(repo=str(self.repo))))
-        evidence = dict(failed=dict(branch='later'), overlaps=[dict(branch='change')], sources={})
-        watch = runpy.run_path(str(ROOT/'bin/agent-seen-watch'))
-        wait = watch['wait_for_change']
-        actions = watch['cockpit_actions']
-        decision = [(None, dict(worker=worker_id, category='decision'))]
-        with patch.object(actions, 'worker', return_value=worker), \
-             patch.object(actions, 'open_actions', side_effect=[decision, []]), \
-             patch.object(watch['worker_execution'], 'evidence', return_value=dict(state='idle')), \
-             patch.dict(wait.__globals__, current=lambda *args: clock.call_count < 4), \
-             patch('time.sleep') as clock, patch('subprocess.run') as send:
-            send.return_value.returncode = 0
-            wait(self.repo, owner, [worker_id], evidence)
-            send.assert_called_once()
-            self.assertEqual(send.call_args.args[0][:-1], [ROOT/'bin/agent-send', '--window', '@7',
-                             '--origin', owner, '--revise-worker', worker_id, '--'])
-
-    def planner(self, workspace, session, state='active'):
-        ledger = workspace/'planner-ledger.json'
-        data = json.loads(ledger.read_text()) if ledger.exists() else dict(workspace=str(workspace), planners=[])
-        data['planners'].append(dict(adapter='codex', session=session, state=state))
-        ledger.write_text(json.dumps(data))
-        identity = dict(workspace=str(workspace), adapter='codex', session=session)
-        directory = Path(self.env['XDG_STATE_HOME'])/'nvim/agent-config/cockpit/origins'
-        directory.mkdir(parents=True, exist_ok=True)
-        key = json.dumps(list(identity.values()), ensure_ascii=False, separators=(',', ':'))
-        path = directory/(hashlib.sha256(key.encode()).hexdigest() + '.json')
-        path.write_text(json.dumps(identity))
-        return path
-
-    def test_watch_selection(self):
-        self.env.pop('AGENT_CONFIG_OCP_ORIGINS', None)
-        self.env.pop('TMUX', None)
-        self.script('git-seen', """
-import time
-print(json.dumps([sys.argv[1:], os.getcwd(), os.environ['AGENT_CONFIG_SEEN_ORIGIN']]), flush=True)
-time.sleep(10)
+    def foreground(self):
+        self.fixture()
+        self.git('switch', 'main')
+        self.seen = self.base/'seen with spaces'
+        self.git('worktree', 'add', '-qb', 'seen', str(self.seen))
+        self.record = self.repo/'.seen-branches.txt'
+        self.log = Path(self.env['TASK_LOG'])
+        self.log.touch()
+        self.output = self.base/'watch.log'
+        for key in ('AGENT_CONFIG_OCP_ORIGINS', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'TMUX',
+                    'AGENT_CONFIG_ACP_PLANNER_MODEL'):
+            self.env.pop(key, None)
+        for agent in ('codex', 'claude', 'bob'):
+            self.script(agent, """
+with open(os.environ['TASK_LOG'], 'a') as log:
+    print(json.dumps([os.getcwd(), os.path.basename(sys.argv[0]), sys.argv[1:]]), file=log)
 """)
-        def run(*args, expected=None, choice=None, error=None):
-            with contextlib.ExitStack() as stack:
-                stdin = subprocess.DEVNULL
-                if choice:
-                    master, stdin = pty.openpty()
-                    stack.callback(os.close, master)
-                    stack.callback(os.close, stdin)
-                    os.write(master, (choice + '\n').encode())
-                with subprocess.Popen([ROOT/'bin/agent-seen-watch', *args], cwd=self.repo/'docs',
-                                      env=self.env, stdin=stdin, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, text=True) as child:
-                    try:
-                        if error:
-                            output, reason = child.communicate(timeout=5)
-                            self.assertNotEqual(child.returncode, 0)
-                            self.assertEqual(output, '')
-                            self.assertIn(error, reason)
-                            return
-                        self.assertTrue(select.select([child.stdout], [], [], 5)[0])
-                        line = child.stdout.readline()
-                        if not line:
-                            self.fail(child.stderr.read())
-                        self.assertEqual(json.loads(line), [['watch'], str(self.repo), str(expected)])
-                        child.send_signal(signal.SIGINT)
-                        self.assertEqual(child.wait(timeout=5), 130)
-                        if choice:
-                            menu = child.stderr.read()
-                            self.assertIn('first', menu)
-                            self.assertIn('second', menu)
-                    finally:
-                        if child.poll() is None:
-                            child.terminate()
+        self.script('sleep', 'import time; time.sleep(.1)')
+        self.prompt = 'seen branch の worker にconflict 解消を依頼して'
 
-        first = self.planner(self.workspace, 'first')
-        run(expected=first)
-        other = self.base/'別 workspace'
-        other.mkdir()
-        self.planner(other, 'done', 'done')
-        retired = self.planner(other, 'retired')
-        actions = Path(str(retired) + '.actions')
-        actions.mkdir()
-        (actions/'.handoff').write_text(json.dumps(dict(phase='active')))
-        run('--workspace', other, error='No eligible Planner')
-        mismatch = self.planner(other, 'mismatch')
-        mismatch.write_text(first.read_text())
-        selected = self.planner(other, 'another')
-        run('--workspace', other, expected=selected)
-        second = self.planner(self.workspace, 'second')
-        run(error='Multiple eligible Planners')
-        run(choice='0', error='Invalid Planner selection')
-        run(choice='2', expected=second)
-        thread = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-        inherited = self.planner(self.workspace, thread)
-        self.env.update(AGENT_CONFIG_OCP_ORIGINS=str(inherited.parent), CODEX_THREAD_ID=thread,
-                        AGENT_CONFIG_OCP_ADAPTER='codex', AGENT_CONFIG_OCP_WORKSPACE=str(self.workspace))
-        run('--workspace', other, expected=inherited)
-        run('--origin', first, '--workspace', other, '--worker', 'a'*32, expected=first)
-        self.env.pop('CODEX_THREAD_ID')
-        run('--workspace', other, error='no exact Codex conversation identity')
-        self.env.pop('AGENT_CONFIG_OCP_ORIGINS')
-        self.env.pop('AGENT_CONFIG_DELEGATE_WORKSPACE')
-        run(error='Specify --workspace')
+    def start_watch(self):
+        with self.output.open('w') as out:
+            self.watcher = subprocess.Popen([ROOT/'bin/agent-seen-watch'], cwd=self.batch, env=self.env,
+                                            stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+
+    def wait_for(self, predicate):
+        for _ in range(150):
+            if predicate():
+                return
+            if self.watcher.poll() is not None:
+                break
+            time.sleep(.04)
+        self.fail(self.output.read_text()[-1000:] + self.log.read_text())
+
+    def stop_watch(self):
+        if self.watcher.poll() is None:
+            os.killpg(self.watcher.pid, signal.SIGINT)
+            self.watcher.wait(timeout=5)
 
     def test_foreground_watch(self):
-        self.fixture()
-        self.env.pop('AGENT_CONFIG_OCP_ORIGINS', None)
-        self.env.pop('TMUX', None)
-        self.planner(self.workspace, 'owner')
+        self.foreground()
+        self.record.write_text('change\nbatch/test\n')
+        for selector, agent, args in ((None, 'bob', ['run']), ('', 'bob', ['run']), ('codex', 'codex', ['exec']),
+                                      ('claude_code', 'claude', ['-p']), ('claude:sonnet', 'claude', ['-p', '--model', 'sonnet']),
+                                      ('codex:test', 'codex', ['exec', '--model', 'test']), ('bob:test', None, [])):
+            with self.subTest(selector=selector):
+                self.log.write_text('')
+                if selector is not None:
+                    self.env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = selector
+                self.start_watch()
+                try:
+                    if agent:
+                        self.wait_for(lambda: self.log.stat().st_size)
+                    else:
+                        self.assertEqual(self.watcher.wait(timeout=5), 2)
+                finally:
+                    self.stop_watch()
+                self.assertFalse((self.base/'tmux.log').exists())
+                calls = list(map(json.loads, self.log.read_text().splitlines()))
+                self.assertEqual(calls, [[str(self.seen), agent, args + [self.prompt]]] if agent else [])
+
+    def test_watch_recovers_without_false_or_duplicate_requests(self):
+        self.foreground()
+        self.env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = 'codex'
         remote = self.base/'remote.git'
         self.git('init', '--bare', str(remote))
         self.git('remote', 'add', 'origin', str(remote))
-        hook = remote/'hooks/pre-receive'
-        hook.write_text('#!/bin/sh\ndate +%s >> attempts\ntest "$(wc -l < attempts)" -gt 1\n')
-        hook.chmod(0o755)
-        record = self.repo/'.seen-branches.txt'
-        record.write_text('later\n')
-        log = self.base/'watch.log'
-        evidence = self.repo/'.git/git-seen-conflict'
-        command = [ROOT/'bin/agent-seen-watch']
-
-        def wait_for(test):
-            for _ in range(250):
-                if watcher.poll() is not None:
-                    self.fail(log.read_text())
-                if test():
-                    return
-                time.sleep(.05)
-            self.fail(log.read_text())
-
-        def published():
-            return self.git('rev-parse', 'seen', cwd=remote)
-
-        with log.open('w') as output, subprocess.Popen(command, cwd=self.batch, env=self.env,
-                stdout=output, stderr=output, start_new_session=True) as watcher:
-            try:
-                wait_for(lambda: 'seen is current' in log.read_text())
-                first, retry = map(int, (remote/'attempts').read_text().splitlines())
-                self.assertGreaterEqual(retry - first, 3)
-                previous = published()
-                for branch in ('change', 'batch/test'):
-                    record.write_text('later\nchange\nbatch/test\n')
-                    wait_for(evidence.exists)
-                    time.sleep(3.3)
-                    self.assertIsNone(watcher.poll())
-                    self.assertEqual(previous, published())
-                    self.assertEqual(previous, self.git('rev-parse', 'seen'))
-                    record.write_text('later\n' + branch + '\n')
-                    wait_for(lambda: published() != previous)
-                    previous = published()
-                    self.assertEqual(self.git('show', branch + ':file'), self.git('show', 'seen:file', cwd=remote))
-                    self.assertEqual(self.git('show', 'seen:later', cwd=remote), 'later')
-                watcher.send_signal(signal.SIGINT)
-                self.assertEqual(watcher.wait(timeout=6), 130)
-                self.assertFalse((self.repo/'.git/git-seen.lock').exists())
-                self.assertEqual(log.read_text().count('Seen conflict:'), 2)
-            finally:
-                if watcher.poll() is None:
-                    watcher.terminate()
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('.seen-branches.txt') >= 2)
+        self.assertEqual(self.log.read_text(), '')
+        self.record.write_text('change\n')
+        self.wait_for(lambda: 'seen is current' in self.output.read_text())
+        self.assertEqual(self.log.read_text(), '')
+        for index in (1, 2):
+            (self.batch/'file').write_text(f'conflict {index}\n')
+            self.git('commit', '-qam', 'conflict', cwd=self.batch)
+            self.record.write_text('change\nbatch/test\n')
+            before = self.output.read_text().count('Seen conflict:')
+            self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= before + 3)
+            calls = list(map(json.loads, self.log.read_text().splitlines()))
+            self.assertEqual(calls, [[str(self.seen), 'codex', ['exec', self.prompt]]] * index)
+            (self.batch/'file').write_text('source\n')
+            (self.batch/'fixed').write_text(str(index))
+            self.git('add', 'fixed', cwd=self.batch)
+            self.git('commit', '-qam', 'repair', cwd=self.batch)
+            self.wait_for(lambda: self.output.read_text().count('seen is current') >= index + 1)
+            self.assertEqual(self.git('show', 'seen:fixed', cwd=remote), str(index))
+        self.assertIsNone(self.watcher.poll())
+        self.stop_watch()
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
 
     def test_conflict_delivery(self):
         self.fixture()

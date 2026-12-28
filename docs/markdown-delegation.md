@@ -2170,47 +2170,7 @@ commit, operation and expected result. A changed head or dirty worker or
 integration worktree marks that Verify stale and prevents submission as current. Do not create a Verify
 for automated checks. No temporary integration branch is pushed or merged.
 
-For continuous publication to `origin/seen`, run `agent-seen-watch` in the
-foreground from any worktree of the authorized repository. The current
-directory determines the Git repository. The workspace selects the Planner.
-
-```sh
-agent-seen-watch
-agent-seen-watch --workspace /path/to/cockpit-workspace
-agent-seen-watch --origin /exact/owning/origin.json --worker "$authorized_worker_id"
-```
-
-An explicit `--origin` takes priority over an inherited exact cockpit origin.
-Without either, supply `--workspace PATH` or set `AGENT_CONFIG_DELEGATE_WORKSPACE`.
-The command-line workspace takes precedence over the environment. It starts
-automatically for one active Planner with a matching origin and current
-ownership. For multiple eligible Planners, select a number at the terminal
-or supply `--origin` for noninteractive use. With no eligible Planner or an
-ambiguous noninteractive choice, it exits before starting Git publication.
-
-For scoped repairs, run in the Worker's tmux server and supply only previously
-authorized repair Workers. Repeat `--worker` for separate assignments.
-The command runs `git seen watch` and rechecks the ordered primary list
-and local tips after a conflict. It sends one scoped `agent-send` correction
-when exactly one listed Worker owns an affected branch, has completed its
-task and is verifiably idle in its dedicated window. Open decisions defer
-delivery. An unsubmitted Merge can be withdrawn by successful scoped
-delivery. Without a unique verified target (including no IDs), inspect
-the foreground diagnosis and resolve the conflict through the owning
-Planner. Inspect uncertain delivery before any further request.
-
-The last good publication stays in place during conflicts. Changing inputs
-restarts Git automatically. Other Git exits retry after three seconds.
-Ctrl+C stops the command and its Git watcher. Run one watcher per repository.
-
-For a single Git watcher lifetime with Planner continuation on exit, run
-`codex-delegate --ocp seen-watch` with an exact origin and worktree on
-stdin. It launches `git seen watch` against the primary worktree's
-`.seen-branches.txt`. A failed candidate merge is delivered through the
-existing continuation poll. Existing disposable `batch/*` jobs keep their
-own worktree list and `--ocp gbatch-watch` recovery. See the
-[integration watch skill](../deploy/skills/gbatch-watch-skill/SKILL.md)
-for commands, lock ownership and recovery.
+For continuous publication to `origin/seen`, see the [integration watch skill](../deploy/skills/gbatch-watch-skill/SKILL.md).
 
 ## Task DAG and autonomous dependency resolution
 
