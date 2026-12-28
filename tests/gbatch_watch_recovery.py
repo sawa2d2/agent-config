@@ -123,6 +123,84 @@ class Recovery(unittest.TestCase):
                 if watcher.poll() is None:
                     os.killpg(watcher.pid, signal.SIGTERM)
 
+    def test_scoped_repair_waits_and_sends_once(self):
+        from unittest.mock import patch
+        import runpy
+
+        owner, _ = self.owners()
+        worker_id = 'a' * 32
+        worker = dict(id=worker_id, branch='change', window='@7', report=dict(state='completed'),
+                      execution=dict(owner='worker', route=dict(repo=str(self.repo))))
+        evidence = dict(failed=dict(branch='later'), overlaps=[dict(branch='change')], sources={})
+        watch = runpy.run_path(str(ROOT/'bin/agent-seen-watch'))
+        wait = watch['wait_for_change']
+        actions = watch['cockpit_actions']
+        decision = [(None, dict(worker=worker_id, category='decision'))]
+        with patch.object(actions, 'worker', return_value=worker), \
+             patch.object(actions, 'open_actions', side_effect=[decision, []]), \
+             patch.object(watch['worker_execution'], 'evidence', return_value=dict(state='idle')), \
+             patch.dict(wait.__globals__, current=lambda *args: clock.call_count < 4), \
+             patch('time.sleep') as clock, patch('subprocess.run') as send:
+            send.return_value.returncode = 0
+            wait(self.repo, owner, [worker_id], evidence)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0][:-1], [ROOT/'bin/agent-send', '--window', '@7',
+                             '--origin', owner, '--revise-worker', worker_id, '--'])
+
+    def test_foreground_watch(self):
+        self.fixture()
+        owner, _ = self.owners()
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        hook = remote/'hooks/pre-receive'
+        hook.write_text('#!/bin/sh\ndate +%s >> attempts\ntest "$(wc -l < attempts)" -gt 1\n')
+        hook.chmod(0o755)
+        record = self.repo/'.seen-branches.txt'
+        record.write_text('later\n')
+        log = self.base/'watch.log'
+        evidence = self.repo/'.git/git-seen-conflict'
+        command = [ROOT/'bin/agent-seen-watch', '--origin', owner]
+
+        def wait_for(test):
+            for _ in range(250):
+                if watcher.poll() is not None:
+                    self.fail(log.read_text())
+                if test():
+                    return
+                time.sleep(.05)
+            self.fail(log.read_text())
+
+        def published():
+            return self.git('rev-parse', 'seen', cwd=remote)
+
+        with log.open('w') as output, subprocess.Popen(command, cwd=self.batch, env=self.env,
+                stdout=output, stderr=output, start_new_session=True) as watcher:
+            try:
+                wait_for(lambda: 'seen is current' in log.read_text())
+                first, retry = map(int, (remote/'attempts').read_text().splitlines())
+                self.assertGreaterEqual(retry - first, 3)
+                previous = published()
+                for branch in ('change', 'batch/test'):
+                    record.write_text('later\nchange\nbatch/test\n')
+                    wait_for(evidence.exists)
+                    time.sleep(3.3)
+                    self.assertIsNone(watcher.poll())
+                    self.assertEqual(previous, published())
+                    self.assertEqual(previous, self.git('rev-parse', 'seen'))
+                    record.write_text('later\n' + branch + '\n')
+                    wait_for(lambda: published() != previous)
+                    previous = published()
+                    self.assertEqual(self.git('show', branch + ':file'), self.git('show', 'seen:file', cwd=remote))
+                    self.assertEqual(self.git('show', 'seen:later', cwd=remote), 'later')
+                watcher.send_signal(signal.SIGINT)
+                self.assertEqual(watcher.wait(timeout=6), 130)
+                self.assertFalse((self.repo/'.git/git-seen.lock').exists())
+                self.assertEqual(log.read_text().count('Seen conflict:'), 2)
+            finally:
+                if watcher.poll() is None:
+                    watcher.terminate()
+
     def test_conflict_delivery(self):
         self.fixture()
         owner, other = self.owners()

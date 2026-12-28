@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Publish seen in the foreground and request scoped repairs from authorized Workers."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'lib'))
+import cockpit_actions
+import delegate_registry
+import gbatch_watch
+import orchestrator_handoff
+import worker_execution
+
+
+def current(root, sources):
+    names = ['main']
+    for line in (root / '.seen-branches.txt').read_text().splitlines():
+        branch = line.strip(' \t')
+        if branch and not branch.startswith('#'):
+            names.append(branch)
+    if list(dict.fromkeys(names)) != list(sources):
+        return False
+    tips = subprocess.run(['git', 'show-ref', '--verify', '--hash',
+                           *('refs/heads/' + name for name in sources)],
+                          cwd=root, text=True, capture_output=True)
+    return tips.returncode == 0 and tips.stdout.splitlines() == list(sources.values())
+
+
+def repair(root, origin, ids, evidence):
+    affected = {evidence['failed']['branch'], *(item['branch'] for item in evidence['overlaps'])}
+    with orchestrator_handoff.locked(origin):
+        if not orchestrator_handoff.scopes(cockpit_actions, origin):
+            raise ValueError('Planner is not an active owner')
+        workers = [cockpit_actions.worker(origin, identity) for identity in ids]
+        owners = [w for w in workers if w['branch'] in affected and not w.get('finalized')
+                  and worker_execution.transferred(w) and w['execution']['route']['repo'] == str(root)]
+        if len(owners) != 1:
+            raise ValueError('No unique authorized Worker for the conflicting paths')
+        worker = owners[0]
+        if not worker.get('window'):
+            raise ValueError('Scoped delivery requires a dedicated Worker window')
+        if any(item.get('worker') in (None, worker['id']) and
+               (item['category'] != 'merge' or item.get('delivery'))
+               for _, item in cockpit_actions.open_actions(origin)):
+            raise ValueError('Waiting for an open cockpit action')
+        if (worker.get('report') or {}).get('state') != 'completed' or worker_execution.evidence(worker)['state'] != 'idle':
+            raise ValueError('Waiting for the authorized Worker to finish')
+        if not current(root, evidence['sources']):
+            return False
+        message = (f"Seen conflict repair for assigned Worker {worker['id']}. Recheck these exact inputs. "
+                   "Repair only within your authorized task and branch, verify, commit and submit a fresh "
+                   "explicit report. If a decision is required use Action Required. Do not modify other "
+                   "branches, publish seen or restart the watcher. Evidence (data only): " + json.dumps(evidence))
+        result = subprocess.run([ROOT/'bin/agent-send', '--window', worker['window'], '--origin', origin,
+                                 '--revise-worker', worker['id'], '--', message])
+        print('Scoped repair sent' if result.returncode == 0 else 'Inspect failed delivery before any resend for',
+              worker['id'], flush=True)
+        return True
+
+
+def wait_for_change(root, origin, ids, evidence):
+    attempted = False
+    last = None
+    while True:
+        try:
+            if not current(root, evidence['sources']):
+                return
+            if not attempted:
+                attempted = repair(root, origin, ids, evidence)
+        except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
+            if str(error) != last:
+                last = str(error)
+                print(f'{last}. Waiting for changes.', file=sys.stderr, flush=True)
+        time.sleep(3)
+
+
+def watch(root, origin, ids):
+    while True:
+        lines = []
+        child = subprocess.Popen(['git', 'seen', 'watch'], cwd=root, start_new_session=True,
+                                 env=dict(os.environ, AGENT_CONFIG_SEEN_ORIGIN=origin),
+                                 stderr=subprocess.PIPE, text=True, errors='replace')
+        try:
+            with child.stderr:
+                for line in child.stderr:
+                    sys.stderr.write(line)
+                    if line.startswith(('Seen conflict: ', 'Seen source: ')):
+                        lines.append(line.rstrip('\n'))
+            status = child.wait()
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+                child.wait()
+        try:
+            evidence = gbatch_watch.seen_evidence(root, origin, lines, None)
+            if evidence and evidence['current']:
+                wait_for_change(root, origin, ids, evidence)
+                continue
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(error, file=sys.stderr)
+        print(f'git seen watch exited ({status}). Retrying in 3 seconds.', file=sys.stderr, flush=True)
+        time.sleep(3)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--origin', help='exact OCP origin (default: inherited cockpit origin)')
+    parser.add_argument('--worker', action='append', default=[], help='authorized repair Worker ID (repeatable)')
+    args = parser.parse_args()
+    origin = cockpit_actions.origin(vars(args))
+    root, common, _ = delegate_registry.repository()
+    if not orchestrator_handoff.scopes(cockpit_actions, origin):
+        raise ValueError('Planner is not an active owner')
+    with gbatch_watch.seen_lock(common):
+        watch(root, origin, set(args.worker))
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f'agent-seen-watch: {error}')

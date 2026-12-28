@@ -2170,7 +2170,29 @@ commit, operation and expected result. A changed head or dirty worker or
 integration worktree marks that Verify stale and prevents submission as current. Do not create a Verify
 for automated checks. No temporary integration branch is pushed or merged.
 
-For a continuously published `seen` branch, the owning Planner can run
+For continuous publication to `origin/seen`, run this foreground command
+from any worktree of the authorized repository in the Worker's tmux server:
+
+```sh
+agent-seen-watch --origin /exact/owning/origin.json --worker "$authorized_worker_id"
+```
+
+The exact cockpit origin can also be inherited. Supply only previously
+authorized repair Workers. Repeat `--worker` for separate assignments.
+The command runs `git seen watch` and rechecks the ordered primary list
+and local tips after a conflict. It sends one scoped `agent-send` correction
+when exactly one listed Worker owns an affected branch, has completed its
+task and is verifiably idle in its dedicated window. Open decisions defer
+delivery. An unsubmitted Merge can be withdrawn by successful scoped
+delivery. Without a unique verified target (including no IDs), inspect
+the foreground diagnosis and resolve the conflict through the owning
+Planner. Inspect uncertain delivery before any further request.
+
+The last good publication stays in place during conflicts. Changing inputs
+restarts Git automatically. Other Git exits retry after three seconds.
+Ctrl+C stops the command and its Git watcher. Run one watcher per repository.
+
+For a single Git watcher lifetime with Planner continuation on exit, run
 `codex-delegate --ocp seen-watch` with an exact origin and worktree on
 stdin. It launches `git seen watch` against the primary worktree's
 `.seen-branches.txt`. A failed candidate merge is delivered through the

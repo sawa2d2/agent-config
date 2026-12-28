@@ -1,4 +1,5 @@
 """Start the existing watcher and expose its conflict to the launching Planner."""
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +15,18 @@ import worker_notifications
 
 def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).rstrip('\n')
+
+
+def seen_lock(git_dir):
+    # Git releases git-seen.lock between polls. Keep a separate lease across
+    # those gaps and decision waits, including exec of the OCP watcher.
+    lease = (git_dir / 'agent-seen-watch.lock').open('a')
+    try:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lease.close()
+        raise ValueError(f'Another watcher owns publication via {git_dir / "git-seen.lock"}')
+    return lease
 
 
 def launch(api, request, mode):
@@ -39,6 +52,9 @@ def launch(api, request, mode):
         lock = 'gbatch-watch.lock'
         target = dict(branch=branch, branches=branches)
     git_dir = Path(git(root, 'rev-parse', '--absolute-git-dir'))
+    if mode == 'seen-watch':
+        lease = seen_lock(git_dir)
+        os.set_inheritable(lease.fileno(), True)
     with orchestrator_handoff.locked(origin), cockpit_actions.locked(origin) as folder:
         if not orchestrator_handoff.scopes(api, origin):
             raise ValueError('Planner is not an active owner')
