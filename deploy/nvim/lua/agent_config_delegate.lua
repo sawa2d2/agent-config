@@ -40,7 +40,7 @@ end
 local function remember_cursor(window)
   cursor_sections[window] = cursor_section(window) or false
 end
-local function pending(target)
+local function pending_count(target)
   local queue = target._cockpit.queue
   return #queue - (queue[1] and queue[1].state == 'Sending' and 1 or 0)
 end
@@ -1371,7 +1371,7 @@ local function confirm_or_send(request, task, target, adapter, session, ticket, 
       local tracked, question = pcall(require('agent_config_continuation').selection, target, entry, task.prompt)
       if not tracked then failed(target, entry, question); return end
       entry.content, entry.session, entry.state = result.content .. context .. question, session, 'Queued'
-      notify('Queued (' .. pending(target) .. ' pending)')
+      notify('Queued (' .. pending_count(target) .. ' pending)')
       vim.cmd('redrawtabline')
       watch_queue(target)
     end, function(err) failed(target, entry, err) end)
