@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Watch seen and verify Planner requests at the scoped Worker transport."""
+import fcntl
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
 import cockpit_actions as actions
 import task_spec
 import worker_execution
-from delegate_registry import git, repository
+from delegate_registry import git, no_symlink, repository
 
 
 def owner(repo, branch):
@@ -86,11 +89,9 @@ class Request:
         if result.returncode or result.stdout not in (decision.encode(), (decision + '\n').encode()):
             return False
 
-        lines = (self.repo / '.seen-branches.txt').read_text().splitlines()
-        branches = ['main'] + [name for line in lines if (name := line.strip(' \t')) and not name.startswith(':')]
-        current = [f"Seen source: {name} {git('rev-parse', '--verify', 'refs/heads/' + name, cwd=self.repo)}"
-                   for name in branches[:len(self.sources)]]
-        if current != self.sources or owner(self.repo, branch) != self.task or self.revision() != self.before:
+        record = self.repo / '.seen-branches.txt'
+        if (inputs(record, record.read_bytes(), ':' + branch, prefix=True) != self.sources or
+                owner(self.repo, branch) != self.task or self.revision() != self.before):
             raise ValueError('Seen inputs changed during Planner review')
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -121,11 +122,144 @@ class Request:
         return 'delivery uncertain', f'inspect Worker {self.worker} and request {self.token}: {reason}'
 
 
-def watch():
+def entries(data):
+    return [name for line in data.split(b'\n') if (name := os.fsdecode(line.strip(b' \t')))]
+
+
+def inputs(record, data, target, *, prefix=False):
+    names = ['main']
+    found = False
+    for name in entries(data):
+        if name == target:
+            found = True
+            names.append(name.removeprefix(':'))
+            if prefix:
+                break
+        elif not name.startswith(':'):
+            names.append(name)
+    if not found:
+        return None
+    tips = git('show-ref', '--verify', '--hash', *('refs/heads/' + name for name in names),
+               cwd=record.parent).splitlines()
+    return [f'Seen source: {name} {tip}' for name, tip in zip(names, tips)]
+
+
+def edit(record, before, old, new):
+    # Share the registration lock and reject stale snapshots, including editor renames.
+    no_symlink(record)
+    with record.open('r+b') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        if not os.path.samestat(os.fstat(stream.fileno()), record.stat()) or stream.read() != before:
+            return False
+        lines = before.split(b'\n')
+        for index, line in enumerate(lines):
+            if line.strip(b' \t') == os.fsencode(old):
+                lines[index] = line.replace(os.fsencode(old), os.fsencode(new), 1)
+                stream.seek(0)
+                stream.write(b'\n'.join(lines))
+                stream.truncate()
+                return True
+    return False
+
+
+def conflict(lines):
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r'Seen conflict: ([0-9a-f]{40,64}) (\S+) ([0-9a-f]{40,64})', line)
+        if match:
+            _, branch, tip = match.groups()
+            sources = []
+            for source in lines[index + 1:]:
+                if not source.startswith('Seen source: '):
+                    break
+                sources.append(source)
+                if source == f'Seen source: {branch} {tip}':
+                    return branch, line, sources
+
+
+def monitor(record, pending):
+    if not record.exists():
+        pending.clear()
+        return
+    before = record.read_bytes()
+    marked = [name for name in entries(before) if name.startswith(':')]
+    for marker in pending.keys() - set(marked):
+        del pending[marker]
+    for marker in marked:
+        if record.read_bytes() != before:
+            return
+        branch = marker[1:]
+        try:
+            current = inputs(record, before, marker)
+            previous, failure = pending.get(marker, (None, None))
+            if previous != current:
+                result = subprocess.run(['git', 'seen', 'rebuild', '--try', branch], stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, errors='replace')
+                print(result.stdout, end='', flush=True)
+                if record.read_bytes() != before or inputs(record, before, marker) != current:
+                    return
+                if result.returncode == 0:
+                    edit(record, before, marker, branch)
+                    pending.pop(marker, None)
+                    return
+                failure = conflict(result.stdout.splitlines())
+                if not failure:
+                    continue
+                # A trial can fail at a later active branch. Never blame it for this exclusion.
+                pending[marker] = current, failure
+            failed, _, sources = failure
+            if failed == branch and current[:len(sources)] == sources:
+                yield failure
+        except subprocess.CalledProcessError as error:
+            print(error.stderr, file=sys.stderr, flush=True)
+
+
+def watch(repo):
+    record = repo / '.seen-branches.txt'
+    pending = {}
+    new_conflict = None
+    try:
+        yield from monitor(record, pending)
+    except OSError as error:
+        print(error, file=sys.stderr, flush=True)
     while True:
-        with subprocess.Popen(['git', 'seen', 'watch'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, errors='replace') as process:
-            yield from process.stdout
+        with subprocess.Popen(['git', 'seen', 'watch'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            if new_conflict:
+                yield new_conflict
+                new_conflict = None
+            output = b''
+            deadline = time.monotonic() + 3
+            while True:
+                # A healthy watch stays silent on unchanged active inputs.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                    try:
+                        yield from monitor(record, pending)
+                    except OSError as error:
+                        print(error, file=sys.stderr, flush=True)
+                    deadline = time.monotonic() + 3
+                    continue
+                chunk = process.stdout.read1()
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.flush()
+                output += chunk
+                if b'Seen conflict:' not in output:
+                    output = output.rsplit(b'\n', 1)[-1]
+        failure = conflict(output.decode(errors='replace').splitlines())
+        try:
+            if failure and process.returncode == 1:
+                branch, _, sources = failure
+                before = record.read_bytes()
+                current = inputs(record, before, branch)
+                if (current and current[:len(sources)] == sources and
+                        edit(record, before, branch, ':' + branch)):
+                    pending[':' + branch] = current, failure
+                    new_conflict = failure
+                    continue
+            yield from monitor(record, pending)
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(error, file=sys.stderr, flush=True)
         subprocess.run(['sleep', '3'], check=True)
 
 
@@ -143,54 +277,37 @@ def main():
     attempts = {}
     delivered = set()
     uncertain = {}
-    snapshot = None
-    for raw in watch():
-        print(raw, end='', flush=True)
-        line = raw.rstrip('\n')
-        if line.startswith('seen is current at '):
-            attempts.clear()
-            delivered.clear()
-            uncertain.clear()
-        match = re.fullmatch(r'Seen conflict: [0-9a-f]+ (\S+) ([0-9a-f]+)', line)
-        if match:
-            snapshot = line
-            branch, tip = match.groups()
-            sources = []
-        elif snapshot and line.startswith('Seen source: '):
-            sources.append(line)
-            if line != f'Seen source: {branch} {tip}':
+    for branch, conflict_line, sources in watch(repo):
+        # Candidate commits can change even for identical ordered inputs.
+        key = tuple(sources)
+        if branch in uncertain:
+            pending_key, pending = uncertain[branch]
+            state, detail = pending.status()
+            if state != 'delivered':
                 continue
-            conflict, snapshot = snapshot, None
-            # Candidate commits can change even for identical ordered inputs.
-            key = tuple(sources)
-            if branch in uncertain:
-                pending_key, pending = uncertain[branch]
-                state, detail = pending.status()
-                if state != 'delivered':
-                    continue
-                delivered.add(pending_key)
-                del uncertain[branch]
-                print(f'{repo} {branch}: delivered ({detail}, verified from history)', flush=True)
-            if key in delivered or attempts.get(key, 0) >= 3:
+            delivered.add(pending_key)
+            del uncertain[branch]
+            print(f'{repo} {branch}: delivered ({detail}, verified from history)', flush=True)
+        if key in delivered or attempts.get(key, 0) >= 3:
+            continue
+        try:
+            request = Request(repo, branch, conflict_line, sources)
+            if not request.submit(planner):
+                attempts[key] = 3
+                print(f'{repo} {branch}: not authorized by Planner; inspect before restart', flush=True)
                 continue
-            try:
-                request = Request(repo, branch, conflict, sources)
-                if not request.submit(planner):
-                    attempts[key] = 3
-                    print(f'{repo} {branch}: not authorized by Planner; inspect before restart', flush=True)
-                    continue
-            except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
-                state, detail = 'not sent', str(error)
-            else:
-                state, detail = request.status()
-            if state == 'delivery uncertain':
-                uncertain[branch] = key, request
-            elif state == 'delivered':
-                delivered.add(key)
-            else:
-                attempts[key] = attempts.get(key, 0) + 1
-                detail += '; retrying next poll' if attempts[key] < 3 else '; retry limit reached, check setup and restart'
-            print(f'{repo} {branch}: {state} ({detail})', flush=True)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+            state, detail = 'not sent', str(error)
+        else:
+            state, detail = request.status()
+        if state == 'delivery uncertain':
+            uncertain[branch] = key, request
+        elif state == 'delivered':
+            delivered.add(key)
+        else:
+            attempts[key] = attempts.get(key, 0) + 1
+            detail += '; retrying next poll' if attempts[key] < 3 else '; retry limit reached, check setup and restart'
+        print(f'{repo} {branch}: {state} ({detail})', flush=True)
 
 
 if __name__ == '__main__':
