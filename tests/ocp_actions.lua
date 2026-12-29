@@ -91,11 +91,31 @@ local function select(win, title, key, offset)
   error('Action missing: ' .. title)
 end
 local ui_select = vim.ui.select
+local chose_decision = false
 vim.ui.select = function(choices, _, callback)
   assert(vim.deep_equal(choices, { 'CSV', 'JSON', 'Other (describe)', 'Cancel' }))
+  chose_decision = true
   callback('Cancel', 4)
 end
-select(other_window, 'Other decision')
+api.nvim_set_current_win(other_window)
+local function tabs(keys, expected, permit, decide)
+  api.nvim_feedkeys(keys, 'mx', false)
+  assert(vim.wo[other_window].winbar == 'Action Required  ' .. expected, vim.wo[other_window].winbar)
+  assert((text(buffer):find(item.title, 1, true) ~= nil) == permit)
+  assert((text(buffer):find(other.title, 1, true) ~= nil) == decide)
+end
+tabs('', '[All] Merge Permit Decide Verify Manual', true, true)
+tabs('l', 'All [Merge] Permit Decide Verify Manual', false, false)
+tabs('l', 'All Merge [Permit] Decide Verify Manual', true, false)
+tabs('l', 'All Merge Permit [Decide] Verify Manual', false, true)
+tabs('l', 'All Merge Permit Decide [Verify] Manual', false, false)
+tabs('l', 'All Merge Permit Decide Verify [Manual]', false, false)
+tabs('hh', 'All Merge Permit [Decide] Verify Manual', false, true)
+api.nvim_feedkeys('j\r', 'mx', false)
+assert(chose_decision, 'Enter must open the filtered decision')
+assert(api.nvim_get_current_win() == second.ui.winnr)
+api.nvim_set_current_win(other_window)
+tabs('hhh', '[All] Merge Permit Decide Verify Manual', true, true)
 assert(not second.current_request and #second._cockpit.queue == 0, 'Cancel must not submit a legacy reply')
 assert(text(buffer):find('Choice: CSV', 1, true) and text(buffer):find('Enter: choose answer, Other (describe), or Cancel', 1, true))
 assert(vim.deep_equal(first.messages, first_history) and vim.deep_equal(second.messages, second_history))

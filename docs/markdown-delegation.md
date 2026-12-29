@@ -786,7 +786,12 @@ Plan Web lists **Action Required** across all exact origins in its configured
 workspace. The default cockpit layout hides the Action Required and Worker logs panes.
 Recorded actions, origin creation, worker history, notifications, the existing
 continuation watcher and user drafts are retained. The opt-in legacy editor
-renderer opens with `:CockpitActions` in an OCP chat tab. Its **P [Prompt]** rows
+renderer opens with `:CockpitActions` in an OCP chat tab. The list starts on **All**.
+Press lowercase `l` or `h` to move
+right or left through **All**, **Merge**, **Permit**, **Decide**, **Verify**, and
+**Manual**. Brackets mark the active category. Enter acts on the visible entry
+under the cursor. Prompts, notices and blocked Worker messages appear only on
+**All**. The **P [Prompt]** rows
 show live CodeCompanion permission requests and questions. Select a row and
 press Enter or `a` to choose from that prompt. Dismissing the picker leaves the
 request open. Choosing Cancel, Skip, View or a custom answer uses the chat's

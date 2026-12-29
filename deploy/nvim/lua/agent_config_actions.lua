@@ -1,12 +1,22 @@
 -- Explicit actionable state. Human reply keys submit only registered replies.
 local M = {}
-local categories = { merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify', manual = 'Manual' }
+local tabs = { 'all', 'merge', 'permission', 'decision', 'verification', 'manual' }
+local categories = { all = 'All', merge = 'Merge', permission = 'Permit', decision = 'Decide', verification = 'Verify', manual = 'Manual' }
 
 local function worker_owned(item)
   return type(item.execution) == 'table' and item.execution.owner == 'worker'
 end
 
 local shared
+local selected = 1
+local function winbar()
+  local labels = {}
+  for index, category in ipairs(tabs) do
+    local label = categories[category]
+    labels[index] = index == selected and '[' .. label .. ']' or label
+  end
+  return 'Action Required  ' .. table.concat(labels, ' ')
+end
 function M.refresh()
   if M._refresh then M._refresh() end
 end
@@ -29,7 +39,7 @@ function M.watch(workspace, editor)
         api.nvim_win_set_buf(window, buffer)
       end)
     end
-    vim.wo[window].winbar = 'Action Required'
+    vim.wo[window].winbar = winbar()
     api.nvim_win_set_height(window, 12 + vim.fn.getwininfo(window)[1].winbar)
     vim.wo[window].number, vim.wo[window].relativenumber = false, false
     vim.wo[window].wrap = true
@@ -37,7 +47,7 @@ function M.watch(workspace, editor)
   end
   if shared and api.nvim_buf_is_valid(shared) then return display(shared) end
   local buffer = api.nvim_create_buf(false, true)
-  shared = buffer
+  shared, selected = buffer, 1
   vim.bo[buffer].bufhidden = 'hide'
   vim.bo[buffer].undolevels = -1
   vim.bo[buffer].modifiable = false
@@ -206,6 +216,18 @@ function M.watch(workspace, editor)
     }):wait()
     if result.code ~= 0 then vim.notify('Worker unavailable: ' .. (result.stderr ~= '' and result.stderr or result.stdout)) end
   end, { buffer = buffer, desc = 'Open owning Planner tab or Worker window' })
+  local function switch_category(step)
+    local next_tab = selected + step
+    if not tabs[next_tab] then return end
+    selected = next_tab
+    for _, win in ipairs(vim.fn.win_findbuf(buffer)) do
+      vim.wo[win].winbar = winbar()
+      api.nvim_win_set_cursor(win, { 1, 0 })
+    end
+    render(current_items)
+  end
+  vim.keymap.set('n', 'h', function() switch_category(-1) end, { buffer = buffer, desc = 'Previous category' })
+  vim.keymap.set('n', 'l', function() switch_category(1) end, { buffer = buffer, desc = 'Next category' })
   vim.keymap.set('n', 'H', 'gT', { buffer = buffer, desc = 'Previous tab' })
   vim.keymap.set('n', 'L', 'gt', { buffer = buffer, desc = 'Next tab' })
   local function stop()
@@ -218,7 +240,12 @@ function M.watch(workspace, editor)
   render = function(items)
     current_items = items
     local lines, mapped = {}, {}
-    for _, item in ipairs(require('agent_config_prompt_choices').items()) do
+    local category = tabs[selected]
+    if category ~= 'all' then
+      items = vim.tbl_filter(function(item) return item.category == category end, items)
+    end
+    local prompts = category == 'all' and require('agent_config_prompt_choices').items() or {}
+    for _, item in ipairs(prompts) do
       local first = #lines + 1
       table.insert(lines, 'P [Prompt] ' .. (require('agent_config_planner_state').title(item.chat)))
       vim.list_extend(lines, vim.split(item.title, '\n', { plain = true }))
@@ -277,7 +304,7 @@ function M.watch(workspace, editor)
         table.insert(lines, '')
       end
     end
-    for _, plan in ipairs(api.nvim_list_bufs()) do
+    for _, plan in ipairs(category == 'all' and api.nvim_list_bufs() or {}) do
       for _, status in ipairs(vim.b[plan].agent_config_worker_continuation or {}) do
         if status.state == 'blocked' then
           table.insert(lines, 'Worker ' .. (status.worker or status.origin or '') .. ': ' .. status.reason)
