@@ -184,9 +184,18 @@ def window(name, task_id):
     return None
 
 
+class RevisionBlocked(ValueError):
+    """No transport attempted. Recheck readiness on the next poll."""
+
+
+def require_revision_idle(task):
+    if worker_execution.transferred(task) and worker_execution.evidence(task)['state'] != 'idle':
+        raise RevisionBlocked('Exact Worker is busy; correction was not sent')
+
+
 @contextmanager
-def revision_send(request, pane):
-    """Accept one scoped correction only at the existing send success boundary."""
+def revision_target(request, pane):
+    """Check readiness before Planner review and again under lock through transport."""
     name = origin(request)
     with locked(name) as folder:
         task = worker(name, request['worker'])
@@ -197,25 +206,35 @@ def revision_send(request, pane):
         if (not task.get('tmux_server') or not task.get('pane_pid') or observed.split('\t') !=
                 [str(task['tmux_server']), task['id'], str(task['pane_pid']), '0']):
             raise ValueError('Revision Worker tmux ownership changed; no send permitted')
-        if worker_execution.transferred(task) and worker_execution.evidence(task)['state'] != 'idle':
-            raise ValueError('Exact Worker is busy; correction was not sent')
+        require_revision_idle(task)
         path = folder / ('.revision-' + task['id'])
         previous = read(path) if path.exists() else None
         if previous and (previous['delivery'] != 'sent' or
                          (task.get('report') or {}).get('reported_at') == previous['reported_at']):
-            raise ValueError('Revision delivery is uncertain or awaiting a revised report; do not resend')
+            raise RevisionBlocked('Revision delivery is uncertain or awaiting a revised report; do not resend')
         for flight in (folder / '.continuations', folder / ('.continuations-' + task['id'])):
             reservation = read(flight) if flight.exists() else None
             if reservation and (reservation.get('uncertain') or reservation.get('state') in ('queued', 'sending')):
-                raise ValueError('Continuation delivery is pending or uncertain; no competing revision send')
+                raise RevisionBlocked('Continuation delivery is pending or uncertain; no competing revision send')
         items = [read(entry) for entry in folder.glob('*.json')]
         assigned = [item for item in items if item['origin'] == name and item.get('worker') == task['id']
                     and item['status'] == 'open']
         merges = [item for item in assigned if item['category'] == 'merge']
         if 'seen_request' in request:
-            if ((task.get('report') or {}).get('state') == 'needs-input'
-                    or any(item['category'] != 'merge' or item.get('delivery') for item in assigned)):
-                raise ValueError('Seen Worker has an open action or submitted approval; no send permitted')
+            if (task.get('report') or {}).get('state') == 'needs-input':
+                raise RevisionBlocked('Seen Worker needs input; no send permitted')
+            for item in assigned:
+                # A plain reminder supplies no authority. Planner must still authorize the exact repair.
+                reminder = item['category'] == 'manual' and not item.get('reply') and not item.get('response')
+                if item.get('delivery') or (item['category'] != 'merge' and not reminder):
+                    raise RevisionBlocked('Seen Worker has an open action or submitted approval; no send permitted')
+        yield task, path, merges
+
+
+@contextmanager
+def revision_send(request, pane):
+    """Accept one scoped correction only at the existing send success boundary."""
+    with revision_target(request, pane) as (task, path, merges):
         # Failed transport leaves readiness and actions untouched. Generic sends
         # already require exact-owner inspection of uncertain delivery, not replay;
         # do not introduce a separate reservation with no reconciliation path.
@@ -225,9 +244,11 @@ def revision_send(request, pane):
         if 'seen_request' in request:
             revision['seen_request'] = request['seen_request']
         save(path, revision)
+        if 'seen_request' in request:
+            return  # Preserve live actions. The stale IDs fence activation of old approvals.
         for item in merges:
             if not item.get('delivery'):
-                save(folder / (item['id'] + '.json'), dict(item, status='resolved',
+                save(path.parent / (item['id'] + '.json'), dict(item, status='resolved',
                     resolution='Withdrawn after successful delivery of an accepted scoped Worker revision'))
 
 
@@ -445,6 +466,8 @@ def command(request):
             elif op == 'claim' and previous['category'] in ('merge', 'permission'):
                 assigned = worker(name, previous['worker']) if previous.get('worker') else None
                 validate_approval_reply(previous['category'], previous['reply'], assigned)
+                if assigned and previous['category'] == 'merge':
+                    revision_merge_ready(folder, assigned, item_id, previous)
             expected = None if op == 'claim' else 'pending'
             deferred = (response is not None and previous['category'] == 'verification'
                         and previous.get('delivery') == 'sent'

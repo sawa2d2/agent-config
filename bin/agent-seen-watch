@@ -74,8 +74,12 @@ class Request:
         return actions.read(self.path) if self.path.exists() else None
 
     def submit(self, planner):
+        scope = dict(origin=self.origin, worker=self.worker, seen_request=self.token)
+        with actions.revision_target(scope, self.task['pane']) as (task, _, _):
+            if task != self.task:
+                raise actions.RevisionBlocked('Worker changed before Planner review')
+            self.before = self.revision()
         seen = subprocess.check_output(['gwt-path', 'seen'], text=True).rstrip('\n')
-        self.before = self.revision()
         branch = self.task['branch']
         decision = f'AUTHORIZE {self.token} {self.worker}'
         prompt = ('Check ownership and existing authorization for this single scoped Worker request. '
@@ -104,6 +108,8 @@ class Request:
             result = subprocess.run(command, stdin=subprocess.DEVNULL)
             self.uncertain = (folder / 'sending').exists() or (
                 result.returncode != 0 and not (folder / 'started').exists())
+            if result.returncode == os.EX_TEMPFAIL and not self.uncertain:
+                raise actions.RevisionBlocked('Worker readiness changed during Planner review')
         return True
 
     def status(self):
@@ -296,6 +302,9 @@ def main():
                 attempts[key] = 3
                 print(f'{repo} {branch}: not authorized by Planner; inspect before restart', flush=True)
                 continue
+        except actions.RevisionBlocked as error:
+            print(f'{repo} {branch}: waiting ({error})', flush=True)
+            continue
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             state, detail = 'not sent', str(error)
         else:

@@ -125,7 +125,7 @@ class Recovery(unittest.TestCase):
                 if watcher.poll() is None:
                     os.killpg(watcher.pid, signal.SIGTERM)
 
-    def foreground(self):
+    def foreground(self, *, detached=False):
         self.fixture()
         self.git('switch', 'main')
         self.seen = self.base/'seen with spaces'
@@ -178,7 +178,12 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
             return subprocess.check_output([shutil.which('tmux'), '-S', str(socket), *args],
                                            env=self.env, text=True).strip()
         self.received = self.base/'received'
-        command = 'stty raw -echo && cat > ' + shlex.quote(str(self.received))
+        receiver = 'cat'
+        if detached:
+            receiver = self.base/'receiver/codex'
+            receiver.parent.mkdir()
+            receiver.symlink_to(shutil.which('cat'))
+        command = 'stty raw -echo && exec ' + shlex.quote(str(receiver)) + ' > ' + shlex.quote(str(self.received))
         pane = tmux('-f', '/dev/null', 'new-session', '-dP', '-F', '#{pane_id}', command)
         self.addCleanup(tmux, 'kill-server')
         worker = 'a' * 32
@@ -213,6 +218,88 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         self.record.write_text('change\n\n \t\n \t:batch/test\n')
         self.check_seen_delivery(['main', 'change', 'batch/test'])
         self.assertEqual(self.record.read_text(), 'change\n\n \t\n \t:batch/test\n')
+
+    def test_manual_reminder_and_merge(self):
+        self.foreground()
+        self.revision.unlink()
+        self.record.write_text('change\n:batch/test\n')
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        items = {}
+        for key, category, request in [('a', 'manual', 'Tell Planner to send the repair'), ('b', 'merge', 'Review merge')]:
+            item = dict(id=key*32, origin=self.origin, worker=self.worker['id'],
+                        category=category, status='open', request=request)
+            if category == 'merge':
+                item['reply'] = dict(target=self.origin, worktree=str(self.batch), content=f'A "{self.batch}"')
+            path = self.revision.parent/(item['id']+'.json')
+            items[path] = json.dumps(item)
+            path.write_text(items[path])
+        self.check_seen_delivery(['main', 'change', 'batch/test'])
+        self.assertEqual({path: path.read_text() for path in items}, items)
+        self.assertEqual(json.loads(self.revision.read_text())['stale'], ['b'*32])
+        # Exercise the stale approval fence only against the disposable action registry.
+        result = subprocess.run([ROOT/'bin/agent-task', 'action'], env=self.env, cwd=self.repo,
+            input=json.dumps(dict(op='claim', origin=self.origin, id=item['id'], reply=item['reply'])),
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('requires a revised completed report', result.stdout)
+        self.assertEqual(path.read_text(), items[path])
+
+    def test_seen_waits_for_human_actions(self):
+        self.foreground()
+        self.revision.unlink()
+        self.record.write_text('change\n:batch/test\n')
+        path = self.revision.parent/('c'*32+'.json')
+        item = dict(id='c'*32, origin=self.origin, worker=self.worker['id'], status='open',
+                    request='Tell Planner to send the repair')
+        for category, delivery in [('decision', None), ('verification', None), ('permission', None),
+                                   ('manual', 'pending'), ('merge', 'pending'), ('merge', 'sent')]:
+            with self.subTest(category=category, delivery=delivery):
+                original = json.dumps(dict(item, category=category, delivery=delivery))
+                path.write_text(original)
+                self.start_watch()
+                try:
+                    self.wait_for(lambda: 'submitted approval' in self.output.read_text())
+                    self.assertEqual(self.log.read_text(), '')
+                    self.assertEqual(self.received.read_bytes(), b'')
+                    self.assertEqual(path.read_text(), original)
+                finally:
+                    self.stop_watch()
+
+    def test_busy_then_idle(self):
+        self.foreground(detached=True)
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.revision.unlink()
+        thread = '11111111-2222-3333-4444-555555555555'
+        history = self.base/'sessions/2026/01/01'/f'rollout-test-{thread}.jsonl'
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(self.batch)))) + '\n')
+        def event(kind):
+            with history.open('a') as stream:
+                print(json.dumps(dict(type='event_msg', payload=dict(type=kind, turn_id='one'))), file=stream)
+        event('task_started')
+        self.worker['codex_session'] = dict(home=str(self.base), id=thread)
+        pid = self.worker['pane_pid']
+        started = subprocess.check_output(['ps', '-p', pid, '-o', 'lstart='], text=True).strip()
+        route = dict(self.worker, repo=str(self.repo), process=dict(pid=int(pid), started=started))
+        self.worker['execution'] = dict(owner='worker', route=route)
+        self.report('current')
+        self.record.write_text('change\n:batch/test\n')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        for count in range(1, 5):
+            self.wait_for(lambda: self.output.read_text().count('busy') >= count)
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+        event('task_complete')
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        polls = self.output.read_text().count('poll\n')
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= polls + 30)
+        self.assertEqual(self.received.read_bytes().count(b'Seen conflict request'), 1)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_edit_during_successful_retry(self):
         self.foreground()
@@ -253,13 +340,14 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         self.report('updated')
         self.git('commit', '--allow-empty', '-qm', 'still conflicting', cwd=self.batch)
         tip = self.git('rev-parse', 'batch/test')
-        self.wait_for(lambda: tip in self.received.read_text())
+        # A --try rebuild can lose the seen lock to watch and need another 3s monitor poll.
+        self.wait_for(lambda: tip in self.received.read_text(), timeout=10)
         self.assertEqual(self.record.read_text(), marked)
         (self.batch/'file').write_text('source\n')
         (self.batch/'fixed').write_text('repair')
         self.git('add', 'fixed', cwd=self.batch)
         self.git('commit', '-qam', 'repair', cwd=self.batch)
-        self.wait_for(lambda: self.record.read_text() == initial)
+        self.wait_for(lambda: self.record.read_text() == initial, timeout=10)
         self.wait_for(lambda: 'fixed' in self.git('ls-tree', '--name-only', 'seen', cwd=remote))
         self.assertEqual(self.git('rev-parse', 'seen^2^2', cwd=remote), self.git('rev-parse', 'later'))
         self.assertEqual(self.git('rev-parse', 'seen^2~1^2', cwd=remote), self.git('rev-parse', 'batch/test'))
@@ -299,6 +387,10 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         self.foreground()
         self.env.update(OPEN_PERMIT=str(self.revision.parent/'permit.json'), OWNER=self.origin)
         self.check_no_send('approval')
+        self.wait_for(lambda: 'waiting (Worker readiness changed' in self.output.read_text())
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 4)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertEqual(self.received.read_bytes(), b'')
 
     def check_no_send(self, reason):
         self.record.write_text('change\nbatch/test\n')
@@ -398,8 +490,9 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
             self.watcher = subprocess.Popen([ROOT/'bin/agent-seen-watch'], cwd=self.batch, env=self.env,
                                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 
-    def wait_for(self, predicate):
-        for _ in range(150):
+    def wait_for(self, predicate, timeout=6):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if predicate():
                 return
             if self.watcher.poll() is not None:
