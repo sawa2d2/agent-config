@@ -189,8 +189,32 @@ class RevisionBlocked(ValueError):
 
 
 def require_revision_idle(task):
-    if worker_execution.transferred(task) and worker_execution.evidence(task)['state'] != 'idle':
+    if not worker_execution.transferred(task):
+        return
+    try:
+        observed = worker_execution.evidence(task)
+    except worker_execution.LifecyclePending as error:
+        raise RevisionBlocked(str(error)) from error
+    if observed['state'] != 'idle':
         raise RevisionBlocked('Exact Worker is busy; correction was not sent')
+
+
+def planner_reconcile_only(name, task, reservation):
+    """Only the exact Planner's inspection revisions can coexist with a seen repair."""
+    import work_continuation
+    if not worker_execution.transferred(task) or reservation.get('state') != 'sending':
+        return False
+    acp = reservation.get('acp_pid')
+    route = task['execution']['route']
+    revisions = reservation.get('revisions')
+    return (not reservation.get('uncertain') and reservation.get('gbatch_sends') == []
+            and reservation.get('board_sends') == []
+            and acp is not None and work_continuation.local_execution(reservation, reservation.get('editor_pid'), acp)
+            and str(route['process']['pid']) not in reservation['processes']
+            and read(Path(name))['session'] != route['codex_session']['id']
+            and bool(revisions) and reservation.get('reconciles') == [
+                work_continuation.reconcile_key(dict(scope='reconcile', origin=name, revision=revision))
+                for revision in revisions])
 
 
 @contextmanager
@@ -209,12 +233,16 @@ def revision_target(request, pane):
         require_revision_idle(task)
         path = folder / ('.revision-' + task['id'])
         previous = read(path) if path.exists() else None
-        if previous and (previous['delivery'] != 'sent' or
-                         (task.get('report') or {}).get('reported_at') == previous['reported_at']):
+        report = task.get('report') or {}
+        if previous and (previous['delivery'] != 'sent' or report.get('reported_at') == previous['reported_at']
+                         or ('seen_request' in request and previous.get('seen_request') and report.get('state') == 'running')):
             raise RevisionBlocked('Revision delivery is uncertain or awaiting a revised report; do not resend')
-        for flight in (folder / '.continuations', folder / ('.continuations-' + task['id'])):
+        planner = folder / '.continuations'
+        for flight in (planner, folder / ('.continuations-' + task['id'])):
             reservation = read(flight) if flight.exists() else None
             if reservation and (reservation.get('uncertain') or reservation.get('state') in ('queued', 'sending')):
+                if flight == planner and 'seen_request' in request and planner_reconcile_only(name, task, reservation):
+                    continue
                 raise RevisionBlocked('Continuation delivery is pending or uncertain; no competing revision send')
         items = [read(entry) for entry in folder.glob('*.json')]
         assigned = [item for item in items if item['origin'] == name and item.get('worker') == task['id']

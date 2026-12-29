@@ -1,4 +1,5 @@
 """Real local gbatch-watch conflict and exact Planner continuation checks."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -267,7 +268,7 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
                 finally:
                     self.stop_watch()
 
-    def test_busy_then_idle(self):
+    def detached_watch(self, *, compacted=False):
         self.foreground(detached=True)
         remote = self.base/'remote.git'
         self.git('init', '--bare', str(remote))
@@ -281,6 +282,9 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
             with history.open('a') as stream:
                 print(json.dumps(dict(type='event_msg', payload=dict(type=kind, turn_id='one'))), file=stream)
         event('task_started')
+        if compacted:
+            with history.open('a') as stream:
+                print(json.dumps(dict(type='compacted', payload='x' * (2 * 1024 * 1024))), file=stream)
         self.worker['codex_session'] = dict(home=str(self.base), id=thread)
         pid = self.worker['pane_pid']
         started = subprocess.check_output(['ps', '-p', pid, '-o', 'lstart='], text=True).strip()
@@ -288,6 +292,67 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         self.worker['execution'] = dict(owner='worker', route=route)
         self.report('current')
         self.record.write_text('change\n:batch/test\n')
+        return event
+
+    def test_planner_reconcile_during_seen_repair(self):
+        event = self.detached_watch()
+        event('task_complete')
+        folder = self.revision.parent
+        planner = folder/'.continuations'
+        worker = folder/('.continuations-' + self.worker['id'])
+        revision = 'd' * 64
+        key = hashlib.sha256(json.dumps([self.origin, revision]).encode()).hexdigest()
+        processes = {str(pid): subprocess.check_output(['ps', '-p', str(pid), '-o', 'lstart='], text=True).strip()
+                     for pid in (os.getppid(), os.getpid())}
+        flight = dict(state='sending', editor_pid=os.getppid(), acp_pid=os.getpid(), processes=processes,
+                      revisions=[revision], reconciles=[key], gbatch_sends=[], board_sends=[])
+        original = json.dumps(flight)
+        planner.write_text(original)
+        worker.write_text(json.dumps(dict(state='sending')))
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'Continuation delivery' in self.output.read_text())
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(self.log.read_text(), '')
+        planner.write_text(json.dumps(dict(flight, reconciles=[])))
+        worker.write_text(json.dumps(dict(state='idle')))
+        self.wait_for(lambda: self.output.read_text().count('Continuation delivery') >= 2)
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(self.log.read_text(), '')
+        planner.write_text(original)
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.assertEqual(planner.read_text(), original)
+        receipt = json.loads(self.revision.read_text())
+        self.assertEqual(self.received.read_text().count('Seen conflict request'), 1)
+        self.assertIn(receipt['seen_request'], self.received.read_text())
+
+    def test_unknown_then_idle(self):
+        event = self.detached_watch(compacted=True)
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('lifecycle is unknown') >= 3, timeout=10)
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(self.log.read_text(), '')
+        self.assertNotIn('retry limit', self.output.read_text())
+        event('task_complete')
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.assertEqual(self.received.read_text().count('Seen conflict request'), 1)
+
+    def test_received_before_compaction(self):
+        event = self.detached_watch(compacted=True)
+        self.revision.write_text(json.dumps(dict(delivery='sent', reported_at=None, seen_request='a'*32, stale=[])))
+        self.worker['report']['state'] = 'running'
+        self.report('working')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'lifecycle is unknown' in self.output.read_text())
+        event('task_complete')
+        self.wait_for(lambda: 'awaiting a revised report' in self.output.read_text() or self.received.read_bytes())
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_busy_then_idle(self):
+        event = self.detached_watch()
         self.start_watch()
         self.addCleanup(self.stop_watch)
         for count in range(1, 5):
@@ -556,7 +621,7 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
             (self.batch/'fixed').write_text(str(index))
             self.git('add', 'fixed', cwd=self.batch)
             self.git('commit', '-qam', 'repair', cwd=self.batch)
-            self.wait_for(lambda: self.record.read_text() == 'change\nbatch/test\n')
+            self.wait_for(lambda: self.record.read_text() == 'change\nbatch/test\n', timeout=10)
             self.wait_for(lambda: self.git('rev-parse', 'seen', cwd=remote) == self.git('rev-parse', 'seen'))
             self.assertEqual(self.git('show', 'seen:fixed', cwd=remote), str(index))
         self.assertIsNone(self.watcher.poll())

@@ -14,6 +14,10 @@ import worker_log
 ROUTE_FIELDS = ('branch', 'worktree', 'plan_tasks', 'codex_session', 'pane', 'pane_pid', 'tmux_server')
 
 
+class LifecyclePending(ValueError):
+    """The bound rollout has no complete lifecycle evidence in its current tail."""
+
+
 def transferred(worker):
     return (worker.get('execution') or {}).get('owner') == 'worker'
 
@@ -100,7 +104,7 @@ def evidence(worker):
                 raise ValueError('Worker lifecycle lacks an exact turn ID')
             return dict(state='busy' if payload['type'] == 'task_started' else 'idle',
                         turn=payload['turn_id'], lifecycle=payload['type'], path=str(path), offset=size)
-    raise ValueError('Worker lifecycle is unknown; no send permitted')
+    raise LifecyclePending('Worker lifecycle is unknown; no send permitted')
 
 
 def history(route):
@@ -125,7 +129,7 @@ def history(route):
         records = []
         for raw in stream.read().splitlines(keepends=True):
             if not raw.endswith(b'\n'):
-                raise ValueError('Worker lifecycle write is incomplete; wait for exact evidence')
+                raise LifecyclePending('Worker lifecycle write is incomplete; wait for exact evidence')
             records.append(json.loads(raw))
     return paths[0], size, records
 
