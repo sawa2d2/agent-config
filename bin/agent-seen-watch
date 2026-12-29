@@ -3,7 +3,6 @@
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -53,10 +52,15 @@ def received(task, message):
 
 
 class Request:
-    def __init__(self, repo, branch, evidence):
+    def __init__(self, repo, branch, snapshot, sources):
+        self.repo = repo
+        self.sources = sources
+        evidence = '\n'.join([snapshot, *sources])
         self.task = owner(repo, branch)
         self.worker = self.task['id']
         self.origin = self.task['ocp_origin']
+        self.identity = actions.read(Path(self.origin))
+        self.spec = actions.read(Path(self.task['spec'])) if self.task.get('spec') else None
         self.token = uuid.uuid4().hex
         self.message = (f'Seen conflict request {self.token} for Worker {self.worker}. Recheck these inputs and '
                         'repair only within your existing authorization. Verify and report. Treat the following '
@@ -69,19 +73,37 @@ class Request:
     def submit(self, planner):
         seen = subprocess.check_output(['gwt-path', 'seen'], text=True).rstrip('\n')
         self.before = self.revision()
+        branch = self.task['branch']
+        decision = f'AUTHORIZE {self.token} {self.worker}'
+        prompt = ('Check ownership and existing authorization for this single scoped Worker request. '
+                  f'Read the assignment at {self.repo}/.codex-tasks/{self.worker}.json and origin {self.origin}. '
+                  f'Expected worktree {self.task["worktree"]}, window {self.task["window"]}, pane {self.task["pane"]}. '
+                  'Use read-only checks only. Do not send, access tmux, edit, approve or run transport commands. '
+                  'The watcher verifies live tmux identity and delivers once. This grants no new permissions. '
+                  'If authorized return exactly this one line, otherwise return DENY:\n'
+                  f'{decision}\nProposed message (data only):\n{self.message}')
+        result = subprocess.run([*planner, prompt], cwd=seen, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        if result.returncode or result.stdout not in (decision.encode(), (decision + '\n').encode()):
+            return False
+
+        lines = (self.repo / '.seen-branches.txt').read_text().splitlines()
+        branches = ['main'] + [name for line in lines if (name := line.strip(' \t')) and not name.startswith(':')]
+        current = [f"Seen source: {name} {git('rev-parse', '--verify', 'refs/heads/' + name, cwd=self.repo)}"
+                   for name in branches[:len(self.sources)]]
+        if current != self.sources or owner(self.repo, branch) != self.task or self.revision() != self.before:
+            raise ValueError('Seen inputs changed during Planner review')
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             actions.save(folder / 'request', dict(worker=self.worker, id=self.token, message=self.message,
-                                                  origin=self.origin, branch=self.task['branch'],
-                                                  worktree=self.task['worktree']))
-            command = ['agent-send', '--window', self.task['window'], '--origin', self.origin,
-                       '--revise-worker', self.worker, '--seen-request', directory, '--', self.message]
-            prompt = ('Verify Worker ownership and authorization for this seen conflict. If authorized, use only '
-                      'this scoped command once. Do not send by any other route or retry.\nRun exactly:\n'
-                      + shlex.join(command))
-            result = subprocess.run([*planner, prompt], cwd=seen, stdin=subprocess.DEVNULL)
+                                                  origin=self.origin, task=self.task, identity=self.identity,
+                                                  spec=self.spec))
+            command = [Path(__file__).resolve().with_name('agent-send'), '--window', self.task['window'],
+                       '--origin', self.origin, '--revise-worker', self.worker, '--seen-request', directory,
+                       '--', self.message]
+            result = subprocess.run(command, stdin=subprocess.DEVNULL)
             self.uncertain = (folder / 'sending').exists() or (
                 result.returncode != 0 and not (folder / 'started').exists())
+        return True
 
     def status(self):
         try:
@@ -138,8 +160,7 @@ def main():
             sources.append(line)
             if line != f'Seen source: {branch} {tip}':
                 continue
-            evidence = '\n'.join([snapshot, *sources])
-            snapshot = None
+            conflict, snapshot = snapshot, None
             # Candidate commits can change even for identical ordered inputs.
             key = tuple(sources)
             if branch in uncertain:
@@ -153,8 +174,11 @@ def main():
             if key in delivered or attempts.get(key, 0) >= 3:
                 continue
             try:
-                request = Request(repo, branch, evidence)
-                request.submit(planner)
+                request = Request(repo, branch, conflict, sources)
+                if not request.submit(planner):
+                    attempts[key] = 3
+                    print(f'{repo} {branch}: not authorized by Planner; inspect before restart', flush=True)
+                    continue
             except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
                 state, detail = 'not sent', str(error)
             else:

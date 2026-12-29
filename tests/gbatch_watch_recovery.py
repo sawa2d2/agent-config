@@ -139,12 +139,22 @@ class Recovery(unittest.TestCase):
             self.env.pop(key, None)
         for agent in ('codex', 'claude', 'bob'):
             self.script(agent, """
-import shlex, subprocess
-skip = os.environ.get('SKIP_FIRST') and not os.path.getsize(os.environ['TASK_LOG'])
 with open(os.environ['TASK_LOG'], 'a') as log:
     print(json.dumps([os.getcwd(), os.path.basename(sys.argv[0]), sys.argv[1:]]), file=log)
-if not skip and 'Run exactly:\\n' in sys.argv[-1]:
-    subprocess.run(shlex.split(sys.argv[-1].split('Run exactly:\\n')[1]), check=not os.environ.get('LOSE_REPLY'))
+decision = next(line for line in sys.argv[-1].splitlines() if line.startswith('AUTHORIZE '))
+if os.environ.get('CHANGE_LIST'):
+    with open(os.environ['CHANGE_LIST'], 'w') as record:
+        print('batch/test', file=record)
+if os.environ.get('CHANGE_OWNER'):
+    path = os.environ['CHANGE_OWNER']
+    with open(path) as ledger:
+        worker = json.load(ledger)
+    with open(path, 'w') as ledger:
+        json.dump(dict(worker, pane='%99'), ledger)
+if os.environ.get('OPEN_PERMIT'):
+    with open(os.environ['OPEN_PERMIT'], 'w') as item:
+        json.dump(dict(origin=os.environ['OWNER'], worker='a'*32, status='open', category='permission'), item)
+print(decision + os.environ.get('EXTRA', ''))
 """)
         self.script('sleep', 'import time; time.sleep(.1)')
 
@@ -193,21 +203,54 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         self.worker['report']['reported_at'] = str(index)
         self.ledger.write_text(json.dumps(self.worker))
 
-    def test_planner_success_without_worker_send(self):
+    def test_inexact_decision(self):
         self.foreground()
-        self.record.write_text('change\nbatch/test\n')
-        self.env['SKIP_FIRST'] = '1'
+        self.env['EXTRA'] = ' but wait'
+        self.check_no_send('not authorized')
+
+    def test_colon_comment_before_conflict(self):
+        self.foreground()
+        self.record.write_text('change\n\n \t\n \t:paused\nbatch/test\n')
+        self.check_seen_delivery(['main', 'change', 'batch/test'])
+
+    def test_hash_branch(self):
+        self.foreground()
+        self.git('branch', '#topic', 'change')
+        self.record.write_text('#topic\nbatch/test\n')
+        self.check_seen_delivery(['main', '#topic', 'batch/test'])
+
+    def check_seen_delivery(self, branches):
         self.start_watch()
         self.addCleanup(self.stop_watch)
-        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 6)
-        calls = list(map(json.loads, self.log.read_text().splitlines()))
-        self.assertEqual(len(calls), 2, self.output.read_text()[-500:])
-        self.assert_request(calls[1], 'bob', ['run'])
-        self.assertIn('batch/test: not sent', self.output.read_text())
-        self.assertIn('batch/test: delivered', self.output.read_text())
-        self.assertEqual(self.received.read_bytes().count(b'Conflicting branch: batch/test'), 1)
-        self.assertIn(str(self.repo).encode(), self.received.read_bytes())
-        self.assertIn(self.git('rev-parse', 'batch/test').encode(), self.received.read_bytes())
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 5)
+        self.assertIn('batch/test: delivered', self.output.read_text(), self.output.read_text()[-500:])
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        message = self.received.read_text()
+        self.assertEqual(message.count('Seen conflict request'), 1)
+        self.assertEqual([line for line in message.splitlines() if line.startswith('Seen source: ')],
+                         [f"Seen source: {branch} {self.git('rev-parse', branch)}" for branch in branches])
+
+    def test_changed_sources(self):
+        self.foreground()
+        self.env['CHANGE_LIST'] = str(self.repo/'.seen-branches.txt')
+        self.check_no_send('inputs changed')
+
+    def test_changed_worker(self):
+        self.foreground()
+        self.env['CHANGE_OWNER'] = str(self.ledger)
+        self.check_no_send('inputs changed')
+
+    def test_new_permission_wait(self):
+        self.foreground()
+        self.env.update(OPEN_PERMIT=str(self.revision.parent/'permit.json'), OWNER=self.origin)
+        self.check_no_send('approval')
+
+    def check_no_send(self, reason):
+        self.record.write_text('change\nbatch/test\n')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: reason in self.output.read_text())
+        self.assertEqual(self.received.read_bytes(), b'')
 
     def test_unsent_scoped_send(self):
         self.foreground()
@@ -220,6 +263,8 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         self.assertIn('batch/test: delivered', self.output.read_text())
         self.assertEqual(len(self.log.read_text().splitlines()), 2)
         self.assertEqual(self.received.read_bytes().count(b'Seen conflict request'), 1)
+        self.assertIn(str(self.repo).encode(), self.received.read_bytes())
+        self.assertIn(self.git('rev-parse', 'batch/test').encode(), self.received.read_bytes())
 
     def test_wrong_worker_repository(self):
         self.foreground()
@@ -284,7 +329,9 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         prompt = argv[-1]
         self.assertIn(f'Repository: {self.repo}\n', prompt)
         self.assertIn('Conflicting branch: batch/test\n', prompt)
-        self.assertIn('worker', prompt.lower())
+        self.assertNotIn('agent-send', prompt)
+        self.assertIn('AUTHORIZE ', prompt)
+        self.assertIn(str(self.ledger), prompt)
         conflict = next(line for line in prompt.splitlines() if line.startswith('Seen conflict: '))
         self.assertIn(conflict, self.output.read_text().splitlines())
         self.assertTrue(conflict.endswith(' batch/test ' + self.git('rev-parse', 'batch/test')))
@@ -403,19 +450,21 @@ sys.exit(1)
         self.assertEqual(self.log.read_text().splitlines(), ['missing'] * 3)
         self.assertIn('retry limit reached', self.output.read_text())
 
-    def test_uncertain_delivery(self):
+    def test_failed_planner_cannot_authorize(self):
         self.foreground()
         self.record.write_text('change\nbatch/test\n')
         self.script('bob', """
 with open(os.environ['TASK_LOG'], 'a') as log:
     print('started', file=log)
+print(next(line for line in sys.argv[-1].splitlines() if line.startswith('AUTHORIZE ')))
 sys.exit(1)
 """)
         self.start_watch()
         self.addCleanup(self.stop_watch)
         self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 5)
         self.assertEqual(self.log.read_text().splitlines(), ['started'])
-        self.assertIn('batch/test: delivery uncertain', self.output.read_text())
+        self.assertIn('batch/test: not authorized', self.output.read_text())
+        self.assertEqual(self.received.read_bytes(), b'')
         self.assertIn('inspect', self.output.read_text())
 
     def test_conflict_delivery(self):

@@ -208,9 +208,14 @@ def revision_send(request, pane):
             reservation = read(flight) if flight.exists() else None
             if reservation and (reservation.get('uncertain') or reservation.get('state') in ('queued', 'sending')):
                 raise ValueError('Continuation delivery is pending or uncertain; no competing revision send')
-        merges = [read(entry) for entry in folder.glob('*.json')]
-        merges = [item for item in merges if item['origin'] == name and item.get('worker') == task['id']
-                  and item['category'] == 'merge' and item['status'] == 'open']
+        items = [read(entry) for entry in folder.glob('*.json')]
+        assigned = [item for item in items if item['origin'] == name and item.get('worker') == task['id']
+                    and item['status'] == 'open']
+        merges = [item for item in assigned if item['category'] == 'merge']
+        if 'seen_request' in request:
+            if ((task.get('report') or {}).get('state') == 'needs-input'
+                    or any(item['category'] != 'merge' or item.get('delivery') for item in assigned)):
+                raise ValueError('Seen Worker has an open action or submitted approval; no send permitted')
         # Failed transport leaves readiness and actions untouched. Generic sends
         # already require exact-owner inspection of uncertain delivery, not replay;
         # do not introduce a separate reservation with no reconciliation path.

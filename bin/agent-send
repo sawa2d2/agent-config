@@ -59,8 +59,10 @@ def main():
         if args.revise_worker:
             scope = cockpit_actions.revision_send(request, pane)
         with scope as worker, (task_spec.revision(worker, args.add_requirements) if worker else nullcontext('')) as suffix:
-            if args.seen_request and (worker['branch'], worker['worktree']) != (expected['branch'], expected['worktree']):
-                raise ValueError('Seen Worker branch or worktree changed')
+            if args.seen_request:
+                if (worker != expected['task'] or cockpit_actions.read(Path(args.origin)) != expected['identity']
+                        or (worker.get('spec') and cockpit_actions.read(Path(worker['spec'])) != expected['spec'])):
+                    raise ValueError('Seen Worker identity or scope changed during review')
             if args.message:
                 buffer = 'agent-send-' + uuid.uuid4().hex
                 tmux('load-buffer', '-b', buffer, '-', input=(args.message + suffix).encode())

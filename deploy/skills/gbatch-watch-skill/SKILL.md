@@ -23,7 +23,11 @@ For authorized publication, run `agent-seen-watch` until Ctrl+C. It retries Git
 every three seconds. A conflict requires one active Worker for the failing
 branch with a matching repository, worktree and OCP origin. The configured
 `AGENT_CONFIG_ACP_PLANNER_MODEL` checks authorization in the seen worktree
-and uses the supplied scoped `agent-send` command once. Only a matching
+and returns only a decision. A failed Planner or any answer other than the
+exact affirmative for that request and Worker stops that input until restart.
+The watcher rechecks ordered inputs, Worker ownership, scope and outstanding
+actions, then calls its scoped `agent-send` once. The Planner needs no tmux
+access. Only a matching
 Worker revision receipt or exact Worker input history confirms delivery.
 The watcher tries up to three times for an unsent request with unchanged
 inputs. For uncertain delivery it checks history on subsequent conflicts
