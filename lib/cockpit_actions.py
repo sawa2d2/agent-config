@@ -184,6 +184,25 @@ def window(name, task_id):
     return None
 
 
+def seen_marker(task, digest):
+    if not re.fullmatch('[0-9a-f]{64}', digest):
+        raise ValueError('Invalid uncommitted change digest')
+    return Path(task['ocp_origin'] + '.actions') / ('.seen-' + task['id'] + '-' + digest)
+
+
+def require_finished_worker(task):
+    report = task.get('report') or {}
+    if report.get('state') != 'completed' or not report.get('reported_at') or not task.get('codex_session'):
+        raise RevisionBlocked('Waiting for a completed Worker report and bound session')
+    # Managed Workers have no transferred execution route. Check their bound turn too.
+    if not worker_execution.transferred(task):
+        import delegate_startup
+        if not delegate_startup.agent_process(task['pane'], 'codex'):
+            raise RevisionBlocked('Waiting for the assigned Codex process')
+    if worker_execution.lifecycle(task)['lifecycle'] != 'task_complete':
+        raise RevisionBlocked('Worker busy or interrupted; waiting for a completed turn')
+
+
 class RevisionBlocked(ValueError):
     """No transport attempted. Recheck readiness on the next poll."""
 
@@ -240,6 +259,10 @@ def revision_target(request, pane):
         planner = folder / '.continuations'
         for flight in (planner, folder / ('.continuations-' + task['id'])):
             reservation = read(flight) if flight.exists() else None
+            if (reservation and flight.name != '.continuations' and 'seen_request' in request
+                    and worker_execution.transferred(task)):
+                import work_continuation
+                reservation = work_continuation.reconcile_worker(task, flight, reservation)
             if reservation and (reservation.get('uncertain') or reservation.get('state') in ('queued', 'sending')):
                 if flight == planner and 'seen_request' in request and planner_reconcile_only(name, task, reservation):
                     continue
@@ -248,6 +271,10 @@ def revision_target(request, pane):
         assigned = [item for item in items if item['origin'] == name and item.get('worker') == task['id']
                     and item['status'] == 'open']
         merges = [item for item in assigned if item['category'] == 'merge']
+        if request.get('uncommitted'):
+            if assigned != merges:
+                raise RevisionBlocked('Waiting for the Worker human action')
+            require_finished_worker(task)
         if 'seen_request' in request:
             if (task.get('report') or {}).get('state') == 'needs-input':
                 raise RevisionBlocked('Seen Worker needs input; no send permitted')
@@ -272,8 +299,8 @@ def revision_send(request, pane):
         if 'seen_request' in request:
             revision['seen_request'] = request['seen_request']
         save(path, revision)
-        if 'seen_request' in request:
-            return  # Preserve live actions. The stale IDs fence activation of old approvals.
+        if 'seen_request' in request and not request.get('uncommitted'):
+            return  # Conflict repairs preserve live actions and fence stale approvals.
         for item in merges:
             if not item.get('delivery'):
                 save(path.parent / (item['id'] + '.json'), dict(item, status='resolved',
@@ -462,7 +489,8 @@ def command(request):
             continuation = folder / ('.continuations-' + task['id'])
             if continuation.exists():
                 flight = read(continuation)
-                if flight and flight['state'] == 'sending' and not worker_execution.delivered_turn_finished(observed, flight):
+                if (flight and flight['state'] == 'sending' and
+                        worker_execution.delivery_outcome(task, observed, flight) not in ('task_complete', 'turn_aborted')):
                     raise ValueError('Worker delivery is uncertain; no reply replay or competing send')
         if request.get('id') and not previous:
             raise ValueError('Unknown action ID in this conversation')

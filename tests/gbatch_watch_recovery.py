@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import time
 import unittest
@@ -126,7 +127,7 @@ class Recovery(unittest.TestCase):
                 if watcher.poll() is None:
                     os.killpg(watcher.pid, signal.SIGTERM)
 
-    def foreground(self, *, detached=False):
+    def foreground(self, *, detached=False, commit=False):
         self.fixture()
         self.git('switch', 'main')
         self.seen = self.base/'seen with spaces'
@@ -183,8 +184,23 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         if detached:
             receiver = self.base/'receiver/codex'
             receiver.parent.mkdir()
-            receiver.symlink_to(shutil.which('cat'))
-        command = 'stty raw -echo && exec ' + shlex.quote(str(receiver)) + ' > ' + shlex.quote(str(self.received))
+            if commit:
+                self.script('receiver/codex', r"""
+import subprocess
+message = b''
+while True:
+    char = os.read(0, 1)
+    os.write(1, char)
+    message += char
+    if char == b'\r':
+        assert b'local commit only' in message and b'no push' in message
+        assert open('file').read() == 'remaining\n'
+        subprocess.run(['git', 'commit', '-qm', 'Reviewed remaining work', '--', 'file'], check=True)
+        message = b''
+""")
+            else:
+                receiver.symlink_to(shutil.which('cat'))
+        command = 'cd ' + shlex.quote(str(self.batch)) + ' && stty raw -echo && exec ' + shlex.quote(str(receiver)) + ' > ' + shlex.quote(str(self.received))
         pane = tmux('-f', '/dev/null', 'new-session', '-dP', '-F', '#{pane_id}', command)
         self.addCleanup(tmux, 'kill-server')
         worker = 'a' * 32
@@ -208,6 +224,187 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
     def report(self, index):
         self.worker['report']['reported_at'] = str(index)
         self.ledger.write_text(json.dumps(self.worker))
+
+    def worker_turn(self):
+        thread = '11111111-2222-3333-4444-555555555555'
+        history = self.base/'sessions/2026/01/01'/f'rollout-test-{thread}.jsonl'
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(self.batch)))) + '\n')
+        def event(kind):
+            with history.open('a') as stream:
+                print(json.dumps(dict(type='event_msg', payload=dict(type=kind, turn_id='one'))), file=stream)
+        self.worker['codex_session'] = dict(home=str(self.base), id=thread)
+        self.report('current')
+        return event
+
+    def test_uncommitted(self):
+        self.foreground(detached=True, commit=True)
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.record.write_text('batch/test\n')
+        tip = self.git('rev-parse', 'batch/test')
+        event = self.worker_turn()
+        event('task_started')
+        self.start_watch(self.repo)
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'seen is current' in self.output.read_text())
+        self.assertNotIn('uncommitted', self.output.read_text())
+        (self.batch/'file').write_text('staged\n')
+        self.git('add', 'file', cwd=self.batch)
+        (self.batch/'file').write_text('remaining\n')
+        extra = self.batch/'other work'
+        extra.write_text('unrelated')
+        self.wait_for(lambda: 'batch/test: uncommitted staged, unstaged, untracked changes are absent from seen'
+                      in self.output.read_text())
+        self.wait_for(lambda: 'busy' in self.output.read_text())
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+        event('task_complete')
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.wait_for(lambda: self.git('show', 'seen:file', cwd=remote) == 'remaining')
+        self.assertEqual(self.git('rev-parse', 'batch/test^'), tip)
+        self.assertEqual(self.git('branch', '--list', cwd=remote).strip(), 'seen')
+        self.assertEqual(self.git('status', '--porcelain', cwd=self.batch), '?? "other work"')
+        self.assertEqual(self.received.read_bytes().count(b'Seen uncommitted request'), 1)
+
+    def test_uncommitted_restart(self):
+        self.foreground(detached=True)
+        self.record.write_text('batch/test\n')
+        (self.batch/'new').write_text('untracked')
+        self.worker_turn()('task_complete')
+        item = self.revision.parent/('c'*32+'.json')
+        item.write_text(json.dumps(dict(origin=self.origin, worker=self.worker['id'], status='open', category='manual')))
+        self.start_watch(self.repo)
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'human action' in self.output.read_text())
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+        item.unlink()
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.stop_watch()
+        self.report('revised')
+        self.start_watch(self.repo)
+        self.wait_for(lambda: self.output.read_text().count('poll') >= 5)
+        self.assertEqual(self.received.read_bytes().count(b'Seen uncommitted request'), 1)
+        (self.batch/'new').write_text('different')
+        self.wait_for(lambda: self.received.read_bytes().count(b'Seen uncommitted request') == 2)
+
+    def uncommitted_merge(self):
+        self.foreground(detached=True)
+        self.record.write_text('batch/test\n')
+        (self.batch/'new').write_text('untracked')
+        self.worker_turn()('task_complete')
+        item = dict(id='c'*32, origin=self.origin, worker=self.worker['id'], status='open', category='merge',
+                    reply=dict(target=self.origin, worktree=str(self.batch), content=f'A "{self.batch}"'))
+        path = self.revision.parent/(item['id']+'.json')
+        path.write_text(json.dumps(item))
+        self.addCleanup(self.stop_watch)
+        return path, item
+
+    def test_uncommitted_merge(self):
+        path, item = self.uncommitted_merge()
+        self.start_watch(self.repo)
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 4)
+        message = self.received.read_bytes()
+        self.assertEqual(message.count(b'Seen uncommitted request'), 1)
+        self.assertIn(b'local commit only, no push', message)
+        self.assertEqual(json.loads(self.revision.read_text())['stale'], [item['id']])
+        self.assertEqual(json.loads(path.read_text())['status'], 'resolved')
+
+    def test_uncommitted_submitted_merge(self):
+        path, item = self.uncommitted_merge()
+        revision = self.revision.read_bytes()
+        for delivery in ('pending', 'sent'):
+            with self.subTest(delivery=delivery):
+                original = json.dumps(dict(item, delivery=delivery))
+                path.write_text(original)
+                self.start_watch(self.repo)
+                self.wait_for(lambda: self.output.read_text().count('poll\n') >= 2)
+                self.stop_watch()
+                self.assertEqual(self.log.read_text(), '')
+                self.assertEqual(self.received.read_bytes(), b'')
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(self.revision.read_bytes(), revision)
+
+    def test_uncommitted_uncertain_merge(self):
+        path, item = self.uncommitted_merge()
+        self.env['LOSE_REPLY'] = '1'
+        self.start_watch(self.repo)
+        self.wait_for(lambda: 'delivery uncertain' in self.output.read_text())
+        self.assertEqual(self.received.read_bytes().count(b'Seen uncommitted request'), 1)
+        self.assertEqual(json.loads(path.read_text()), item)
+
+    def test_uncommitted_marked_branch(self):
+        self.foreground()
+        self.record.write_text('change\n:batch/test\n')
+        (self.batch/'file').write_text('not committed')
+        (self.repo/'unlisted').touch()
+        self.worker['report']['state'] = 'needs-input'
+        self.report('waiting')
+        self.start_watch(self.repo)
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'batch/test: uncommitted unstaged changes are absent from seen' in self.output.read_text())
+        self.wait_for(lambda: 'needs input' in self.output.read_text())
+        self.assertNotIn('main: uncommitted', self.output.read_text())
+        self.assertEqual(self.record.read_text(), 'change\n:batch/test\n')
+        self.assertEqual(self.received.read_bytes(), b'')
+
+    def interrupted_send(self, received):
+        self.foreground(detached=True)
+        self.record.write_text('change\n:batch/test\n')
+        self.worker_turn()('task_complete')
+        history, = (self.base/'sessions').rglob('*.jsonl')
+        pid = self.worker['pane_pid']
+        started = subprocess.check_output(['ps', '-p', pid, '-o', 'lstart='], text=True).strip()
+        route = dict(self.worker, repo=str(self.repo), process=dict(pid=int(pid), started=started))
+        self.worker['execution'] = dict(owner='worker', route=route)
+        self.report('current')
+        path = self.revision.parent/('.continuations-' + self.worker['id'])
+        flight = dict(state='sending', token='d'*32, expires=0, path=str(history),
+                      offset=history.stat().st_size, turn='one', handoff='before', next_handoff='after')
+        path.write_text(json.dumps(flight))
+        with history.open('a') as stream:
+            for i in range(5):
+                message = 'Worker continuation ' + flight['token'] + ': Continue' if received and not i else 'Other input'
+                for record in [dict(type='event_msg', payload=dict(type='task_started', turn_id=str(i))),
+                               dict(type='response_item', payload=dict(role='user', content=[dict(type='input_text', text=message)])),
+                               dict(type='event_msg', payload=dict(type='task_complete', turn_id=str(i)))]:
+                    print(json.dumps(record), file=stream)
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        return path, flight
+
+    def check_recovered_conflict(self):
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 5)
+        self.assertEqual(self.received.read_bytes().count(b'Seen conflict request'), 1)
+        self.assertNotIn(b'Worker continuation', self.received.read_bytes())
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertEqual(self.record.read_text(), 'change\n:batch/test\n')
+
+    def test_interrupted_absent(self):
+        path, flight = self.interrupted_send(False)
+        self.wait_for(lambda: 'Continuation delivery' in self.output.read_text())
+        self.assertEqual(json.loads(path.read_text()), flight)
+        thread = self.worker['codex_session']['id']
+        with sqlite3.connect(self.base/'queue_1.sqlite') as db:
+            db.execute('CREATE TABLE queued_items(thread_id TEXT, payload_json TEXT)')
+            db.executemany('INSERT INTO queued_items VALUES (?,?)', [(key, json.dumps(flight['token'])) for key in (thread, 'other')])
+        polls = self.output.read_text().count('Continuation delivery')
+        self.wait_for(lambda: self.output.read_text().count('Continuation delivery') > polls)
+        self.assertEqual(json.loads(path.read_text()), flight)
+        self.assertFalse(self.received.read_bytes())
+        with db:
+            db.execute('DELETE FROM queued_items WHERE thread_id=?', (thread,))
+        self.check_recovered_conflict()
+        self.assertEqual(json.loads(path.read_text()), dict(state='idle', handoff='before'))
+
+    def test_interrupted_received(self):
+        path, flight = self.interrupted_send(True)
+        self.check_recovered_conflict()
+        self.assertEqual(json.loads(path.read_text()), dict(state='idle', previous=flight['token'], handoff='after'))
 
     def test_inexact_decision(self):
         self.foreground()
@@ -262,6 +459,8 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
                 self.start_watch()
                 try:
                     self.wait_for(lambda: 'submitted approval' in self.output.read_text())
+                    # Stop between Git runs so SIGINT cannot strand the fixture's lock at startup.
+                    self.wait_for(lambda: 'poll\n' in self.output.read_text())
                     self.assertEqual(self.log.read_text(), '')
                     self.assertEqual(self.received.read_bytes(), b'')
                     self.assertEqual(path.read_text(), original)
@@ -550,9 +749,9 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         for branch in ('main', 'change', 'batch/test'):
             self.assertIn(f"Seen source: {branch} {self.git('rev-parse', branch)}", prompt)
 
-    def start_watch(self):
+    def start_watch(self, cwd=None):
         with self.output.open('w') as out:
-            self.watcher = subprocess.Popen([ROOT/'bin/agent-seen-watch'], cwd=self.batch, env=self.env,
+            self.watcher = subprocess.Popen([ROOT/'bin/agent-seen-watch'], cwd=cwd or self.batch, env=self.env,
                                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 
     def wait_for(self, predicate, timeout=6):

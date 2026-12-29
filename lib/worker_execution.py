@@ -1,10 +1,13 @@
 """Exact worker transport evidence shared by human replies and continuation."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
 import subprocess
+import time
 import uuid
 
 import delegate_startup
@@ -96,6 +99,10 @@ def evidence(worker):
             'No send or uncertain delivery is replayed; a changed pane requires explicit recovery diagnosis.')
     if delegate_startup.agent_process(pane, 'codex') != process['pid']:
         raise ValueError('Worker process ownership changed; no send permitted')
+    return lifecycle(route)
+
+
+def lifecycle(route):
     path, size, records = history(route)
     for record in reversed(records):
         payload = record.get('payload', {})
@@ -134,44 +141,110 @@ def history(route):
     return paths[0], size, records
 
 
-def delivered_turn_finished(observed, reservation):
-    """Require the exact submitted token and its terminal lifecycle, not paste success."""
-    if observed['state'] != 'idle' or observed['offset'] <= reservation['offset']:
-        return False
-    seen = False
+def delivery_outcome(worker, observed, reservation):
+    """Return the token's terminal event, proven absence, or None for uncertainty."""
+    offset = reservation.get('offset')
+    if not isinstance(offset, int) or offset < 0 or not reservation.get('token'):
+        return None
+    if (observed['state'] != 'idle' or observed['offset'] <= offset
+            or reservation.get('path', observed['path']) != observed['path']):
+        return None
+    token = reservation['token']
+    turn = receipt_turn = outcome = None
+    received = user = later = False
     with Path(observed['path']).open('rb') as stream:
-        stream.seek(reservation['offset'])
+        stream.seek(offset)
         for raw in stream:
-            if not raw.endswith(b'\n'):
-                return False
+            if not raw.endswith(b'\n') or stream.tell() > observed['offset']:
+                return None
             record = json.loads(raw)
             payload = record.get('payload', {})
             if record.get('type') == 'response_item' and payload.get('role') == 'user':
-                seen = reservation['token'] in json.dumps(payload.get('content', []))
-            if (seen and record.get('type') == 'event_msg' and payload.get('type') in ('task_complete', 'turn_aborted')
-                    and payload.get('turn_id') == observed['turn']):
-                return True
-    return False
+                for item in payload.get('content', []):
+                    text = item.get('text', '') if isinstance(item, dict) else item
+                    if not isinstance(text, str):
+                        return None
+                    if text and not text.startswith('<environment_context>'):
+                        user = True
+                    if token in text:
+                        if text != token and not text.startswith('Worker continuation ' + token + ':'):
+                            return None  # A quoted token is not a receipt.
+                        received = True
+            if record.get('type') != 'event_msg':
+                continue
+            kind = payload.get('type')
+            if kind == 'task_started':
+                if turn is not None:
+                    return None
+                turn = payload.get('turn_id')
+                if not turn:
+                    return None
+            elif kind in ('task_complete', 'turn_aborted'):
+                if not payload.get('turn_id') or (turn and turn != payload['turn_id']):
+                    return None
+                if received:
+                    receipt_turn = payload['turn_id']
+                    received = False
+                if receipt_turn == payload['turn_id']:
+                    # A subsequent abort for this same turn supersedes completion.
+                    outcome = kind
+                if user and turn and turn != reservation.get('turn') and kind == 'task_complete':
+                    later = True
+                turn, user = None, False
+
+    if outcome:
+        return outcome
+
+    # The origin lock excludes a concurrent sender. Require a later consumed
+    # input and an empty native queue for this exact thread, never idle/age alone.
+    if (not later or received or turn or user or not reservation.get('path')
+            or not reservation.get('turn') or reservation.get('expires', float('inf')) > time.time()):
+        return None
+    session = worker['codex_session']
+    queue = Path(session['home']) / 'queue_1.sqlite'
+    try:
+        with closing(sqlite3.connect(queue.as_uri() + '?mode=ro', uri=True, timeout=0.2)) as db:
+            if db.execute('SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1', (session['id'],)).fetchone():
+                return None
+    except sqlite3.Error:
+        return None  # Missing, locked or incompatible queue cannot prove absence.
+    if evidence(worker) == observed:
+        return 'absent'
+    return None
+
+
+class NotSent(ValueError):
+    """Transport failed before tmux could paste any Worker input."""
 
 
 def send(worker, text):
-    observed = evidence(worker)
-    if observed['state'] != 'idle':
-        raise ValueError('Exact worker is busy; input was not sent')
-    route = worker['execution']['route']
-    buffer = 'worker-send-' + uuid.uuid4().hex
-    delegate_startup.tmux('load-buffer', '-b', buffer, '-', input=text)
+    attempted = False
     try:
-        if evidence(worker)['state'] != 'idle':
-            raise ValueError('Worker became busy before transport; input was not sent')
-        # Recheck tmux ownership at the actual paste/Enter boundary too.
-        condition = '#{&&:#{==:#{pid},' + str(route['tmux_server']) + '},#{&&:#{==:#{@codex_delegate_task},' + worker['id'] + '},#{==:#{pane_pid},' + str(route['pane_pid']) + '}}}'
-        result = delegate_startup.tmux('if-shell', '-F', '-t', route['pane'], condition,
-            'paste-buffer -p -r -t ' + route['pane'] + ' -b ' + buffer +
-            ' ; send-keys -t ' + route['pane'] + ' Enter ; display-message -p sent',
-            'display-message -p identity-changed')
-        if result != 'sent':
-            raise ValueError('Worker identity changed at transport boundary; delivery uncertain')
-    finally:
-        delegate_startup.tmux('delete-buffer', '-b', buffer)
-    return observed
+        observed = evidence(worker)
+        if observed['state'] != 'idle':
+            raise ValueError('Exact worker is busy; input was not sent')
+        route = worker['execution']['route']
+        buffer = 'worker-send-' + uuid.uuid4().hex
+        delegate_startup.tmux('load-buffer', '-b', buffer, '-', input=text)
+        try:
+            if evidence(worker)['state'] != 'idle':
+                raise ValueError('Worker became busy before transport; input was not sent')
+            # Recheck tmux ownership at the actual paste/Enter boundary too.
+            condition = '#{&&:#{==:#{pid},' + str(route['tmux_server']) + '},#{&&:#{==:#{@codex_delegate_task},' + worker['id'] + '},#{==:#{pane_pid},' + str(route['pane_pid']) + '}}}'
+            attempted = True
+            result = delegate_startup.tmux('if-shell', '-F', '-t', route['pane'], condition,
+                'paste-buffer -p -r -t ' + route['pane'] + ' -b ' + buffer +
+                ' ; send-keys -t ' + route['pane'] + ' Enter ; display-message -p sent',
+                'display-message -p identity-changed')
+            if result == 'identity-changed':
+                attempted = False
+                raise ValueError('Worker identity changed before paste; input was not sent')
+            if result != 'sent':
+                raise ValueError('Worker identity changed at transport boundary; delivery uncertain')
+        finally:
+            delegate_startup.tmux('delete-buffer', '-b', buffer)
+        return observed
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+        if attempted:
+            raise
+        raise NotSent(str(error)) from error

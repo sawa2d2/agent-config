@@ -34,6 +34,26 @@ inputs. For uncertain delivery it checks history on subsequent conflicts
 without resending. Inspect the displayed Worker and request ID before any
 manual retry or restart. Other Git errors never start an agent.
 
+For a Worker-owned continuation stuck in `sending`, the watcher checks the
+assigned Codex thread under the origin lock. A matching input and its terminal
+event settle that turn even after other turns. Without a receipt, recovery
+requires an expired reservation, a subsequent completed input, an empty
+queue for that thread in `queue_1.sqlite` and unchanged idle evidence.
+Unavailable queue evidence keeps an unconfirmed send pending. Recovery
+rechecks the current conflict and authorization without replaying old input.
+
+The watcher also reports staged, unstaged and untracked changes missing
+from seen in each listed branch's own worktree. A leading `:` keeps a
+conflicting branch excluded until its committed inputs merge successfully.
+After a completed report and an idle turn,
+the same Planner and scoped transport can ask the assigned Worker to verify
+and locally commit only its own authorized work. This request forbids push.
+An unsubmitted Merge alone permits this request. Successful delivery withdraws
+that stale Merge. Pending or sent approvals and other open Worker actions
+block delivery and remain unchanged.
+The watcher records the Worker and change digest before paste to prevent
+replay across restarts, including when the transport reply is lost.
+
 For a single watcher that exits
 on conflict and hands recovery to the Planner, use:
 

@@ -113,13 +113,18 @@ class AgentBoard(unittest.TestCase):
         request = dict(directory=str(self.root), workspace=str(self.root), editor_pid=os.getpid())
         with patch.dict(os.environ, AGENT_CONFIG_AUTO_CONTINUE='1'), \
              patch.object(continuation.worker_execution, 'evidence', return_value=dict(state='idle', lifecycle='task_complete')), \
-             patch.object(continuation.worker_execution, 'delivered_turn_finished', return_value=True), \
+             patch.object(continuation.worker_execution, 'delivery_outcome', return_value='task_complete'), \
              patch.object(continuation.worker_execution, 'send') as send:
             continuation.worker_tick(api, request)
             send.assert_not_called()
             message = board.command(dict(origin=self.a, op='post', to='worker:' + worker_id, body='Inspect contract'))
             continuation.worker_tick(api, dict(request, paused=True))
             send.assert_not_called()
+            send.side_effect = continuation.worker_execution.NotSent('buffer unavailable')
+            self.assertEqual(continuation.worker_tick(api, request)[0]['state'], 'blocked')
+            self.assertEqual(board.pending(self.b, worker_id)[0]['id'], message['id'])
+            send.reset_mock()
+            send.side_effect = None
             continuation.worker_tick(api, request)
             send.assert_called_once()
             self.assertIn('Inspect coordination messages only', send.call_args.args[1])

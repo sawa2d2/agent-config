@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -279,6 +281,35 @@ class WorkerOwned(unittest.TestCase):
         self.assertEqual(self.action(dict(op='list'))[0]['status'], 'open')
         self.tick()
         self.assertEqual(self.received(), 1)
+
+    def fail_transport(self, command):
+        self.bind_todo()
+        wrapper = self.base / 'tmux'
+        wrapper.write_text(f'#!/bin/sh\nif [ "$1" = {command} ]; then exit 1; fi\nexec ' +
+                           shlex.quote(shutil.which('tmux')) + ' "$@"\n')
+        wrapper.chmod(0o755)
+        self.env['PATH'] = str(self.base) + os.pathsep + self.env['PATH']
+        self.assertIn(command, self.tick()[0]['reason'])
+        self.assertEqual(self.received(), 0)
+        wrapper.unlink()
+
+    def test_uncertain_paste_waits_for_later_input(self):
+        self.fail_transport('if-shell')
+        path = Path(str(self.origin) + '.actions/.continuations-' + self.identity)
+        flight = json.loads(path.read_text())
+        self.assertEqual(flight['state'], 'sending')
+        flight['expires'] = 0
+        self.save(path, flight)
+        with sqlite3.connect(self.base/'codex-home/queue_1.sqlite') as db:
+            db.execute('CREATE TABLE queued_items(thread_id TEXT)')
+        self.assertEqual(self.tick()[0]['state'], 'waiting')
+        self.assertEqual(json.loads(path.read_text()), flight)
+        self.assertEqual(self.received(), 0)
+
+    def test_failed_buffer_releases_worker(self):
+        self.fail_transport('load-buffer')
+        self.assertEqual(self.tick()[0]['state'], 'sent')
+        self.wait(lambda: self.received() == 1)
 
     def test_expired_reservation_recovers_and_process_loss_blocks(self):
         self.bind_todo()
@@ -668,7 +699,7 @@ class WorkerOwned(unittest.TestCase):
             'assert(plan.has_assigned_tasks(b), "Worker scan error suppressed unrelated Managed restoration")\n' +
             'local clock=require("agent_config_continuation").plan_watch(b,' + json.dumps(str(self.base)) + ')\n' +
             'clock.tick()\n' +
-            'assert(vim.wait(5000,function() return not clock.polling end,20))\n' +
+            'assert(vim.wait(5000,function() return clock.status ~= nil and not clock.polling end,20))\n' +
             'vim.cmd("qa!")\n')
         env = dict(self.env, PATH=str(ROOT / 'bin') + ':' + os.environ['PATH'],
                    AGENT_CONFIG_DELEGATE_WORKSPACE=str(self.base))

@@ -51,6 +51,7 @@ def main():
                         args.revise_worker, args.origin, args.message):
                     raise ValueError('Seen request does not match Worker, origin and message')
                 request['seen_request'] = expected['id']
+                request['uncommitted'] = expected.get('uncommitted')
                 (args.seen_request / 'started').touch(exist_ok=False)
                 sending = args.seen_request / 'sending'
         panes = tmux('list-panes', '-t', target, '-F', '#{pane_index} #{pane_id}',
@@ -74,6 +75,11 @@ def main():
                         if args.seen_request:
                             cockpit_actions.require_revision_idle(worker)
                             # A lost transport reply must not turn into a second paste.
+                            if request['uncommitted']:
+                                cockpit_actions.require_finished_worker(worker)
+                                # Persist before paste, including a lost reply or watcher restart.
+                                marker = cockpit_actions.seen_marker(worker, request['uncommitted'])
+                                marker.touch(exist_ok=False)
                             sending.touch(exist_ok=False)
                         try:
                             result = tmux('if-shell', '-F', '-t', pane, condition,
@@ -86,6 +92,8 @@ def main():
                         if result.stdout.strip() == 'identity-changed':
                             if args.seen_request:
                                 sending.unlink()
+                                if request['uncommitted']:
+                                    marker.unlink()
                             raise ValueError('Worker identity changed at transport; input was not sent')
                         if result.stdout.strip() != 'sent':
                             raise ValueError('Scoped transport outcome uncertain; inspect the exact Worker report/pane; do not retry')
