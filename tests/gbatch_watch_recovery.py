@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -137,11 +139,157 @@ class Recovery(unittest.TestCase):
             self.env.pop(key, None)
         for agent in ('codex', 'claude', 'bob'):
             self.script(agent, """
+import shlex, subprocess
+skip = os.environ.get('SKIP_FIRST') and not os.path.getsize(os.environ['TASK_LOG'])
 with open(os.environ['TASK_LOG'], 'a') as log:
     print(json.dumps([os.getcwd(), os.path.basename(sys.argv[0]), sys.argv[1:]]), file=log)
+if not skip and 'Run exactly:\\n' in sys.argv[-1]:
+    subprocess.run(shlex.split(sys.argv[-1].split('Run exactly:\\n')[1]), check=not os.environ.get('LOSE_REPLY'))
 """)
         self.script('sleep', 'import time; time.sleep(.1)')
-        self.prompt = 'seen branch の worker にconflict 解消を依頼して'
+
+        socket = self.base/'socket'
+        self.env['TMUX'] = f'{socket},0,0'
+        self.env['REAL_TMUX'] = shutil.which('tmux')
+        self.script('tmux', '''
+import subprocess
+if os.environ.get('FAIL_BUFFER') and sys.argv[1] == 'load-buffer':
+    marker = os.path.join(os.environ['TASK_BASE'], 'failed')
+    if not os.path.exists(marker):
+        open(marker, 'x').close()
+        sys.exit(1)
+if os.environ.get('LOSE_REPLY') and sys.argv[1] == 'if-shell':
+    subprocess.run([os.environ['REAL_TMUX'], *sys.argv[1:]], check=True)
+    sys.exit(1)
+os.execv(os.environ['REAL_TMUX'], sys.argv)
+''')
+
+        def tmux(*args):
+            return subprocess.check_output([shutil.which('tmux'), '-S', str(socket), *args],
+                                           env=self.env, text=True).strip()
+        self.received = self.base/'received'
+        command = 'stty raw -echo && cat > ' + shlex.quote(str(self.received))
+        pane = tmux('-f', '/dev/null', 'new-session', '-dP', '-F', '#{pane_id}', command)
+        self.addCleanup(tmux, 'kill-server')
+        worker = 'a' * 32
+        tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', worker)
+        server, pid, window = tmux('display-message', '-p', '-t', pane, '#{pid} #{pane_pid} #{window_id}').split()
+        self.origin, _ = self.owners()
+        refs = Path(self.origin + '.workers')
+        refs.mkdir()
+        (refs/(worker+'.json')).write_text(json.dumps(dict(id=worker, repo=str(self.repo))))
+        self.ledger = self.repo/'.codex-tasks'/(worker+'.json')
+        self.ledger.parent.mkdir()
+        self.worker = dict(id=worker, ocp_origin=self.origin, branch='batch/test', worktree=str(self.batch),
+                           pane=pane, window=window, tmux_server=server, pane_pid=pid,
+                           report=dict(state='completed', reported_at='old'))
+        self.ledger.write_text(json.dumps(self.worker))
+        self.revision = Path(self.origin + '.actions')/('.revision-' + worker)
+        self.revision.parent.mkdir()
+        self.revision.write_text(json.dumps(dict(delivery='sent', reported_at='older', stale=[])))
+        self.env['PATH'] = str(self.base) + os.pathsep + str(ROOT/'bin') + os.pathsep + os.environ['PATH']
+
+    def report(self, index):
+        self.worker['report']['reported_at'] = str(index)
+        self.ledger.write_text(json.dumps(self.worker))
+
+    def test_planner_success_without_worker_send(self):
+        self.foreground()
+        self.record.write_text('change\nbatch/test\n')
+        self.env['SKIP_FIRST'] = '1'
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 6)
+        calls = list(map(json.loads, self.log.read_text().splitlines()))
+        self.assertEqual(len(calls), 2, self.output.read_text()[-500:])
+        self.assert_request(calls[1], 'bob', ['run'])
+        self.assertIn('batch/test: not sent', self.output.read_text())
+        self.assertIn('batch/test: delivered', self.output.read_text())
+        self.assertEqual(self.received.read_bytes().count(b'Conflicting branch: batch/test'), 1)
+        self.assertIn(str(self.repo).encode(), self.received.read_bytes())
+        self.assertIn(self.git('rev-parse', 'batch/test').encode(), self.received.read_bytes())
+
+    def test_unsent_scoped_send(self):
+        self.foreground()
+        self.env['FAIL_BUFFER'] = '1'
+        self.record.write_text('change\nbatch/test\n')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 5)
+        self.assertIn('batch/test: not sent', self.output.read_text())
+        self.assertIn('batch/test: delivered', self.output.read_text())
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.assertEqual(self.received.read_bytes().count(b'Seen conflict request'), 1)
+
+    def test_wrong_worker_repository(self):
+        self.foreground()
+        ref = Path(self.origin + '.workers')/(self.worker['id']+'.json')
+        ref.write_text(json.dumps(dict(id=self.worker['id'], repo=str(self.seen))))
+        self.record.write_text('change\nbatch/test\n')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'retry limit reached' in self.output.read_text())
+        self.assertIn('check Worker origin', self.output.read_text())
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+
+    def test_lost_transport_reply(self):
+        self.lost_transport_reply(with_spec=False)
+
+    def test_lost_transport_reply_with_spec(self):
+        self.lost_transport_reply(with_spec=True)
+
+    def lost_transport_reply(self, with_spec):
+        self.foreground()
+        if with_spec:
+            spec = self.ledger.with_suffix('.spec')
+            spec.write_text(json.dumps(dict(revision='b' * 32, requirements={
+                'merge': dict(requirement='Resolve the conflict', expected='The branches merge cleanly')})))
+            self.worker['spec'] = str(spec)
+        self.record.write_text('change\nbatch/test\n')
+        self.env['LOSE_REPLY'] = '1'
+        thread = '11111111-2222-3333-4444-555555555555'
+        history = self.base/'sessions/2026/01/01'/f'rollout-test-{thread}.jsonl'
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(self.batch)))) + '\n')
+        self.worker['codex_session'] = dict(home=str(self.base), id=thread)
+        self.report('current')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'batch/test: delivery uncertain' in self.output.read_text())
+        self.assertNotIn('batch/test: delivered', self.output.read_text())
+        message = self.received.read_bytes().replace(b'\r', b'\n').decode().rstrip('\n')
+        self.assertIn('Conflicting branch: batch/test', message)
+        if with_spec:
+            self.assertIn(f'Read the current agreed spec at {spec} ', message)
+        token = message.split()[3]
+        other = message.replace(token, '0' * 32, 1)
+        polls = self.output.read_text().count('Seen conflict:')
+        with history.open('a') as stream:
+            print(json.dumps(dict(type='event_msg', payload=dict(type='user_message', message=other))), file=stream)
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= polls + 2)
+        self.assertNotIn('batch/test: delivered', self.output.read_text())
+        with history.open('a') as stream:
+            payload = dict(role='user', content=[dict(type='input_text', text=message)])
+            print(json.dumps(dict(type='response_item', payload=payload)), file=stream)
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 5)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertEqual(self.received.read_bytes().count(b'Seen conflict request'), 1)
+        self.assertEqual(json.loads(self.revision.read_text())['reported_at'], 'older')
+
+    def assert_request(self, call, agent, args):
+        cwd, command, argv = call
+        self.assertEqual((cwd, command, argv[:-1]), (str(self.seen), agent, args))
+        prompt = argv[-1]
+        self.assertIn(f'Repository: {self.repo}\n', prompt)
+        self.assertIn('Conflicting branch: batch/test\n', prompt)
+        self.assertIn('worker', prompt.lower())
+        conflict = next(line for line in prompt.splitlines() if line.startswith('Seen conflict: '))
+        self.assertIn(conflict, self.output.read_text().splitlines())
+        self.assertTrue(conflict.endswith(' batch/test ' + self.git('rev-parse', 'batch/test')))
+        for branch in ('main', 'change', 'batch/test'):
+            self.assertIn(f"Seen source: {branch} {self.git('rev-parse', branch)}", prompt)
 
     def start_watch(self):
         with self.output.open('w') as out:
@@ -170,19 +318,22 @@ with open(os.environ['TASK_LOG'], 'a') as log:
                                       ('codex:test', 'codex', ['exec', '--model', 'test']), ('bob:test', None, [])):
             with self.subTest(selector=selector):
                 self.log.write_text('')
+                self.report(selector)
                 if selector is not None:
                     self.env['AGENT_CONFIG_ACP_PLANNER_MODEL'] = selector
                 self.start_watch()
                 try:
                     if agent:
-                        self.wait_for(lambda: self.log.stat().st_size)
+                        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
                     else:
                         self.assertEqual(self.watcher.wait(timeout=5), 2)
                 finally:
                     self.stop_watch()
-                self.assertFalse((self.base/'tmux.log').exists())
+
                 calls = list(map(json.loads, self.log.read_text().splitlines()))
-                self.assertEqual(calls, [[str(self.seen), agent, args + [self.prompt]]] if agent else [])
+                self.assertEqual(len(calls), int(bool(agent)))
+                if agent:
+                    self.assert_request(calls[0], agent, args)
 
     def test_watch_recovers_without_false_or_duplicate_requests(self):
         self.foreground()
@@ -198,13 +349,15 @@ with open(os.environ['TASK_LOG'], 'a') as log:
         self.wait_for(lambda: 'seen is current' in self.output.read_text())
         self.assertEqual(self.log.read_text(), '')
         for index in (1, 2):
+            self.report(index)
             (self.batch/'file').write_text(f'conflict {index}\n')
             self.git('commit', '-qam', 'conflict', cwd=self.batch)
             self.record.write_text('change\nbatch/test\n')
             before = self.output.read_text().count('Seen conflict:')
             self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= before + 3)
             calls = list(map(json.loads, self.log.read_text().splitlines()))
-            self.assertEqual(calls, [[str(self.seen), 'codex', ['exec', self.prompt]]] * index)
+            self.assertEqual(len(calls), index)
+            self.assert_request(calls[-1], 'codex', ['exec'])
             (self.batch/'file').write_text('source\n')
             (self.batch/'fixed').write_text(str(index))
             self.git('add', 'fixed', cwd=self.batch)
@@ -214,6 +367,56 @@ with open(os.environ['TASK_LOG'], 'a') as log:
         self.assertIsNone(self.watcher.poll())
         self.stop_watch()
         self.assertEqual(len(self.log.read_text().splitlines()), 2)
+
+    def test_unsent_then_delivered(self):
+        self.foreground()
+        self.record.write_text('change\nbatch/test\n')
+        self.script('gwt-path', """
+attempt = os.path.join(os.environ['TASK_BASE'], 'attempt')
+print(os.path.join(os.environ['TASK_BASE'], 'seen with spaces' if os.path.exists(attempt) else 'missing'))
+open(attempt, 'a').close()
+""")
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 5)
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assert_request(json.loads(calls[0]), 'bob', ['run'])
+        self.assertIn('batch/test: not sent', self.output.read_text())
+
+        self.report('revised')
+        self.git('commit', '--allow-empty', '-qm', 'updated input', cwd=self.batch)
+        self.wait_for(lambda: self.output.read_text().count('batch/test: delivered') >= 2)
+        self.assert_request(json.loads(self.log.read_text().splitlines()[1]), 'bob', ['run'])
+
+    def test_unsent_retry_limit(self):
+        self.foreground()
+        self.record.write_text('change\nbatch/test\n')
+        self.script('gwt-path', """
+with open(os.environ['TASK_LOG'], 'a') as log:
+    print('missing', file=log)
+sys.exit(1)
+""")
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 6)
+        self.assertEqual(self.log.read_text().splitlines(), ['missing'] * 3)
+        self.assertIn('retry limit reached', self.output.read_text())
+
+    def test_uncertain_delivery(self):
+        self.foreground()
+        self.record.write_text('change\nbatch/test\n')
+        self.script('bob', """
+with open(os.environ['TASK_LOG'], 'a') as log:
+    print('started', file=log)
+sys.exit(1)
+""")
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('Seen conflict:') >= 5)
+        self.assertEqual(self.log.read_text().splitlines(), ['started'])
+        self.assertIn('batch/test: delivery uncertain', self.output.read_text())
+        self.assertIn('inspect', self.output.read_text())
 
     def test_conflict_delivery(self):
         self.fixture()

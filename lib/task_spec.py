@@ -49,6 +49,10 @@ def check(worker, report):
             raise ValueError(f'Repair and verify {key} before completion')
 
 
+def revision_suffix(worker):
+    return ' ' + instructions(worker['spec']) if worker.get('spec') else ''
+
+
 @contextmanager
 def revision(worker, additions):
     if not worker.get('spec'):
@@ -70,7 +74,7 @@ def revision(worker, additions):
             spec = create(additions, spec)
         else:
             spec['revision'] = uuid.uuid4().hex
-        yield ' ' + instructions(path)
+        yield revision_suffix(worker)
         replace(path, spec)
         current["report"] = None
         worker["report"] = None

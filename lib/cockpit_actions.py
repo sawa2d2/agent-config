@@ -215,8 +215,11 @@ def revision_send(request, pane):
         # already require exact-owner inspection of uncertain delivery, not replay;
         # do not introduce a separate reservation with no reconciliation path.
         yield task
-        save(path, dict(delivery='sent', reported_at=(task.get('report') or {}).get('reported_at'),
-                        stale=[item['id'] for item in merges]))
+        revision = dict(delivery='sent', reported_at=(task.get('report') or {}).get('reported_at'),
+                        stale=[item['id'] for item in merges])
+        if 'seen_request' in request:
+            revision['seen_request'] = request['seen_request']
+        save(path, revision)
         for item in merges:
             if not item.get('delivery'):
                 save(folder / (item['id'] + '.json'), dict(item, status='resolved',

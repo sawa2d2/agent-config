@@ -92,6 +92,18 @@ def evidence(worker):
             'No send or uncertain delivery is replayed; a changed pane requires explicit recovery diagnosis.')
     if delegate_startup.agent_process(pane, 'codex') != process['pid']:
         raise ValueError('Worker process ownership changed; no send permitted')
+    path, size, records = history(route)
+    for record in reversed(records):
+        payload = record.get('payload', {})
+        if record.get('type') == 'event_msg' and payload.get('type') in ('task_started', 'task_complete', 'turn_aborted'):
+            if not payload.get('turn_id'):
+                raise ValueError('Worker lifecycle lacks an exact turn ID')
+            return dict(state='busy' if payload['type'] == 'task_started' else 'idle',
+                        turn=payload['turn_id'], lifecycle=payload['type'], path=str(path), offset=size)
+    raise ValueError('Worker lifecycle is unknown; no send permitted')
+
+
+def history(route):
     session = route['codex_session']
     if not re.fullmatch(worker_log.THREAD_ID, session['id']):
         raise ValueError('Worker thread identity is invalid')
@@ -115,14 +127,7 @@ def evidence(worker):
             if not raw.endswith(b'\n'):
                 raise ValueError('Worker lifecycle write is incomplete; wait for exact evidence')
             records.append(json.loads(raw))
-    for record in reversed(records):
-        payload = record.get('payload', {})
-        if record.get('type') == 'event_msg' and payload.get('type') in ('task_started', 'task_complete', 'turn_aborted'):
-            if not payload.get('turn_id'):
-                raise ValueError('Worker lifecycle lacks an exact turn ID')
-            return dict(state='busy' if payload['type'] == 'task_started' else 'idle',
-                        turn=payload['turn_id'], lifecycle=payload['type'], path=str(paths[0]), offset=size)
-    raise ValueError('Worker lifecycle is unknown; no send permitted')
+    return paths[0], size, records
 
 
 def delivered_turn_finished(observed, reservation):

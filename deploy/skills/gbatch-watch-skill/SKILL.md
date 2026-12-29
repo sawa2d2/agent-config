@@ -19,7 +19,16 @@ Run `git seen rebuild` from any worktree to rebuild local `seen` from local
 from the next candidate unless another listed source includes them. A merge
 conflict leaves the previous seen tip intact.
 
-For authorized publication, run `agent-seen-watch` until Ctrl+C. It retries Git every three seconds and asks `AGENT_CONFIG_ACP_PLANNER_MODEL` in the seen worktree once per conflicting branch until publication succeeds. Other errors never start an agent. Inspect failed requests before resending.
+For authorized publication, run `agent-seen-watch` until Ctrl+C. It retries Git
+every three seconds. A conflict requires one active Worker for the failing
+branch with a matching repository, worktree and OCP origin. The configured
+`AGENT_CONFIG_ACP_PLANNER_MODEL` checks authorization in the seen worktree
+and uses the supplied scoped `agent-send` command once. Only a matching
+Worker revision receipt or exact Worker input history confirms delivery.
+The watcher tries up to three times for an unsent request with unchanged
+inputs. For uncertain delivery it checks history on subsequent conflicts
+without resending. Inspect the displayed Worker and request ID before any
+manual retry or restart. Other Git errors never start an agent.
 
 For a single watcher that exits
 on conflict and hands recovery to the Planner, use:
