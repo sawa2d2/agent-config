@@ -246,6 +246,10 @@ def main():
             import verification_cache
             verification_cache.seen_verify(sys.argv[2], sys.argv[3], sys.argv[4:])
             return 0
+        if action in ("partial", "discard"):
+            import partial_approval
+            partial_approval.run(action, sys.argv[2:])
+            return 0
         if action == "auto-check" and len(sys.argv) == 6:
             import auto_integration
             auto_integration.check(*sys.argv[2:])
@@ -263,7 +267,7 @@ def main():
             args = parser.parse_args(sys.argv[2:])
             return edit(args.no_llm, args if args.web else None)
         require(action in ("prepare", "send") and len(sys.argv) == 2,
-                "Usage: agent-task board < request.json | actions-status | action-web --workspace PATH | action-popup --workspace PATH --json | plan-web | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | finish [--worktree /absolute/root] [gfinish arguments]")
+                "Usage: agent-task board < request.json | actions-status | action-web --workspace PATH | action-popup --workspace PATH --json | plan-web | edit | timing [--worker] ID | progress|project|answer-outcome|close-research < progress.json | action < action.json | prepare|send < request.json | list | bind ID [ID ...] | complete ID | reconcile-worker WORKER_ID | bind-pr ID PR_URL | retarget ID REPO | reconcile | discard --worktree /absolute/root | partial --worktree /absolute/root -m MESSAGE | finish [--worktree /absolute/root] [gfinish arguments]")
         data = json.load(sys.stdin)
         if action == "send" and data.get("confirmed") is not True:
             print(json.dumps({"cancelled": True}))

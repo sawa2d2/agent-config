@@ -14,6 +14,58 @@ The OCP Merge reply displays the same targeted text. Its quoted path must
 match `reply.worktree`. Registration and polling confer no authority.
 Only the human submission activates the existing delivery path.
 
+## Partial publication
+
+Submit exactly `P` in the intended development worktree or `P "/absolute/worktree"`
+in the cockpit. The same submission hook records a separate one-hour grant
+for that root, branch, plan binding and committed HEAD. Numbers such as P1
+describe successive publications. The literal command is always `P`.
+
+Verify the approved HEAD with the relevant project checks. Stop on failure,
+a changed HEAD or a dirty checkout. From the primary checkout with the origin
+default branch checked out, run:
+
+```sh
+agent-task partial --worktree "/absolute/worktree" -m "Summarize this increment"
+```
+
+The command checks the binding, publication policy (including `push: deny`)
+and exact squash tree. It pushes the increment to origin and merges that
+squash back into the development branch, preserving both parents. Continue
+in the same worktree and session. No task is archived, branch removed or
+finalization receipt issued. Each further increment requires a new P.
+
+If publication succeeded but synchronization stopped, inspect the failure
+and rerun the same command before further edits. It checks the recorded
+commit against origin and resumes synchronization without another squash.
+Never break a repository lock or recreate a marker. Use a separate human
+A for finalization. If HEAD is still the exact synchronized commit, run the
+same online `agent-task finish --worktree "/absolute/worktree" -y -m "Summary"`
+command. It verifies the published squash on both local and remote default
+branches and uses that commit for the receipt and archival. The default
+branch stays unchanged.
+
+## Discard
+
+Only a human submission of exactly `D` in the development worktree or
+`D "/absolute/worktree"` authorizes discard. The one-hour grant covers the
+selected root, branch, committed HEAD and plan binding. From the primary
+checkout with the origin default branch checked out, run
+
+```sh
+agent-task discard --worktree "/absolute/worktree"
+```
+
+Stop on staged, unstaged or untracked changes, an interrupted publication
+or remote work missing locally. Discard removes the clean worktree and
+development branch locally and on origin, including unpublished and unmerged
+commits. Earlier partial squashes remain on the default branch. The worker
+ledger records the discard separately. Without a unique worker, the record
+is stored in the common Git directory. The plan remains open without an
+integration receipt or archive entry.
+
+## Finalization
+
 - For a cockpit selection carrying a plan task ID, include `agent-task bind ID` in the authorized worker's instructions and run it from the assigned development branch before finalization. Never infer an association from task text or branch names. Normal integrated `gfinish` captures the explicit association before deleting the worktree and records a verified squash receipt after successful default push (or authorized offline local merge), before any feature cleanup, and archives only after full success. After cleanup failure, `agent-task complete ID` recovers from the receipt. The explicit `A` requirement and all existing merge preconditions still apply. Worker completion, checks, commits and pushes do not archive anything. Without agent-task or a binding, gfinish works normally; helper errors stop finalization. `agent-task finish` captures evidence for older gfinish, including post-success-only callbacks, and also permits non-plan work. Land agent-config first and use this wrapper during staged deployment; direct older gfinish cannot provide the receipt. If merging succeeds but archival fails, stop: use the printed `agent-task complete ID` to retry archival only, without rerunning the merge or creating an approval marker. Preserve the receipt until that succeeds.
 
 - The grant covers resolving conflicts with main/the default branch on that development branch, preserving both intended changes, focused verification, committing/pushing the resolution, and retrying `gfinish -y -m "<concise branch summary>"` without a new conversational approval once the working tree is clean and verified. Inspect the actual gfinish implementation and approval-marker lifecycle first. Merge the current default ref into the development branch to recover, never resolve in the default checkout or rebase a published branch. Let gfinish handle remote synchronization; unpushed commits alone must not block execution or require a separate push. Ask only when conflict resolution requires choosing between incompatible intended behavior. Stop and report unrelated failures, permission/credential errors, failed verification, or lack of progress; never force-push. Retry only a diagnosed default-branch conflict after recovery makes progress, with clean verified state and valid worktree-scoped approval. Preserve marker expiry and all other safety checks; never fabricate, refresh, restore or bypass an approval marker. Conflict retries depend on the companion dotfiles gfinish change that retains the existing marker on detected default-branch merge conflicts by consuming it only after successful conflict detection. If the installed gfinish still consumes it before detecting conflicts, or the marker expires, stop and report the missing valid approval; do not recreate it. Changing the externally managed implementation or installed user settings requires separate authorization.

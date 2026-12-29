@@ -1013,10 +1013,24 @@ def finish(args):
         str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)
     evidence = dict(id=task_id, branch=branch, feature=feature, refs=before)
     environment = dict(os.environ, AGENT_TASK_FINISH_CONTEXT=json.dumps(evidence))
-    status = subprocess.run(['gfinish', *args], cwd=caller, env=environment).returncode
+    prior = None
+    integrated = Path(git('rev-parse', '--absolute-git-dir').stdout.strip()) / 'partial-integrated.json'
+    if target in roots[1:] and not automatic and integrated.exists():
+        state = json.loads(integrated.read_text())
+        if state['sync'] == feature:
+            import argparse
+            import partial_approval
+            parser = argparse.ArgumentParser(prog='agent-task finish', allow_abbrev=False)
+            parser.add_argument('--worktree', required=True)
+            parser.add_argument('-y', '--yes', action='store_true', required=True)
+            parser.add_argument('-m', required=True)
+            parser.parse_args(args)
+            prior = partial_approval.finish_integrated(Path(primary), task_id, state)
+    if not prior:
+        status = subprocess.run(['gfinish', *args], cwd=caller, env=environment).returncode
+        if status:
+            return status
     os.chdir(primary)
-    if status:
-        return status
     # gfinish cancellation can return zero. A retained branch is not success.
     if git('show-ref', '--verify', '--quiet', branch, check=False).returncode == 0:
         print('Branch remains; no completion or worker cleanup recorded.')
@@ -1027,7 +1041,7 @@ def finish(args):
             legacy_receipt(task_id, evidence)
         finish_success(task_id, delegate=delegate)
     if worker and not task_id:
-        receipt = squash_receipt(evidence)
+        receipt = prior or squash_receipt(evidence)
         delegate, context, worker_id = worker
         delegate['update'](context, worker_id, finalized=receipt)
         # gfinish may have removed the worktree containing this source.

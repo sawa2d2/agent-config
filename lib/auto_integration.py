@@ -13,6 +13,18 @@ import worker_execution
 import worker_review
 
 
+def saved_target(root):
+    """Locate the unique current plan item for a recorded task."""
+    lines = plans.read_text(Path(root['source'])).splitlines()
+    marker = ' <!-- agent-task:' + root['id'] + ' -->'
+    matches = [i for i, line in enumerate(lines) if line.endswith(marker) and plans.ITEM.match(line)]
+    if len(matches) != 1:
+        return None
+    nodes, owners, _, fenced = agent_target.scopes(lines)
+    index = matches[0]
+    return None if index in fenced else (nodes, owners[index])
+
+
 def policy(task):
     """Both the confirmed selection and current saved plan must authorize this command."""
     command = task.get('auto_merge')
@@ -24,16 +36,13 @@ def policy(task):
     root = task_dag.marker_task(task)
     if root.get('default_push') == 'deny' or root.get('auto_merge') != command:
         return None
-    lines = plans.read_text(Path(root['source'])).splitlines()
-    marker = ' <!-- agent-task:' + root['id'] + ' -->'
-    matches = [i for i, line in enumerate(lines) if line.endswith(marker) and plans.ITEM.match(line)]
-    if len(matches) != 1:
+    target = saved_target(root)
+    if not target:
         return None
-    nodes, owners, _, fenced = agent_target.scopes(lines)
-    index = matches[0]
-    if index in fenced or agent_target.auto_merge(nodes, owners[index]) != command:
+    nodes, owner = target
+    if agent_target.auto_merge(nodes, owner) != command:
         return None
-    fields = nodes[owners[index]]['config'] or {}
+    fields = nodes[owner]['config'] or {}
     if 'path' not in fields or 'use' in fields:
         return None
     source = Path(fields['path']).expanduser()

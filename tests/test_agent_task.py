@@ -836,6 +836,7 @@ vim.defer_fn(invoke_again, 100)
         self.headless_nvim([('codex', 'improve')])
 
     def test_approval_submission(self):
+        self.env["TASK_SEED_PLANNER"] = "1"
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Test', '-c',
                         'user.email=test@example.com', 'commit', '-qm', 'base', '--allow-empty'], check=True)
         target = self.base / 'development target'
@@ -859,6 +860,7 @@ vim.defer_fn(invoke_again, 100)
             'close-plan-tabs-unsaved', 'close-plan-tabs-unsaved-other')])
 
     def test_queue_send_now(self):
+        self.env['TASK_SEED_PLANNER'] = '1'
         self.headless_nvim([('codex', 'steering-' + case) for case in (
             'injected', 'unsupported', 'old-version', 'idle', 'completion', 'error', 'barriers',
             'unexpected', 'timeout')] + [('claude', 'steering-injected')])
@@ -1063,7 +1065,7 @@ vim.defer_fn(invoke_again, 100)
                 if scenario == 'execution-release':
                     expected_prompts = 2
                 if scenario == 'approval':
-                    expected_prompts = 9
+                    expected_prompts = 11
                 if scenario == 'next-message':
                     expected_prompts = 8
                 if scenario == 'model-resume':

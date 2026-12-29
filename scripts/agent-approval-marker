@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record an explicit human A grant for one development worktree."""
+"""Record an explicit human A, P or D grant for one development worktree."""
 
 import hashlib
 import json
@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import time
 
 
 def git(cwd, *args):
@@ -40,10 +42,10 @@ def main():
         prompt, cwd = event["prompt"], event["cwd"]
         if not approval_dir or not isinstance(prompt, str):
             return
-        command = re.fullmatch(r' {0,3}A(?: "(/[^"\r\n]*)")?[ \t]*\n?', prompt)
+        command = re.fullmatch(r' {0,3}([APD])(?: "(/[^"\r\n]*)")?[ \t]*\n?', prompt)
         if not command:
             return
-        target = command.group(1)
+        kind, target = command.groups()
         top = os.path.realpath(git(target or cwd, "rev-parse", "--show-toplevel"))
         if (target and os.path.realpath(target) != top) or not development_tree(top):
             top = None
@@ -58,8 +60,19 @@ def main():
     name = hashlib.sha256(os.path.realpath(top).encode()).hexdigest()
     try:
         Path(approval_dir).mkdir(parents=True, exist_ok=True)
-        (Path(approval_dir) / name).touch()
-    except OSError as error:
+        marker = Path(approval_dir) / name
+        if kind == "A":
+            marker.touch()
+        else:
+            branch = git(top, "symbolic-ref", "HEAD")
+            common = Path(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+            binding = common / ("plan-task-" + hashlib.sha256(branch.encode()).hexdigest() + ".json")
+            grant = dict(root=top, branch=branch, head=git(top, "rev-parse", "HEAD"),
+                         binding=binding.read_text() if binding.exists() else None, issued=time.time())
+            with tempfile.NamedTemporaryFile("w", dir=approval_dir, delete=False) as stream:
+                json.dump(grant, stream)
+            os.replace(stream.name, marker.with_suffix(".partial" if kind == "P" else ".discard"))
+    except (OSError, subprocess.CalledProcessError) as error:
         # gfinish then refuses to merge; say why without blocking the prompt.
         print(f"agent-approval-marker: {error}", file=sys.stderr)
 

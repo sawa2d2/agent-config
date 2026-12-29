@@ -13,7 +13,7 @@ GFINISH = Path(os.environ.get('GFINISH_TEST_EXECUTABLE', ROOT.parent / 'dotfiles
 
 
 @unittest.skipUnless(GFINISH.is_file(), 'Set GFINISH_TEST_EXECUTABLE to the matching dotfiles script')
-class AutomaticIntegration(unittest.TestCase):
+class IntegrationFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -103,6 +103,8 @@ class AutomaticIntegration(unittest.TestCase):
         self.assertFalse(self.done.exists())
         self.assertEqual((self.repo/'.seen-branches.txt').read_text(), 'feat/auto\n')
 
+
+class AutomaticIntegration(IntegrationFixture):
     def test_success_uses_exact_candidate_and_existing_receipt_cleanup(self):
         self.assertNotEqual(self.finish().returncode, 0)  # no human A
         result = self.finish('--auto')

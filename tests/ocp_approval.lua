@@ -29,6 +29,15 @@ end
 submit(command)
 assert(#markers() == 1 and vim.fn.filereadable(marker) == 1, 'Only explicit target must receive approval')
 vim.fn.delete(marker)
+local partial = 'P "' .. target .. '"'
+draft(partial)
+assert(#markers() == 0)
+submit(partial)
+assert(#markers() == 1 and vim.fn.filereadable(marker .. '.partial') == 1)
+vim.fn.delete(marker .. '.partial')
+submit('D "' .. target .. '"')
+assert(#markers() == 1 and vim.fn.filereadable(marker .. '.discard') == 1)
+vim.fn.delete(marker .. '.discard')
 local sent = {}
 for _, line in ipairs(vim.fn.readfile(vim.env.TASK_BASE .. '/acp.log')) do
   local event = vim.json.decode(line)

@@ -47,9 +47,16 @@ return function(module, chat, wait, messages)
     assert(vim.deep_equal(api.nvim_win_get_cursor(0), { chat.header_line + #draft, 3 }))
   end
   if case == 'steering-barriers' then
-    for _, field in ipairs({ 'user_message', 'state', 'session', 'prompt' }) do
+    local original = entry.prompt
+    for _, command in ipairs({ 'A "/repo"', 'P', 'D "/repo"' }) do
+      entry.prompt = command
+      vim.cmd('CockpitQueueSendNow')
+      assert(#events('_session/steering') == 0)
+    end
+    entry.prompt = original
+    for _, field in ipairs({ 'user_message', 'state', 'session' }) do
       local old = entry[field]
-      entry[field] = ({ user_message = false, state = 'Failed', session = 'changed', prompt = 'A "/repo"' })[field]
+      entry[field] = ({ user_message = false, state = 'Failed', session = 'changed' })[field]
       vim.cmd('CockpitQueueSendNow')
       assert(#events('_session/steering') == 0)
       entry[field] = old
