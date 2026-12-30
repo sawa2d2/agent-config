@@ -19,20 +19,31 @@ Run `git seen rebuild` from any worktree to rebuild local `seen` from local
 from the next candidate unless another listed source includes them. A merge
 conflict leaves the previous seen tip intact.
 
-For authorized publication, run `agent-seen-watch` until Ctrl+C. It retries Git
-every three seconds. A conflict requires one active Worker for the failing
-branch with a matching repository, worktree and OCP origin. The configured
-`AGENT_CONFIG_ACP_PLANNER_MODEL` checks authorization in the seen worktree
-and returns only a decision. A failed Planner or any answer other than the
-exact affirmative for that request and Worker stops that input until restart.
-The watcher rechecks ordered inputs, Worker ownership, scope and outstanding
-actions, then calls its scoped `agent-send` once. The Planner needs no tmux
-access. Only a matching
-Worker revision receipt or exact Worker input history confirms delivery.
-The watcher tries up to three times for an unsent request with unchanged
-inputs. For uncertain delivery it checks history on subsequent conflicts
-without resending. Inspect the displayed Worker and request ID before any
-manual retry or restart. Other Git errors never start an agent.
+For authorized publication, run `agent-seen-watch` until Ctrl+C. The three-second
+Git watch continues publishing clean inputs while a standalone Planner runs in
+the seen worktree. No `plan` session is required. Each failed branch stays
+marked with `:` until a trial rebuild succeeds. Delivery and Worker completion
+alone never remove the marker. Verify the complete list, contents and remote
+`seen` tip after repairs. The watcher never merges into main.
+
+`AGENT_CONFIG_ACP_PLANNER_MODEL` reviews the excluded branches together with
+active branches that touch the same paths. It compares committed diffs,
+assignments, agreed specs and reports, then returns an assessment and specific
+instructions keyed by Worker ID. A fresh report, including unresolved completion
+or needs-input at the same commit, triggers reassessment. The Planner may ask
+another overlapping owner to adapt their branch. It cannot grant authority,
+send messages, assume an origin or select an unrelated Worker.
+
+The watcher rejects malformed or failed decisions and rechecks the ordered
+inputs and assignments before delivery. Only the existing scoped `agent-send`
+path can deliver to a uniquely associated Worker under its own origin. Busy,
+paused, needs-input, uncertain and approval-blocked Workers remain protected.
+An unchanged instruction for the same Worker tip is suppressed after delivery
+during this run. Only a matching Worker revision receipt or exact Worker input
+history confirms delivery. The watcher tries up to three times for a provably
+unsent request. For uncertain delivery it checks history without resending.
+Inspect the displayed Worker and request ID before any manual retry or restart.
+Other Git errors never start an agent.
 
 For a Worker-owned continuation stuck in `sending`, the watcher checks the
 assigned Codex thread under the origin lock. A matching input and its terminal

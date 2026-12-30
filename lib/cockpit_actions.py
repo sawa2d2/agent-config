@@ -273,6 +273,8 @@ def revision_target(request, pane):
         planner = folder / '.continuations'
         for flight in (planner, folder / ('.continuations-' + task['id'])):
             reservation = read(flight) if flight.exists() else None
+            if reservation and 'seen_request' in request and reservation.get('paused'):
+                raise RevisionBlocked('Explicitly paused; :CockpitResume')
             if (reservation and flight.name != '.continuations' and 'seen_request' in request
                     and worker_execution.transferred(task)):
                 import work_continuation

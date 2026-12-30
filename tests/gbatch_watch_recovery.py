@@ -143,7 +143,13 @@ class Recovery(unittest.TestCase):
             self.script(agent, """
 with open(os.environ['TASK_LOG'], 'a') as log:
     print(json.dumps([os.getcwd(), os.path.basename(sys.argv[0]), sys.argv[1:]]), file=log)
-decision = next(line for line in sys.argv[-1].splitlines() if line.startswith('AUTHORIZE '))
+lines = sys.argv[-1].splitlines()
+if any(line.startswith('Plan ID: ') for line in lines):
+    token = next(line.split()[-1] for line in lines if line.startswith('Plan ID: '))
+    decision = json.dumps(dict(plan=token, assessment='Resolve file overlap',
+                               repairs=[dict(worker='a'*32, instruction='Adapt file and run checks')]))
+else:
+    decision = next(line for line in lines if line.startswith('AUTHORIZE '))
 if os.environ.get('CHANGE_LIST'):
     with open(os.environ['CHANGE_LIST'], 'w') as record:
         print('change\\nlater', file=record)
@@ -417,6 +423,152 @@ while True:
         self.check_recovered_conflict()
         self.assertEqual(json.loads(path.read_text()), dict(state='idle', previous=flight['token'], handoff='after'))
 
+    def test_joint_conflict_planner(self):
+        self.foreground()
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.script('sleep', 'import time; time.sleep(float(sys.argv[1]))')
+        self.worker['prompt'] = 'Keep batch behavior'
+        paths = {}
+        for index, branch in enumerate(('change', 'third'), 2):
+            tree = self.base/branch
+            if branch == 'third':
+                self.git('branch', branch, 'main')
+            self.git('worktree', 'add', '-q', str(tree), branch)
+            if branch == 'third':
+                (tree/'file').write_text('third version\n')
+                self.git('commit', '-qam', 'third', cwd=tree)
+            worker = str(index)*32
+            origin = str(self.base/(branch+'.json'))
+            Path(origin).write_text(json.dumps(dict(adapter='codex', session=branch, workspace=str(self.workspace))))
+            refs = Path(origin+'.workers')
+            refs.mkdir()
+            (refs/(worker+'.json')).write_text(json.dumps(dict(id=worker, repo=str(self.repo))))
+            received = self.base/(branch+'.received')
+            pane = self.tmux('new-window', '-dP', '-F', '#{pane_id}', '-c', str(tree),
+                             'stty raw -echo && exec cat > ' + shlex.quote(str(received)))
+            self.tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', worker)
+            pid, window = self.tmux('display-message', '-p', '-t', pane, '#{pane_pid} #{window_id}').split()
+            thread = str(index)*8 + '-2222-3333-4444-555555555555'
+            history = self.base/'sessions/2026/01/01'/f'rollout-test-{thread}.jsonl'
+            history.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(tree)))) +
+                               '\n' + json.dumps(dict(type='event_msg', payload=dict(type='task_complete', turn_id='one'))) + '\n')
+            task = dict(self.worker, id=worker, ocp_origin=origin, branch=branch, worktree=str(tree),
+                        pane=pane, window=window, pane_pid=pid, prompt='Preserve '+branch,
+                        codex_session=dict(home=str(self.base), id=thread),
+                        report=dict(state='completed' if index == 2 else 'needs-input',
+                                    summary='Ready' if index == 2 else 'Which API?', reported_at='first'))
+            ledger = self.ledger.with_name(worker+'.json')
+            ledger.write_text(json.dumps(task))
+            paths[branch] = tree, received, ledger
+        spec = self.ledger.with_suffix('.spec')
+        spec.write_text(json.dumps(dict(revision='b'*32, requirements={
+            'batch': dict(requirement='Keep batch behavior', expected='Preserve batch output')})))
+        self.worker['spec'] = str(spec)
+        self.worker['report']['summary'] = 'Unresolved, coordinate with both owners'
+        self.report('initial')
+        self.record.write_text('change\n:batch/test\n:third\nlater\n')
+        self.script('bob', """
+import time
+prompt = sys.argv[-1]
+with open(os.environ['TASK_LOG'], 'a') as log:
+    print(json.dumps(prompt), file=log)
+token = next(line.split()[-1] for line in prompt.splitlines() if line.startswith('Plan ID: '))
+while not os.path.exists(os.path.join(os.environ['TASK_BASE'], 'release')):
+    time.sleep(.05)
+assert 'TMUX' not in os.environ and 'AGENT_CONFIG_OCP_ORIGINS' not in os.environ
+if 'Still unresolved' in prompt:
+    assert 'Move batch behavior to batch.txt' in prompt
+    repairs = [dict(worker='2'*32, instruction='Move source behavior to source.txt')]
+else:
+    repairs = [dict(worker='3'*32, instruction='Verify third API'),
+               dict(worker='a'*32, instruction='Move batch behavior to batch.txt')]
+print(json.dumps(dict(plan=token, assessment='Keep the third API', repairs=repairs)))
+""")
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'needs input' in self.output.read_text() or 'Plan ID:' in self.log.read_text())
+        self.assertIn('Plan ID:', self.log.read_text(), self.output.read_text()[-500:])
+        for evidence in ('+source', '+batch', '+third version', 'Keep batch behavior', 'Preserve change',
+                         'Preserve third', 'Which API?', 'Unresolved, coordinate with both owners',
+                         'Preserve batch output'):
+            self.assertIn(evidence, self.log.read_text())
+        self.wait_for(lambda: 'seen is current' in self.output.read_text())
+        later = self.base/'clean'
+        self.git('worktree', 'add', '-q', str(later), 'later')
+        (later/'later').write_text('published during planning')
+        self.git('commit', '-qam', 'update', cwd=later)
+        self.wait_for(lambda: self.git('show', 'seen:later', cwd=remote) == 'published during planning', timeout=10)
+        (self.base/'release').touch()
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text(), timeout=10)
+        self.assertIn('Move batch behavior to batch.txt', self.received.read_text())
+        self.assertIn('third: waiting (Seen Worker needs input', self.output.read_text())
+        self.assertIn(str(spec), self.received.read_text())
+        _, blocked, ledger = paths['third']
+        task = json.loads(ledger.read_text())
+        task['report'].update(summary='Need API decision again', reported_at='second')
+        ledger.write_text(json.dumps(task))
+        self.wait_for(lambda: 'Need API decision again' in self.log.read_text())
+        self.assertEqual(self.received.read_text().count('Seen conflict request'), 1)
+        self.worker['report']['summary'] = 'Still unresolved, change must move too'
+        self.report('revised')
+        change, active, _ = paths['change']
+        self.wait_for(lambda: 'Move source behavior to source.txt' in active.read_text(), timeout=10)
+        self.assertEqual(blocked.read_bytes(), b'')
+        self.assertIn(':third', self.record.read_text())
+        for tree, name in ((change, 'source'), (self.batch, 'batch')):
+            (tree/'file').write_text('base\n')
+            (tree/(name+'.txt')).write_text(name)
+            self.git('add', 'file', name+'.txt', cwd=tree)
+            self.git('commit', '-qm', 'repair', cwd=tree)
+        self.wait_for(lambda: self.record.read_text() == 'change\nbatch/test\nthird\nlater\n', timeout=20)
+        self.wait_for(lambda: self.git('rev-parse', 'seen', cwd=remote) == self.git('rev-parse', 'seen'))
+        for branch in ('change', 'batch/test', 'third', 'later'):
+            self.git('merge-base', '--is-ancestor', self.git('rev-parse', branch), 'seen', cwd=remote)
+        for path, value in [('file', 'third version'), ('source.txt', 'source'), ('batch.txt', 'batch'),
+                            ('later', 'published during planning')]:
+            self.assertEqual(self.git('show', 'seen:'+path, cwd=remote), value)
+        self.assertEqual(self.git('rev-parse', 'main'), self.source_heads[0])
+        self.assertEqual(self.git('branch', '--list', cwd=remote).strip(), 'seen')
+        for received in (active, self.received):
+            self.assertEqual(received.read_text().count('Seen conflict request'), 1)
+        self.assertEqual(blocked.read_bytes(), b'')
+
+    def test_trial_conflict_at_later_source(self):
+        self.foreground()
+        self.record.write_text(':batch/test\nchange\n')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.assertIn('Assigned branch: batch/test', self.received.read_text())
+        self.assertIn('Conflicting branch: change', self.received.read_text())
+        self.assertEqual(self.record.read_text(), ':batch/test\nchange\n')
+
+    def test_unrelated_plan_target(self):
+        self.foreground()
+        self.script('bob', """
+token = next(line.split()[-1] for line in sys.argv[-1].splitlines() if line.startswith('Plan ID: '))
+print(json.dumps(dict(plan=token, assessment='Resolve file overlap',
+                      repairs=[dict(worker='a'*32, instruction='Change file'),
+                               dict(worker='b'*32, instruction='Unrelated')])))
+""")
+        self.check_no_send('not authorized')
+
+    def test_paused_conflict_plan(self):
+        self.foreground()
+        self.record.write_text('change\n:batch/test\n')
+        pause = self.revision.parent/('.continuations-' + self.worker['id'])
+        pause.write_text(json.dumps(dict(state='idle', paused=True)))
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'Explicitly paused' in self.output.read_text())
+        self.assertEqual(self.received.read_bytes(), b'')
+        pause.write_text(json.dumps(dict(state='idle', paused=False)))
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertEqual(self.received.read_text().count('Seen conflict request'), 1)
+
     def test_inexact_decision(self):
         self.foreground()
         self.env['EXTRA'] = ' but wait'
@@ -467,12 +619,13 @@ while True:
             with self.subTest(category=category, delivery=delivery):
                 original = json.dumps(dict(item, category=category, delivery=delivery))
                 path.write_text(original)
+                self.log.write_text('')
                 self.start_watch()
                 try:
                     self.wait_for(lambda: 'submitted approval' in self.output.read_text())
                     # Stop between Git runs so SIGINT cannot strand the fixture's lock at startup.
                     self.wait_for(lambda: 'poll\n' in self.output.read_text())
-                    self.assertEqual(self.log.read_text(), '')
+                    self.assertEqual(len(self.log.read_text().splitlines()), 1)
                     self.assertEqual(self.received.read_bytes(), b'')
                     self.assertEqual(path.read_text(), original)
                 finally:
@@ -523,12 +676,12 @@ while True:
         self.addCleanup(self.stop_watch)
         self.wait_for(lambda: 'Continuation delivery' in self.output.read_text())
         self.assertEqual(self.received.read_bytes(), b'')
-        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
         planner.write_text(json.dumps(dict(flight, reconciles=[])))
         worker.write_text(json.dumps(dict(state='idle')))
         self.wait_for_rechecks()
         self.assertEqual(self.received.read_bytes(), b'')
-        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
         planner.write_text(original)
         self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
         self.assertEqual(planner.read_text(), original)
@@ -544,7 +697,7 @@ while True:
         self.wait_for_rechecks()
         self.assertEqual(self.output.read_text().count('lifecycle is unknown'), 1)
         self.assertEqual(self.received.read_bytes(), b'')
-        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
         self.assertNotIn('retry limit', self.output.read_text())
         event('task_complete')
         self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
@@ -561,7 +714,7 @@ while True:
         event('task_complete')
         self.wait_for(lambda: 'awaiting a revised report' in self.output.read_text() or self.received.read_bytes())
         self.assertEqual(self.received.read_bytes(), b'')
-        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_busy_dirty_keeps_publishing(self):
         event = self.detached_watch()
@@ -633,7 +786,7 @@ time.sleep(.1)
         self.start_watch()
         self.addCleanup(self.stop_watch)
         self.wait_for(lambda: self.output.read_text().count('poll\n') >= 3)
-        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
         self.assertEqual(self.received.read_bytes(), b'')
         self.assertEqual(self.output.read_text().count('batch/test: waiting'), 1)
         event('task_complete')
@@ -646,7 +799,7 @@ time.sleep(.1)
         self.wait_for(lambda: 'busy' in self.output.read_text())
         self.wait_for_rechecks()
         self.assertEqual(self.output.read_text().count('batch/test: waiting'), 1)
-        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
         self.assertEqual(self.received.read_bytes(), b'')
         event('task_complete')
         self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
@@ -741,7 +894,7 @@ time.sleep(.1)
         self.foreground()
         self.env.update(OPEN_PERMIT=str(self.revision.parent/'permit.json'), OWNER=self.origin)
         self.check_no_send('approval')
-        self.wait_for(lambda: 'waiting (Worker readiness changed' in self.output.read_text())
+        self.wait_for(lambda: 'waiting (Seen Worker has an open action' in self.output.read_text())
         self.wait_for(lambda: self.output.read_text().count('poll\n') >= 4)
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
         self.assertEqual(self.received.read_bytes(), b'')
@@ -762,7 +915,7 @@ time.sleep(.1)
         self.wait_for(lambda: self.output.read_text().count('poll\n') >= 5)
         self.assertIn('batch/test: not sent', self.output.read_text())
         self.assertIn('batch/test: delivered', self.output.read_text())
-        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
         self.assertEqual(self.received.read_bytes().count(b'Seen conflict request'), 1)
         self.assertIn(str(self.repo).encode(), self.received.read_bytes())
         self.assertIn(self.git('rev-parse', 'batch/test').encode(), self.received.read_bytes())
@@ -827,7 +980,7 @@ time.sleep(.1)
         self.assertIn(f'Repository: {self.repo}\n', prompt)
         self.assertIn('Conflicting branch: batch/test\n', prompt)
         self.assertNotIn('agent-send', prompt)
-        self.assertIn('AUTHORIZE ', prompt)
+        self.assertIn('Plan ID: ', prompt)
         self.assertIn(str(self.ledger), prompt)
         conflict = next(line for line in prompt.splitlines() if line.startswith('Seen conflict: '))
         self.assertIn(conflict, self.output.read_text().splitlines())
@@ -954,7 +1107,9 @@ sys.exit(1)
         self.script('bob', """
 with open(os.environ['TASK_LOG'], 'a') as log:
     print('started', file=log)
-print(next(line for line in sys.argv[-1].splitlines() if line.startswith('AUTHORIZE ')))
+token = next(line.split()[-1] for line in sys.argv[-1].splitlines() if line.startswith('Plan ID: '))
+print(json.dumps(dict(plan=token, assessment='Resolve file overlap',
+                      repairs=[dict(worker='a'*32, instruction='Adapt file and run checks')])))
 sys.exit(1)
 """)
         self.start_watch()
