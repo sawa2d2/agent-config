@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Disable optional analytics, feedback, OTEL exports and remote catalogs.
+# Startup update checks are disabled; update-codex remains available.
+# https://developers.openai.com/codex/config-reference/
+python3 - <<'PY'
+import os
+from pathlib import Path
+import re
+import tempfile
+
+config = Path(os.path.realpath(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"))
+original = config.read_text(encoding="utf-8") if config.exists() else ""
+defaults = {
+    None: {"check_for_update_on_startup": "false"},
+    "analytics": {"enabled": "false"},
+    "feedback": {"enabled": "false"},
+    "features": {"apps": "false", "remote_plugin": "false"},
+    "otel": {"exporter": '"none"', "metrics_exporter": '"none"',
+             "trace_exporter": '"none"', "log_user_prompt": "false"},
+}
+
+# As in install-codex-subagent-model, mask comments and multiline strings
+# before inspecting keys. Do not rewrite unrelated TOML or add a dependency
+# on a TOML parser on Python 3.9/3.10.
+tokens = re.compile(r'"""(?:\\[\s\S]|(?!""")[\s\S])*"""'
+                    r"|'''[\s\S]*?'''"
+                    r'|"(?:\\.|[^"\\\n])*"'
+                    r"|'[^'\n]*'|#[^\n]*")
+def mask(match):
+    value = match.group()
+    if value.startswith("#"):
+        return " " * len(value)
+    if value.startswith(('"""', "'''")):
+        return re.sub(r'[^\n]', '~', value)
+    return value
+
+def key(name):
+    return r'(?:' + name + r'|"' + name + r'"|\'' + name + r"')"
+
+visible = tokens.sub(mask, original).splitlines()
+lines = original.splitlines(keepends=True)
+headers = {}
+dotted = set()
+found = set()
+section = None
+
+def unsupported(name):
+    raise SystemExit(f"Cannot safely edit {name} in {config}; set its privacy values manually (no changes made).")
+
+for index, line in enumerate(visible):
+    if re.fullmatch(r'\s*\[.*\]\s*', line):
+        section = ""
+        for name, values in defaults.items():
+            if name is None:  # root-level keys do not have a table
+                continue
+            if re.fullmatch(r'\s*\[\s*' + key(name) + r'\s*\]\s*', line):
+                section = name
+                headers[name] = index
+            elif any(re.match(r'\s*\[\s*' + key(name) + r'\s*\.\s*' + key(field) + r'\s*(?:\.|\])', line)
+                     for field in values):
+                # Replacing a nested exporter table would discard its settings.
+                unsupported(name)
+        continue
+    for name, values in defaults.items():
+        if name is None:
+            if section is not None:
+                continue
+            prefix = ""
+        elif section is None:
+            if re.match(r'\s*' + key(name) + r'\s*=', line):
+                unsupported(name)  # inline root table
+            prefix = key(name) + r'\s*\.\s*'
+            if re.match(r'\s*' + prefix, line):
+                dotted.add(name)
+        elif section == name:
+            prefix = ""
+        else:
+            continue
+        for field, value in values.items():
+            full_key = f"{name}.{field}" if name is not None else field
+            pattern = r'^(\s*' + prefix + key(field) + r'\s*=\s*)(.*)$'
+            match = re.match(pattern, line)
+            if not match:
+                if re.match(r'^\s*' + prefix + key(field) + r'\s*\.', line):
+                    unsupported(full_key)
+                continue
+            old = match.group(2).rstrip()
+            # Refuse structured exporters instead of losing their endpoint
+            # configuration or corrupting a multiline value.
+            if not re.fullmatch(r'true|false|"[^"\n]*"|\'[^\'\n]*\'', old):
+                unsupported(full_key)
+            found.add((name, field))
+            start = match.start(2)
+            lines[index] = lines[index][:start] + value + lines[index][start + len(old):]
+
+# Extend existing tables in place. For root dotted keys, remain in the root
+# (before all table headers). Otherwise append a new table.
+root_entries = []
+new_tables = []
+for name, values in defaults.items():
+    missing = [f"{field} = {value}\n" for field, value in values.items()
+               if (name, field) not in found]
+    if not missing:
+        continue
+    if name is None:
+        root_entries.extend(missing)
+    elif name in headers:
+        index = headers[name]
+        if not lines[index].endswith("\n"):
+            lines[index] += "\n"
+        lines[index] += "".join(missing)
+    elif name in dotted:
+        root_entries.extend(name + "." + entry for entry in missing)
+    else:
+        new_tables.append(f"[{name}]\n" + "".join(missing))
+
+updated = "".join(root_entries + lines)
+for table in new_tables:
+    updated += ("\n" if updated.endswith("\n") else "\n\n") if updated else ""
+    updated += table
+
+# Verify full TOML and the effective privacy values when the standard parser
+# is available; older supported Python versions use the conservative edits.
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+if tomllib is not None:
+    parsed = tomllib.loads(updated)
+    expected = tomllib.loads(original)
+    for name, values in defaults.items():
+        for field, value in values.items():
+            table = expected if name is None else expected.setdefault(name, {})
+            table[field] = tomllib.loads("v = " + value)["v"]
+    if parsed != expected:
+        unsupported("privacy settings")
+
+if updated == original:
+    raise SystemExit(0)
+config.parent.mkdir(parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(prefix=f".{config.name}.", dir=config.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(updated)
+    if config.exists():
+        os.chmod(temporary, config.stat().st_mode & 0o777)
+    os.replace(temporary, config)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+print(f"Disabled Codex optional telemetry, feedback and background traffic: {config}")
+PY
