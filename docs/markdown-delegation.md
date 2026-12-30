@@ -2270,8 +2270,10 @@ the exact main/source tips and attempted prefix when a textual conflict occurs.
 Current conflict paths, overlapping branches, bound plan IDs and downstream
 dependencies are evidence for the owning Planner(s), independent of which
 Planner started the watch. A collision does not establish a directed dependency.
-Choose the least disruptive repair owner; revise only proven dependencies
-within existing authority. A failed single-feature verification can instead
+The [standalone seen Planner](../deploy/skills/gbatch-watch-skill/SKILL.md)
+resolves text conflicts in a disposable index for seen alone. It can request
+essential clarification under existing Worker delivery gates. A local seen
+resolution grants no authority to revise source branches or finalize work. A failed single-feature verification can instead
 route directly to its already authorized Worker, while a failed composite
 prefix goes to the owning Planner for interaction analysis.
 

@@ -19,31 +19,45 @@ Run `git seen rebuild` from any worktree to rebuild local `seen` from local
 from the next candidate unless another listed source includes them. A merge
 conflict leaves the previous seen tip intact.
 
-For authorized publication, run `agent-seen-watch` until Ctrl+C. The three-second
-Git watch continues publishing clean inputs while a standalone Planner runs in
-the seen worktree. No `plan` session is required. Each failed branch stays
-marked with `:` until a trial rebuild succeeds. Delivery and Worker completion
-alone never remove the marker. Verify the complete list, contents and remote
-`seen` tip after repairs. The watcher never merges into main.
+For authorized publication, run `agent-seen-watch` until Ctrl+C. Use a version
+of `git seen` with the four-argument `resolve` command. The three-second
+Git watch continues publishing clean inputs during planning. No `plan`
+session, feature Worker or main integration is required.
 
-`AGENT_CONFIG_ACP_PLANNER_MODEL` reviews the excluded branches together with
-active branches that touch the same paths. It compares committed diffs,
-assignments, agreed specs and reports, then returns an assessment and specific
-instructions keyed by Worker ID. A fresh report, including unresolved completion
-or needs-input at the same commit, triggers reassessment. The Planner may ask
-another overlapping owner to adapt their branch. It cannot grant authority,
-send messages, assume an origin or select an unrelated Worker.
+The first excluded entry (including one present at startup) starts a fresh
+standalone ACP Planner selected by `AGENT_CONFIG_ACP_PLANNER_MODEL` (default
+Bob, also Codex or Claude). It receives the current conflicts, overlapping
+diffs, assignments, agreed specs and reports once at startup. Later turns
+send only changes since the last delivered prompt. These include old-to-new
+tip diffs, changed assignment fields, specs or reports, and conflict additions,
+file updates and removals. The Planner retains omitted inputs in the same
+conversation. A superseded reply cannot authorize recording, even when its
+prompt is the basis for the next update. Unchanged polls make no model calls.
+Clearing the last marker or exiting closes the session and removes its
+temporary home. The next session starts without resume.
+The adapter needs working authentication in that isolated environment.
 
-The watcher rejects malformed or failed decisions and rechecks the ordered
-inputs and assignments before delivery. Only the existing scoped `agent-send`
-path can deliver to a uniquely associated Worker under its own origin. Busy,
-paused, needs-input, uncertain and approval-blocked Workers remain protected.
-An unchanged instruction for the same Worker tip is suppressed after delivery
-during this run. Only a matching Worker revision receipt or exact Worker input
-history confirms delivery. The watcher tries up to three times for a provably
-unsent request. For uncertain delivery it checks history without resending.
-Inspect the displayed Worker and request ID before any manual retry or restart.
-Other Git errors never start an agent.
+The Planner returns replacement text for conflict blocks only. The watcher
+applies it to Git's automatic merge in a disposable index, checks the exact
+paths, markers and whitespace, and rechecks the inputs before running
+`git seen resolve <candidate> <conflicting-branch> <tip> <resolved-tree>`.
+These are the three fields from the conflict line and a full tree ID in
+the same repository. Recording stores a local resolution. It leaves the
+branch list and publication to the watcher. The watcher retries
+`git seen rebuild --try <excluded-branch>` even at unchanged source tips.
+The conflict may have occurred at a later active branch. Only successful
+trial integration clears the colon. Normal watch then pushes `seen`.
+Check the resulting remote tree and application behavior separately.
+Unsupported conflicts, invalid responses and explicit dependencies appear
+in watcher output. Inspect the cause before restarting with unchanged inputs.
+
+Only an essential clarification can go to an overlapping Worker through the
+existing scoped `agent-send` route. The question grants no permission to
+edit, approve or merge. Busy, paused, needs-input, uncertain and approval-blocked
+Workers remain protected. A matching revision receipt or exact input history
+confirms delivery. The watcher retries a provably unsent request up to three
+times and checks uncertain delivery without replay. Inspect the Worker and
+request ID before any manual retry or restart.
 
 For a Worker-owned continuation stuck in `sending`, the watcher checks the
 assigned Codex thread under the origin lock. A matching input and its terminal
@@ -57,7 +71,7 @@ The watcher also reports staged, unstaged and untracked changes missing
 from seen in each listed branch's own worktree. A leading `:` keeps a
 conflicting branch excluded until its committed inputs merge successfully.
 After a completed report and an idle turn,
-the same Planner and scoped transport can ask the assigned Worker to verify
+a separate one-shot review and scoped transport can ask the assigned Worker to verify
 and locally commit only its own authorized work. This request forbids push.
 An unsubmitted Merge alone permits this request. Successful delivery withdraws
 that stale Merge. Pending or sent approvals and other open Worker actions

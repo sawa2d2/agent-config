@@ -127,6 +127,67 @@ class Recovery(unittest.TestCase):
                 if watcher.poll() is None:
                     os.killpg(watcher.pid, signal.SIGTERM)
 
+    def adapter(self):
+        for agent in ('bob', 'codex-acp', 'claude-agent-acp'):
+            self.script(agent, r"""
+import time
+from pathlib import Path
+base = Path(os.environ['TASK_BASE'])
+if sys.argv[1:] and sys.argv[1] == 'run':
+    with open(os.environ['TASK_LOG'], 'a') as log:
+        print(json.dumps([os.getcwd(), 'bob', sys.argv[1:]]), file=log)
+    print(next(line for line in sys.argv[-1].splitlines() if line.startswith('AUTHORIZE ')))
+    sys.exit()
+assert 'TMUX' not in os.environ and 'AGENT_CONFIG_OCP_ORIGINS' not in os.environ
+model = ''
+conflicts = set()
+for line in sys.stdin:
+    request = json.loads(line)
+    method, params = request['method'], request['params']
+    result = {}
+    if method == 'initialize':
+        result = dict(protocolVersion=1)
+    elif method == 'session/new':
+        assert params['cwd'] == os.getcwd()
+        result = dict(sessionId='fresh', configOptions=[dict(id='model')])
+        with (base/'sessions.log').open('a') as log:
+            print(os.getcwd(), file=log)
+    elif method == 'session/set_config_option':
+        model = params['value']
+    elif method == 'session/prompt':
+        assert params['sessionId'] == 'fresh'
+        prompt = params['prompt'][0]['text']
+        with open(os.environ['TASK_LOG'], 'a') as log:
+            print(json.dumps([os.getcwd(), os.path.basename(sys.argv[0]), [model, prompt]]), file=log)
+        if os.environ.get('CHANGE_LIST'):
+            Path(os.environ['CHANGE_LIST']).write_text('change\nlater\n')
+        if os.environ.get('CHANGE_OWNER'):
+            path = Path(os.environ['CHANGE_OWNER'])
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), pane='%99')))
+        if os.environ.get('OPEN_PERMIT'):
+            Path(os.environ['OPEN_PERMIT']).write_text(json.dumps(dict(
+                origin=os.environ['OWNER'], worker='a'*32, status='open', category='permission')))
+        while (base/'hold').exists():
+            time.sleep(.02)
+        decision = dict(assessment='Missing API contract',
+                        clarify=dict(worker='a'*32, question='Which API should seen expose?'))
+        if (base/'decision').exists():
+            decision = json.loads((base/'decision').read_text())
+        for line in prompt.splitlines():
+            if line.startswith('Excluded branch: '):
+                conflicts.add(line.split(': ',1)[1])
+            if line.startswith('Removed conflict: '):
+                conflicts.remove(line.split(': ',1)[1])
+        answer = dict.fromkeys(conflicts, decision)
+        for chunk in ['{', json.dumps(answer)[1:] + os.environ.get('EXTRA','')]:
+            update = dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=chunk))
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update', params=dict(sessionId='fresh', update=update))))
+        result = dict(stopReason='end_turn')
+    else:
+        raise AssertionError(method)
+    print(json.dumps(dict(jsonrpc='2.0', id=request['id'], result=result)), flush=True)
+""")
+
     def foreground(self, *, detached=False, commit=False):
         self.fixture()
         self.git('switch', 'main')
@@ -139,30 +200,12 @@ class Recovery(unittest.TestCase):
         for key in ('AGENT_CONFIG_OCP_ORIGINS', 'AGENT_CONFIG_DELEGATE_WORKSPACE', 'TMUX',
                     'AGENT_CONFIG_ACP_PLANNER_MODEL'):
             self.env.pop(key, None)
-        for agent in ('codex', 'claude', 'bob'):
+        self.adapter()
+        for agent in ('codex', 'claude'):
             self.script(agent, """
 with open(os.environ['TASK_LOG'], 'a') as log:
     print(json.dumps([os.getcwd(), os.path.basename(sys.argv[0]), sys.argv[1:]]), file=log)
-lines = sys.argv[-1].splitlines()
-if any(line.startswith('Plan ID: ') for line in lines):
-    token = next(line.split()[-1] for line in lines if line.startswith('Plan ID: '))
-    decision = json.dumps(dict(plan=token, assessment='Resolve file overlap',
-                               repairs=[dict(worker='a'*32, instruction='Adapt file and run checks')]))
-else:
-    decision = next(line for line in lines if line.startswith('AUTHORIZE '))
-if os.environ.get('CHANGE_LIST'):
-    with open(os.environ['CHANGE_LIST'], 'w') as record:
-        print('change\\nlater', file=record)
-if os.environ.get('CHANGE_OWNER'):
-    path = os.environ['CHANGE_OWNER']
-    with open(path) as ledger:
-        worker = json.load(ledger)
-    with open(path, 'w') as ledger:
-        json.dump(dict(worker, pane='%99'), ledger)
-if os.environ.get('OPEN_PERMIT'):
-    with open(os.environ['OPEN_PERMIT'], 'w') as item:
-        json.dump(dict(origin=os.environ['OWNER'], worker='a'*32, status='open', category='permission'), item)
-print(decision + os.environ.get('EXTRA', ''))
+print(next(line for line in sys.argv[-1].splitlines() if line.startswith('AUTHORIZE ')))
 """)
         self.script('sleep', "import time; print('poll', flush=True); time.sleep(.1)")
 
@@ -428,112 +471,183 @@ while True:
         remote = self.base/'remote.git'
         self.git('init', '--bare', str(remote))
         self.git('remote', 'add', 'origin', str(remote))
-        self.script('sleep', 'import time; time.sleep(float(sys.argv[1]))')
-        self.worker['prompt'] = 'Keep batch behavior'
-        paths = {}
-        for index, branch in enumerate(('change', 'third'), 2):
-            tree = self.base/branch
-            if branch == 'third':
-                self.git('branch', branch, 'main')
-            self.git('worktree', 'add', '-q', str(tree), branch)
-            if branch == 'third':
-                (tree/'file').write_text('third version\n')
-                self.git('commit', '-qam', 'third', cwd=tree)
-            worker = str(index)*32
-            origin = str(self.base/(branch+'.json'))
-            Path(origin).write_text(json.dumps(dict(adapter='codex', session=branch, workspace=str(self.workspace))))
-            refs = Path(origin+'.workers')
-            refs.mkdir()
-            (refs/(worker+'.json')).write_text(json.dumps(dict(id=worker, repo=str(self.repo))))
-            received = self.base/(branch+'.received')
-            pane = self.tmux('new-window', '-dP', '-F', '#{pane_id}', '-c', str(tree),
-                             'stty raw -echo && exec cat > ' + shlex.quote(str(received)))
-            self.tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', worker)
-            pid, window = self.tmux('display-message', '-p', '-t', pane, '#{pane_pid} #{window_id}').split()
-            thread = str(index)*8 + '-2222-3333-4444-555555555555'
-            history = self.base/'sessions/2026/01/01'/f'rollout-test-{thread}.jsonl'
-            history.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(tree)))) +
-                               '\n' + json.dumps(dict(type='event_msg', payload=dict(type='task_complete', turn_id='one'))) + '\n')
-            task = dict(self.worker, id=worker, ocp_origin=origin, branch=branch, worktree=str(tree),
-                        pane=pane, window=window, pane_pid=pid, prompt='Preserve '+branch,
-                        codex_session=dict(home=str(self.base), id=thread),
-                        report=dict(state='completed' if index == 2 else 'needs-input',
-                                    summary='Ready' if index == 2 else 'Which API?', reported_at='first'))
-            ledger = self.ledger.with_name(worker+'.json')
-            ledger.write_text(json.dumps(task))
-            paths[branch] = tree, received, ledger
-        spec = self.ledger.with_suffix('.spec')
-        spec.write_text(json.dumps(dict(revision='b'*32, requirements={
-            'batch': dict(requirement='Keep batch behavior', expected='Preserve batch output')})))
-        self.worker['spec'] = str(spec)
-        self.worker['report']['summary'] = 'Unresolved, coordinate with both owners'
+        self.worker['prompt'] = 'Keep panel controls'
+        self.worker['report'].update(state='needs-input', summary='Waiting on manual panel')
         self.report('initial')
-        self.record.write_text('change\n:batch/test\n:third\nlater\n')
-        self.script('bob', """
-import time
-prompt = sys.argv[-1]
-with open(os.environ['TASK_LOG'], 'a') as log:
-    print(json.dumps(prompt), file=log)
-token = next(line.split()[-1] for line in prompt.splitlines() if line.startswith('Plan ID: '))
-while not os.path.exists(os.path.join(os.environ['TASK_BASE'], 'release')):
-    time.sleep(.05)
-assert 'TMUX' not in os.environ and 'AGENT_CONFIG_OCP_ORIGINS' not in os.environ
-if 'Still unresolved' in prompt:
-    assert 'Move batch behavior to batch.txt' in prompt
-    repairs = [dict(worker='2'*32, instruction='Move source behavior to source.txt')]
-else:
-    repairs = [dict(worker='3'*32, instruction='Verify third API'),
-               dict(worker='a'*32, instruction='Move batch behavior to batch.txt')]
-print(json.dumps(dict(plan=token, assessment='Keep the third API', repairs=repairs)))
-""")
+        source = self.base/'source'
+        self.git('worktree', 'add', '-q', str(source), 'change')
+        symbol = 'b' * 32
+        (Path(self.origin + '.workers')/(symbol+'.json')).write_text(json.dumps(dict(id=symbol, repo=str(self.repo))))
+        (self.ledger.parent/(symbol+'.json')).write_text(json.dumps(dict(
+            id=symbol, ocp_origin=self.origin, branch='change', worktree=str(source), window='@2',
+            prompt='Keep symbol lookup', report=dict(state='needs-input', summary='Waiting for test permission'))))
+        permit = self.revision.parent/'permit.json'
+        permit.write_text(json.dumps(dict(origin=self.origin, worker=symbol, status='open',
+                                          category='permission', request='Unrelated test')))
+        for tree, name in ((source, 'symbol'), (self.batch, 'panel')):
+            (tree/'panel.rs').write_text('fn '+name+'() {}\n')
+            (tree/name).write_text(name)
+            (tree/'docs.md').write_text(name+' controls\n')
+            self.git('add', 'panel.rs', 'docs.md', name, cwd=tree)
+            self.git('commit', '-qm', name, cwd=tree)
+        self.record.write_text(':batch/test\nchange\nlater\n')
+        initial = self.git('show-ref', '--heads')
+        (self.base/'hold').touch()
+        (self.base/'decision').write_text(json.dumps(dict(assessment='Preserved panel and symbol',
+            replacements={'file':['source and batch\n'], 'docs.md':['panel and symbol controls\n'],
+                          'panel.rs':['fn panel() {}\nfn symbol() {}\n']})))
         self.start_watch()
         self.addCleanup(self.stop_watch)
-        self.wait_for(lambda: 'needs input' in self.output.read_text() or 'Plan ID:' in self.log.read_text())
-        self.assertIn('Plan ID:', self.log.read_text(), self.output.read_text()[-500:])
-        for evidence in ('+source', '+batch', '+third version', 'Keep batch behavior', 'Preserve change',
-                         'Preserve third', 'Which API?', 'Unresolved, coordinate with both owners',
-                         'Preserve batch output'):
-            self.assertIn(evidence, self.log.read_text())
+        self.wait_for(lambda: 'Keep panel controls' in self.log.read_text())
+        self.assertIn('Conflicting branch: change', self.log.read_text())
+        self.assertIn('Waiting on manual panel', self.log.read_text())
+        self.assertIn('Waiting for test permission', self.log.read_text())
         self.wait_for(lambda: 'seen is current' in self.output.read_text())
         later = self.base/'clean'
         self.git('worktree', 'add', '-q', str(later), 'later')
         (later/'later').write_text('published during planning')
         self.git('commit', '-qam', 'update', cwd=later)
         self.wait_for(lambda: self.git('show', 'seen:later', cwd=remote) == 'published during planning', timeout=10)
-        (self.base/'release').touch()
-        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text(), timeout=10)
-        self.assertIn('Move batch behavior to batch.txt', self.received.read_text())
-        self.assertIn('third: waiting (Seen Worker needs input', self.output.read_text())
-        self.assertIn(str(spec), self.received.read_text())
-        _, blocked, ledger = paths['third']
-        task = json.loads(ledger.read_text())
-        task['report'].update(summary='Need API decision again', reported_at='second')
-        ledger.write_text(json.dumps(task))
-        self.wait_for(lambda: 'Need API decision again' in self.log.read_text())
-        self.assertEqual(self.received.read_text().count('Seen conflict request'), 1)
-        self.worker['report']['summary'] = 'Still unresolved, change must move too'
-        self.report('revised')
-        change, active, _ = paths['change']
-        self.wait_for(lambda: 'Move source behavior to source.txt' in active.read_text(), timeout=10)
-        self.assertEqual(blocked.read_bytes(), b'')
-        self.assertIn(':third', self.record.read_text())
-        for tree, name in ((change, 'source'), (self.batch, 'batch')):
-            (tree/'file').write_text('base\n')
-            (tree/(name+'.txt')).write_text(name)
-            self.git('add', 'file', name+'.txt', cwd=tree)
-            self.git('commit', '-qm', 'repair', cwd=tree)
-        self.wait_for(lambda: self.record.read_text() == 'change\nbatch/test\nthird\nlater\n', timeout=20)
+        self.report('new evidence')
+        (self.base/'hold').unlink()
+        self.wait_for(lambda: 'new evidence' in self.log.read_text(), timeout=10)
+        self.wait_for(lambda: self.record.read_text() == 'batch/test\nchange\nlater\n', timeout=15)
         self.wait_for(lambda: self.git('rev-parse', 'seen', cwd=remote) == self.git('rev-parse', 'seen'))
-        for branch in ('change', 'batch/test', 'third', 'later'):
-            self.git('merge-base', '--is-ancestor', self.git('rev-parse', branch), 'seen', cwd=remote)
-        for path, value in [('file', 'third version'), ('source.txt', 'source'), ('batch.txt', 'batch'),
-                            ('later', 'published during planning')]:
+        self.assertEqual(self.output.read_text().count('Stored seen resolution'), 1)
+        prompts = [json.loads(line)[2][-1] for line in self.log.read_text().splitlines()]
+        self.assertIn('panel.rs', prompts[0])
+        self.assertGreater(len(prompts), 1)
+        for update in prompts[1:]:
+            self.assertNotIn('panel.rs', update)
+            self.assertNotIn('Waiting for test permission', update)
+            self.assertNotIn('Keep panel controls', update)
+        self.assertEqual(len((self.base/'sessions.log').read_text().splitlines()), 1)
+        self.wait_for(lambda: not Path((self.base/'sessions.log').read_text().strip()).exists())
+        self.stop_watch()
+        for path, value in [('file', 'source and batch'), ('panel.rs','fn panel() {}\nfn symbol() {}'),
+                            ('docs.md', 'panel and symbol controls'), ('symbol','symbol'),
+                            ('panel','panel'), ('later','published during planning')]:
             self.assertEqual(self.git('show', 'seen:'+path, cwd=remote), value)
-        self.assertEqual(self.git('rev-parse', 'main'), self.source_heads[0])
+        for branch in ('main','batch/test','change'):
+            self.assertIn(self.git('rev-parse', branch)+' refs/heads/'+branch, initial)
+        for tree in (source, self.batch, later, self.seen):
+            self.assertEqual(self.git('status','--porcelain', cwd=tree), '')
         self.assertEqual(self.git('branch', '--list', cwd=remote).strip(), 'seen')
-        for received in (active, self.received):
-            self.assertEqual(received.read_text().count('Seen conflict request'), 1)
-        self.assertEqual(blocked.read_bytes(), b'')
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(json.loads(permit.read_text())['status'], 'open')
+        tip = self.git('rev-parse','seen')
+        self.env['GIT_COMMITTER_DATE'] = '2001-01-01T00:00:00Z'
+        self.git('seen','rebuild')
+        self.assertEqual(self.git('rev-parse','seen'), tip)
+        self.git('commit','--allow-empty','-qm','changed input',cwd=source)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git('seen','rebuild')
+
+    def test_resolve_without_workers(self):
+        self.foreground()
+        self.ledger.unlink()
+        remote = self.base/'remote.git'
+        self.git('init', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.record.write_text('change\nbatch/test\nlater\n')
+        (self.base/'decision').write_text(json.dumps(dict(assessment='Keep both lines',
+                                                           replacements={'file':['source\nbatch\n']})))
+        (self.base/'hold').touch()
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'Seen conflict:' in self.log.read_text())
+        self.wait_for(lambda: 'seen is current' in self.output.read_text())
+        self.assertEqual(self.record.read_text(), 'change\n:batch/test\nlater\n')
+        self.assertEqual(self.git('show', 'seen:file', cwd=remote), 'source')
+        (self.base/'hold').unlink()
+        self.wait_for(lambda: self.git('show', 'seen:file', cwd=remote) == 'source\nbatch', timeout=15)
+        self.assertEqual(self.record.read_text(), 'change\nbatch/test\nlater\n')
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertEqual(self.received.read_bytes(), b'')
+
+    def test_remove_last_marker_during_review(self):
+        self.foreground()
+        self.record.write_text('change\n:batch/test\n')
+        (self.base/'hold').touch()
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'Seen conflict:' in self.log.read_text())
+        workspace = Path((self.base/'sessions.log').read_text().strip())
+        self.assertTrue(workspace.exists())
+        self.record.write_text('change\n')
+        self.wait_for(lambda: not workspace.parent.exists())
+        self.assertIsNone(self.watcher.poll())
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(self.git('for-each-ref', 'refs/git-seen/resolutions'), '')
+
+    def test_session_deltas(self):
+        self.foreground()
+        spec = self.base/'spec.json'
+        spec.write_text(json.dumps(dict(goal='Agreed controls')))
+        self.worker.update(prompt='Panel task', spec=str(spec))
+        self.report('initial')
+
+        def prompts():
+            return [json.loads(line)[2][-1] for line in self.log.read_text().splitlines()]
+
+        self.record.write_text('change\n:batch/test\n')
+        (self.base/'decision').write_text(json.dumps(dict(assessment='API unknown', blocked='Need API spec')))
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'blocked (Need API spec)' in self.output.read_text())
+        self.git('branch', 'other', 'batch/test')
+        for index, entries in enumerate(('change\n:batch/test\n:other\n', 'change\n:batch/test\n'), 2):
+            self.record.write_text(entries)
+            self.wait_for(lambda: self.output.read_text().count('blocked (Need API spec)') == index + 1)
+        initial, added, removed = prompts()
+        self.assertIn('Excluded branch: other', added)
+        self.assertIn('Removed conflict: other', removed)
+        for prompt in (added, removed):
+            self.assertNotIn('Agreed controls', prompt)
+            self.assertNotIn('Panel task', prompt)
+            self.assertNotIn('initial', prompt)
+            self.assertNotIn('<<<<<<<', prompt)
+            self.assertNotIn('diff --git', prompt)
+        self.report('revised')
+        self.wait_for(lambda: self.output.read_text().count('blocked (Need API spec)') == 5)
+        report = prompts()[-1]
+        self.assertEqual(json.loads(report.split('\n', 1)[1]),
+                         dict(branch='batch/test', report=self.worker['report']))
+        (self.batch/'extra').write_text('extra\n')
+        self.git('add', 'extra', cwd=self.batch)
+        self.git('commit', '-qm', 'sha', cwd=self.batch)
+        self.wait_for(lambda: self.git('rev-parse','batch/test') in self.log.read_text())
+        self.wait_for(lambda: self.output.read_text().count('blocked (Need API spec)') >= 6)
+        self.assertEqual(len(self.log.read_text().splitlines()), 5)
+        update = prompts()[-1]
+        self.assertEqual(update.count('diff --git'), 1)
+        self.assertIn('+extra', update)
+        for old in ('<<<<<<<', 'Agreed controls', 'Panel task', 'revised', '+source', '+batch'):
+            self.assertNotIn(old, update)
+        (self.batch/'file').write_text('revised content\n')
+        self.git('commit', '-qam', 'edit conflict', cwd=self.batch)
+        self.wait_for(lambda: len(prompts()) == 6)
+        changed = prompts()[-1]
+        self.assertIn('<<<<<<<', changed)
+        self.assertIn('-batch\n+revised content', changed)
+        self.assertNotIn('+extra', changed)
+        self.assertNotIn('Agreed controls', changed)
+        sessions = self.base/'sessions.log'
+        self.assertEqual(len(sessions.read_text().splitlines()), 1)
+        self.record.write_text('change\n')
+        self.wait_for(lambda: not Path(sessions.read_text().strip()).exists())
+        self.record.write_text('change\n:batch/test\n')
+        self.wait_for(lambda: len(sessions.read_text().splitlines()) == 2)
+        self.wait_for(lambda: len(prompts()) == 7)
+        fresh = prompts()[-1]
+        for full in (initial, fresh):
+            for item in ('<<<<<<<', 'Agreed controls', 'Panel task', '+source', 'Preserve BOTH'):
+                self.assertIn(item, full)
+        self.assertIn('+revised content', fresh)
+        self.assertIn('+extra', fresh)
+        self.assertIn('"reported_at": "revised"', fresh)
+        self.stop_watch()
+        self.assertFalse(any(Path(path).exists() for path in sessions.read_text().splitlines()))
 
     def test_trial_conflict_at_later_source(self):
         self.foreground()
@@ -547,12 +661,8 @@ print(json.dumps(dict(plan=token, assessment='Keep the third API', repairs=repai
 
     def test_unrelated_plan_target(self):
         self.foreground()
-        self.script('bob', """
-token = next(line.split()[-1] for line in sys.argv[-1].splitlines() if line.startswith('Plan ID: '))
-print(json.dumps(dict(plan=token, assessment='Resolve file overlap',
-                      repairs=[dict(worker='a'*32, instruction='Change file'),
-                               dict(worker='b'*32, instruction='Unrelated')])))
-""")
+        (self.base/'decision').write_text(json.dumps(dict(assessment='Unknown',
+            clarify=dict(worker='b'*32, question='Which API?'))))
         self.check_no_send('not authorized')
 
     def test_paused_conflict_plan(self):
@@ -574,7 +684,7 @@ print(json.dumps(dict(plan=token, assessment='Resolve file overlap',
         self.env['EXTRA'] = ' but wait'
         self.check_no_send('not authorized')
 
-    def test_existing_marker_requests_repair(self):
+    def test_existing_marker_requests_clarification(self):
         self.foreground()
         self.record.write_text('change\n\n \t\n \t:batch/test\n')
         self.check_seen_delivery(['main', 'change', 'batch/test'])
@@ -870,7 +980,7 @@ time.sleep(.1)
         self.start_watch()
         self.addCleanup(self.stop_watch)
         self.wait_for(lambda: self.output.read_text().count('poll\n') >= 5)
-        self.assertIn('batch/test: delivered', self.output.read_text(), self.output.read_text()[-500:])
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
         message = self.received.read_text()
         self.assertEqual(message.count('Seen conflict request'), 1)
@@ -927,9 +1037,8 @@ time.sleep(.1)
         self.record.write_text('change\nbatch/test\n')
         self.start_watch()
         self.addCleanup(self.stop_watch)
-        self.wait_for(lambda: 'retry limit reached' in self.output.read_text())
-        self.assertIn('check Worker origin', self.output.read_text())
-        self.assertEqual(self.log.read_text(), '')
+        self.wait_for(lambda: 'Unknown Worker' in self.output.read_text())
+        self.assertIn('check Worker origin', self.log.read_text())
         self.assertEqual(self.received.read_bytes(), b'')
 
     def test_lost_transport_reply(self):
@@ -975,13 +1084,13 @@ time.sleep(.1)
 
     def assert_request(self, call, agent, args):
         cwd, command, argv = call
-        self.assertEqual((cwd, command, argv[:-1]), (str(self.seen), agent, args))
+        self.assertNotEqual(cwd, str(self.seen))
+        self.assertEqual(command, agent)
+        self.assertEqual(argv[0], args[-1] if args else '')
         prompt = argv[-1]
-        self.assertIn(f'Repository: {self.repo}\n', prompt)
         self.assertIn('Conflicting branch: batch/test\n', prompt)
-        self.assertNotIn('agent-send', prompt)
-        self.assertIn('Plan ID: ', prompt)
-        self.assertIn(str(self.ledger), prompt)
+        self.assertIn('Preserve BOTH objectives', prompt)
+        self.assertIn(self.worker['id'], prompt)
         conflict = next(line for line in prompt.splitlines() if line.startswith('Seen conflict: '))
         self.assertIn(conflict, self.output.read_text().splitlines())
         self.assertTrue(conflict.endswith(' batch/test ' + self.git('rev-parse', 'batch/test')))
@@ -1011,9 +1120,9 @@ time.sleep(.1)
     def test_foreground_watch(self):
         self.foreground()
         self.record.write_text('change\nbatch/test\n')
-        for selector, agent, args in ((None, 'bob', ['run']), ('', 'bob', ['run']), ('codex', 'codex', ['exec']),
-                                      ('claude_code', 'claude', ['-p']), ('claude:sonnet', 'claude', ['-p', '--model', 'sonnet']),
-                                      ('codex:test', 'codex', ['exec', '--model', 'test']), ('bob:test', None, [])):
+        for selector, agent, args in ((None, 'bob', []), ('', 'bob', []), ('codex', 'codex-acp', []),
+                                      ('claude_code', 'claude-agent-acp', []), ('claude:sonnet', 'claude-agent-acp', ['sonnet']),
+                                      ('codex:test', 'codex-acp', ['test']), ('bob:test', None, [])):
             with self.subTest(selector=selector):
                 self.log.write_text('')
                 self.report(selector)
@@ -1054,7 +1163,7 @@ time.sleep(.1)
             self.wait_for(lambda: self.output.read_text().count('batch/test: delivered') == index)
             calls = list(map(json.loads, self.log.read_text().splitlines()))
             self.assertEqual(len(calls), index)
-            self.assert_request(calls[-1], 'codex', ['exec'])
+            self.assert_request(calls[-1], 'codex-acp', [])
             (self.batch/'file').write_text('source\n')
             (self.batch/'fixed').write_text(str(index))
             self.git('add', 'fixed', cwd=self.batch)
@@ -1066,59 +1175,23 @@ time.sleep(.1)
         self.stop_watch()
         self.assertEqual(len(self.log.read_text().splitlines()), 2)
 
-    def test_unsent_then_delivered(self):
-        self.foreground()
-        self.record.write_text('change\nbatch/test\n')
-        self.script('gwt-path', """
-attempt = os.path.join(os.environ['TASK_BASE'], 'attempt')
-print(os.path.join(os.environ['TASK_BASE'], 'seen with spaces' if os.path.exists(attempt) else 'missing'))
-open(attempt, 'a').close()
-""")
-        self.start_watch()
-        self.addCleanup(self.stop_watch)
-        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 5)
-        calls = self.log.read_text().splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assert_request(json.loads(calls[0]), 'bob', ['run'])
-        self.assertIn('batch/test: not sent', self.output.read_text())
-
-        self.report('revised')
-        self.git('commit', '--allow-empty', '-qm', 'updated input', cwd=self.batch)
-        self.wait_for(lambda: self.output.read_text().count('batch/test: delivered') >= 2)
-        self.assert_request(json.loads(self.log.read_text().splitlines()[1]), 'bob', ['run'])
-
-    def test_unsent_retry_limit(self):
-        self.foreground()
-        self.record.write_text('change\nbatch/test\n')
-        self.script('gwt-path', """
-with open(os.environ['TASK_LOG'], 'a') as log:
-    print('missing', file=log)
-sys.exit(1)
-""")
-        self.start_watch()
-        self.addCleanup(self.stop_watch)
-        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 6)
-        self.assertEqual(self.log.read_text().splitlines(), ['missing'] * 3)
-        self.assertIn('retry limit reached', self.output.read_text())
-
     def test_failed_planner_cannot_authorize(self):
         self.foreground()
-        self.record.write_text('change\nbatch/test\n')
         self.script('bob', """
 with open(os.environ['TASK_LOG'], 'a') as log:
     print('started', file=log)
-token = next(line.split()[-1] for line in sys.argv[-1].splitlines() if line.startswith('Plan ID: '))
-print(json.dumps(dict(plan=token, assessment='Resolve file overlap',
-                      repairs=[dict(worker='a'*32, instruction='Adapt file and run checks')])))
 sys.exit(1)
 """)
-        self.start_watch()
-        self.addCleanup(self.stop_watch)
+        self.check_no_send('ACP disconnected')
         self.wait_for(lambda: self.output.read_text().count('poll\n') >= 5)
         self.assertEqual(self.log.read_text().splitlines(), ['started'])
-        self.assertIn('batch/test: not authorized', self.output.read_text())
-        self.assertEqual(self.received.read_bytes(), b'')
-        self.assertIn('inspect', self.output.read_text())
+
+    def test_reject_invalid_resolution(self):
+        self.foreground()
+        (self.base/'decision').write_text(json.dumps(dict(assessment='Unsafe',
+            replacements={'file':['combined'], 'unrelated':['edit']})))
+        self.check_no_send('Expected exactly the conflicted paths')
+        self.assertEqual(self.record.read_text(), 'change\n:batch/test\n')
 
     def test_conflict_delivery(self):
         self.fixture()
