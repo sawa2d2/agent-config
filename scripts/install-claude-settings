@@ -106,6 +106,16 @@ env = settings.setdefault("env", {})
 if not isinstance(env, dict):
     raise ValueError(f"Expected a JSON object in env: {settings_file}")
 env.setdefault("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet")
+# Privacy settings intentionally override only these keys. Keep automatic
+# security updates and other network-dependent features available.
+# https://code.claude.com/docs/en/env-vars
+env.update({
+    "DO_NOT_TRACK": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_FEEDBACK_COMMAND": "1",
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+})
 # claude.ai connectors (such as Claude Docs) and the Artifact tools put their
 # schemas and instructions in every request but go unused in the CLI. The
 # documented setting turns off every claude.ai connector; an explicit false is

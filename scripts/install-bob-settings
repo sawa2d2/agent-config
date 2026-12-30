@@ -45,7 +45,7 @@ import tempfile
 settings_file = Path.home() / ".bob/settings/settings.json"
 defaults = {"session": {"limitWarnings": True, "respectGitIgnore": True,
                         "compactionThresholdPercent": 50, "maxCost": 0, "maxTurns": 0},
-            "approval": {}}
+            "approval": {}, "telemetry": {}}
 # Outside the workspace, only the read group goes through: Bob still asks
 # before edits and commands there.
 READ_OUTSIDE_WORKSPACE = {"groupId": "read", "enableOutsideWorkspace": True}
@@ -85,6 +85,13 @@ if not isinstance(settings, dict) or not all(isinstance(settings.get(section, {}
     raise SystemExit(f"Expected JSON object settings: {settings_file}")
 
 changed = False
+# Disable usage telemetry even if Bob already persisted its enabled default.
+# Do not set the IBM-only excludePayload policy.
+# https://bob.ibm.com/docs/shell/configuration/configuring
+telemetry = settings.setdefault("telemetry", {})
+if telemetry.get("enabled") is not False:
+    telemetry["enabled"] = False
+    changed = True
 if settings.get("session", {}).get("maxCost") == OLD_MAX_COST:
     del settings["session"]["maxCost"]
     changed = True

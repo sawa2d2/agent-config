@@ -75,7 +75,7 @@ for source in set(links.values()):
 # Stub every unrelated subinstaller: no package downloads, settings or hooks.
 for name in (
     'install-rtk', 'install-claude-settings', 'install-bob-theme',
-    'install-codex-theme', 'install-codex-compaction', 'install-codex-subagent-model',
+    'install-codex-theme', 'install-codex-compaction', 'install-codex-privacy', 'install-codex-subagent-model',
     'install-bob-settings', 'install-agent-hooks', 'install-tools',
     'install-nix-tools', 'install-claude-plugins',
 ):

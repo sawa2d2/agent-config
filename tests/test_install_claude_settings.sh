@@ -25,6 +25,13 @@ assert settings["permissions"]["allow"] == ["Read"]
 assert settings["tui"] == "default"
 assert settings["autoCompactWindow"] == 100000
 assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
+assert {key: settings["env"][key] for key in (
+    "DO_NOT_TRACK", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
+    "DISABLE_FEEDBACK_COMMAND", "CLAUDE_CODE_ENABLE_TELEMETRY",
+)} == {
+    "DO_NOT_TRACK": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_FEEDBACK_COMMAND": "1", "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+}
 assert settings["skillOverrides"]["docx"] == "user-invocable-only"
 assert settings["skillOverrides"]["artifact-design"] == "user-invocable-only"
 assert settings["skillOverrides"]["anthropic-skills:docs"] == "user-invocable-only"
@@ -58,6 +65,7 @@ settings = json.loads(path.read_text())
 settings["tui"] = "fullscreen"
 settings["autoCompactWindow"] = "auto"
 settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] = "haiku"
+settings["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] = "1"
 settings["skillOverrides"]["docx"] = "on"
 settings["disableClaudeAiConnectors"] = False
 settings["skillOverrides"]["plugin-authoring"] = "on"
@@ -66,7 +74,7 @@ PY
 bash "$root/scripts/install-claude-settings" > /dev/null
 python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["tui"] == "fullscreen"'
 python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["autoCompactWindow"] == "auto"'
-python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"'
+python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "0"'
 python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["skillOverrides"]["docx"] == "on"'
 python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["disableClaudeAiConnectors"] is False'
 python3 -c 'import json, pathlib; assert json.loads((pathlib.Path.home()/".claude/settings.json").read_text())["permissions"]["deny"].count("ArtifactData") == 1'

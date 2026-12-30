@@ -81,6 +81,10 @@ cd "$root"
 [[ -f "$HOME/.bob/settings/settings.json" ]] || fail 'bob: settings were not added'
 expect '--approve-for-me' codex
 grep -q '^model_auto_compact_token_limit = 35000$' "$HOME/.codex/config.toml" || fail 'codex: compaction default missing'
+grep -q '^\[analytics\]$' "$HOME/.codex/config.toml" || fail 'codex: privacy settings missing'
+grep -q '^metrics_exporter = "none"$' "$HOME/.codex/config.toml" || fail 'codex: metrics export not disabled'
+python3 -c 'import json, pathlib; h = pathlib.Path.home(); assert not json.loads((h/".bob/settings/settings.json").read_text())["telemetry"]["enabled"]; assert json.loads((h/".claude/settings.json").read_text())["env"]["DISABLE_TELEMETRY"] == "1"'
+
 
 # Arguments start a new session.
 expect 'two words' claude 'two words'
