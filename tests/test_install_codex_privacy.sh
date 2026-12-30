@@ -8,6 +8,9 @@ export CODEX_HOME="$tmp/codex"
 config="$CODEX_HOME/config.toml"
 install_privacy() { bash "$root/scripts/install-codex-privacy" >/dev/null; }
 check() {
+  grep -q '^check_for_update_on_startup = false$' "$config"
+  grep -q '^apps = false$' "$config"
+  grep -q '^remote_plugin = false$' "$config"
   grep -q '^enabled = false$' "$config"
   grep -q '^exporter = "none"$' "$config"
   grep -q '^metrics_exporter = "none"$' "$config"
@@ -22,6 +25,7 @@ install_privacy
 cmp "$tmp/expected" "$config"
 cat > "$config" <<'TOML'
 model = "test"
+check_for_update_on_startup = true
 # [feedback]
 [analytics] # preserve this comment
 enabled = true # previously enabled
@@ -29,6 +33,10 @@ enabled = true # previously enabled
 metrics_exporter = "statsig"
 log_user_prompt = true
 environment = "local"
+[features]
+apps = true
+remote_plugin = true
+multi_agent = true
 [tui]
 theme = "custom"
 TOML
@@ -38,6 +46,7 @@ check
 grep -q '^enabled = false # previously enabled$' "$config"
 grep -q '^environment = "local"$' "$config"
 grep -q '^theme = "custom"$' "$config"
+grep -q '^multi_agent = true$' "$config"
 [[ $(stat -c %a "$config" 2>/dev/null || stat -f %Lp "$config") == 600 ]]
 cp "$config" "$tmp/expected"
 install_privacy
@@ -47,6 +56,7 @@ cmp "$tmp/expected" "$config"
 cat > "$config" <<'TOML'
 "analytics"."enabled" = true
 otel.log_user_prompt = true
+features.apps = true
 instructions = """
 [feedback]
 enabled = true
@@ -58,6 +68,8 @@ install_privacy
 grep -q '^"analytics"."enabled" = false$' "$config"
 grep -q '^otel.log_user_prompt = false$' "$config"
 grep -q '^otel.metrics_exporter = "none"$' "$config"
+grep -q '^features.apps = false$' "$config"
+grep -q '^features.remote_plugin = false$' "$config"
 grep -q '^enabled = true$' "$config" # only the instruction example
 cp "$config" "$tmp/expected"
 install_privacy

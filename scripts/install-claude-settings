@@ -37,9 +37,9 @@ from pathlib import Path
 import tempfile
 import shlex
 
-home = Path.home()
-theme_file = home / ".claude/themes/agent-config-selected.json"
-settings_file = home / ".claude/settings.json"
+config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+theme_file = config_dir / "themes/agent-config-selected.json"
+settings_file = config_dir / "settings.json"
 name = "Agent Config (Selected)"
 
 # Claude Code uses the global body-text color for user messages.
@@ -106,8 +106,8 @@ env = settings.setdefault("env", {})
 if not isinstance(env, dict):
     raise ValueError(f"Expected a JSON object in env: {settings_file}")
 env.setdefault("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet")
-# Privacy settings intentionally override only these keys. Keep automatic
-# security updates and other network-dependent features available.
+# Keep optional vendor traffic off, including remote flags and automatic
+# updates. Deliberate updates remain available through update-claude.
 # https://code.claude.com/docs/en/env-vars
 env.update({
     "DO_NOT_TRACK": "1",
@@ -115,19 +115,37 @@ env.update({
     "DISABLE_ERROR_REPORTING": "1",
     "DISABLE_FEEDBACK_COMMAND": "1",
     "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+    "OTEL_METRICS_EXPORTER": "none",
+    "OTEL_LOGS_EXPORTER": "none",
+    "OTEL_TRACES_EXPORTER": "none",
+    "OTEL_LOG_USER_PROMPTS": "0",
+    "OTEL_LOG_ASSISTANT_RESPONSES": "0",
+    "OTEL_LOG_RAW_API_BODIES": "0",
+    "OTEL_LOG_TOOL_CONTENT": "0",
+    "OTEL_LOG_TOOL_DETAILS": "0",
+    "OTEL_LOG_MANAGED_SETTINGS": "0",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS": "1",
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+    "CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL": "0",
+    "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
+    "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "FORCE_AUTOUPDATE_PLUGINS": "0",
 })
 # claude.ai connectors (such as Claude Docs) and the Artifact tools put their
 # schemas and instructions in every request but go unused in the CLI. The
-# documented setting turns off every claude.ai connector; an explicit false is
-# kept. The deny entries are merged into an existing list.
-settings.setdefault("disableClaudeAiConnectors", True)
+# documented setting turns off every claude.ai connector. Disable WebFetch
+# rather than bypassing its safety check (which sends the hostname to Anthropic).
+# Keep the deny entries merged into the existing list.
+settings["disableClaudeAiConnectors"] = True
 permissions = settings.setdefault("permissions", {})
 if not isinstance(permissions, dict):
     raise ValueError(f"Expected a JSON object in permissions: {settings_file}")
 deny = permissions.setdefault("deny", [])
 if not isinstance(deny, list):
     raise ValueError(f"Expected a JSON array in permissions.deny: {settings_file}")
-for tool in ("Artifact", "ArtifactComments", "ArtifactData"):
+for tool in ("Artifact", "ArtifactComments", "ArtifactData", "WebFetch"):
     if tool not in deny:
         deny.append(tool)
 # Office and browser skills (claude.ai sync and built-in), and the Artifact and

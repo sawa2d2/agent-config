@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Disable optional analytics, feedback and OTEL exports without touching
-# other Codex preferences or automatic security updates.
+# Disable optional analytics, feedback, OTEL exports and remote catalogs.
+# Startup update checks are disabled; update-codex remains available.
 # https://developers.openai.com/codex/config-reference/
 python3 - <<'PY'
 import os
@@ -13,8 +13,10 @@ import tempfile
 config = Path(os.path.realpath(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"))
 original = config.read_text(encoding="utf-8") if config.exists() else ""
 defaults = {
+    None: {"check_for_update_on_startup": "false"},
     "analytics": {"enabled": "false"},
     "feedback": {"enabled": "false"},
+    "features": {"apps": "false", "remote_plugin": "false"},
     "otel": {"exporter": '"none"', "metrics_exporter": '"none"',
              "trace_exporter": '"none"', "log_user_prompt": "false"},
 }
@@ -51,6 +53,8 @@ for index, line in enumerate(visible):
     if re.fullmatch(r'\s*\[.*\]\s*', line):
         section = ""
         for name, values in defaults.items():
+            if name is None:  # root-level keys do not have a table
+                continue
             if re.fullmatch(r'\s*\[\s*' + key(name) + r'\s*\]\s*', line):
                 section = name
                 headers[name] = index
@@ -60,7 +64,11 @@ for index, line in enumerate(visible):
                 unsupported(name)
         continue
     for name, values in defaults.items():
-        if section is None:
+        if name is None:
+            if section is not None:
+                continue
+            prefix = ""
+        elif section is None:
             if re.match(r'\s*' + key(name) + r'\s*=', line):
                 unsupported(name)  # inline root table
             prefix = key(name) + r'\s*\.\s*'
@@ -71,17 +79,18 @@ for index, line in enumerate(visible):
         else:
             continue
         for field, value in values.items():
+            full_key = f"{name}.{field}" if name is not None else field
             pattern = r'^(\s*' + prefix + key(field) + r'\s*=\s*)(.*)$'
             match = re.match(pattern, line)
             if not match:
                 if re.match(r'^\s*' + prefix + key(field) + r'\s*\.', line):
-                    unsupported(name + "." + field)
+                    unsupported(full_key)
                 continue
             old = match.group(2).rstrip()
             # Refuse structured exporters instead of losing their endpoint
             # configuration or corrupting a multiline value.
             if not re.fullmatch(r'true|false|"[^"\n]*"|\'[^\'\n]*\'', old):
-                unsupported(name + "." + field)
+                unsupported(full_key)
             found.add((name, field))
             start = match.start(2)
             lines[index] = lines[index][:start] + value + lines[index][start + len(old):]
@@ -95,7 +104,9 @@ for name, values in defaults.items():
                if (name, field) not in found]
     if not missing:
         continue
-    if name in headers:
+    if name is None:
+        root_entries.extend(missing)
+    elif name in headers:
         index = headers[name]
         if not lines[index].endswith("\n"):
             lines[index] += "\n"
@@ -121,7 +132,8 @@ if tomllib is not None:
     expected = tomllib.loads(original)
     for name, values in defaults.items():
         for field, value in values.items():
-            expected.setdefault(name, {})[field] = tomllib.loads("v = " + value)["v"]
+            table = expected if name is None else expected.setdefault(name, {})
+            table[field] = tomllib.loads("v = " + value)["v"]
     if parsed != expected:
         unsupported("privacy settings")
 
@@ -138,5 +150,5 @@ try:
 finally:
     if os.path.exists(temporary):
         os.unlink(temporary)
-print(f"Disabled Codex optional telemetry and feedback: {config}")
+print(f"Disabled Codex optional telemetry, feedback and background traffic: {config}")
 PY

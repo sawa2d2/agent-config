@@ -35,7 +35,7 @@ grep -q '^Fixture instruction\.$' "$package/deploy/codex/AGENTS.md"
 cp "$root/deploy/AGENTS.md" "$package/deploy/AGENTS.md"
 cp "$root/deploy/codex/AGENTS.md" "$package/deploy/codex/AGENTS.md"
 for script in install-rtk install-claude-settings install-bob-theme install-codex-theme \
-  install-codex-compaction install-codex-subagent-model install-bob-settings \
+  install-codex-compaction install-codex-privacy install-codex-subagent-model install-bob-settings \
   install-agent-hooks install-tools install-nix-tools install-claude-plugins; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$package/scripts/$script"
 done
