@@ -165,6 +165,9 @@ print(decision + os.environ.get('EXTRA', ''))
         self.env['REAL_TMUX'] = shutil.which('tmux')
         self.script('tmux', '''
 import subprocess
+if sys.argv[1] == 'display-message' and '@codex_delegate_task' in sys.argv[-1]:
+    with open(os.path.join(os.environ['TASK_BASE'], 'checks'), 'a') as checks:
+        print('check', file=checks)
 if os.environ.get('FAIL_BUFFER') and sys.argv[1] == 'load-buffer':
     marker = os.path.join(os.environ['TASK_BASE'], 'failed')
     if not os.path.exists(marker):
@@ -179,6 +182,7 @@ os.execv(os.environ['REAL_TMUX'], sys.argv)
         def tmux(*args):
             return subprocess.check_output([shutil.which('tmux'), '-S', str(socket), *args],
                                            env=self.env, text=True).strip()
+        self.tmux = tmux
         self.received = self.base/'received'
         receiver = 'cat'
         if detached:
@@ -220,6 +224,14 @@ while True:
         self.revision.parent.mkdir()
         self.revision.write_text(json.dumps(dict(delivery='sent', reported_at='older', stale=[])))
         self.env['PATH'] = str(self.base) + os.pathsep + str(ROOT/'bin') + os.pathsep + os.environ['PATH']
+
+        if not detached:
+            self.worker_turn()('task_complete')
+
+    def wait_for_rechecks(self):
+        checks = self.base/'checks'
+        count = checks.read_text().count('check')
+        self.wait_for(lambda: checks.read_text().count('check') >= count + 4, timeout=12)
 
     def report(self, index):
         self.worker['report']['reported_at'] = str(index)
@@ -392,8 +404,7 @@ while True:
         with sqlite3.connect(self.base/'queue_1.sqlite') as db:
             db.execute('CREATE TABLE queued_items(thread_id TEXT, payload_json TEXT)')
             db.executemany('INSERT INTO queued_items VALUES (?,?)', [(key, json.dumps(flight['token'])) for key in (thread, 'other')])
-        polls = self.output.read_text().count('Continuation delivery')
-        self.wait_for(lambda: self.output.read_text().count('Continuation delivery') > polls)
+        self.wait_for_rechecks()
         self.assertEqual(json.loads(path.read_text()), flight)
         self.assertFalse(self.received.read_bytes())
         with db:
@@ -515,7 +526,7 @@ while True:
         self.assertEqual(self.log.read_text(), '')
         planner.write_text(json.dumps(dict(flight, reconciles=[])))
         worker.write_text(json.dumps(dict(state='idle')))
-        self.wait_for(lambda: self.output.read_text().count('Continuation delivery') >= 2)
+        self.wait_for_rechecks()
         self.assertEqual(self.received.read_bytes(), b'')
         self.assertEqual(self.log.read_text(), '')
         planner.write_text(original)
@@ -529,7 +540,9 @@ while True:
         event = self.detached_watch(compacted=True)
         self.start_watch()
         self.addCleanup(self.stop_watch)
-        self.wait_for(lambda: self.output.read_text().count('lifecycle is unknown') >= 3, timeout=10)
+        self.wait_for(lambda: 'lifecycle is unknown' in self.output.read_text())
+        self.wait_for_rechecks()
+        self.assertEqual(self.output.read_text().count('lifecycle is unknown'), 1)
         self.assertEqual(self.received.read_bytes(), b'')
         self.assertEqual(self.log.read_text(), '')
         self.assertNotIn('retry limit', self.output.read_text())
@@ -550,12 +563,89 @@ while True:
         self.assertEqual(self.received.read_bytes(), b'')
         self.assertEqual(self.log.read_text(), '')
 
+    def test_busy_dirty_keeps_publishing(self):
+        event = self.detached_watch()
+        self.record.write_text('batch/test\nlater\n')
+        self.script('sleep', """
+import time
+with open(os.path.join(os.environ['TASK_BASE'], 'watchers'), 'a') as watchers:
+    print(os.getppid(), file=watchers)
+time.sleep(.1)
+""")
+        other = self.base/'other'
+        self.git('worktree', 'add', '-q', str(other), 'later')
+        (self.batch/'file').write_text('in progress')
+        self.start_watch(self.repo)
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: 'seen is current' in self.output.read_text())
+        remote = self.base/'remote.git'
+        for index in (1, 2):
+            (self.batch/'file').write_text(f'editing {index}')
+            (other/'later').write_text(f'published {index}')
+            self.git('commit', '-qam', 'update', cwd=other)
+            self.wait_for(lambda: self.git('show', 'seen:later', cwd=remote) == f'published {index}')
+            self.assertEqual(self.git('show', 'seen:file', cwd=remote), 'batch')
+            self.assertEqual(self.git('rev-parse', 'seen', cwd=remote), self.git('rev-parse', 'seen'))
+        self.wait_for_rechecks()
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(len(set((self.base/'watchers').read_text().splitlines())), 1)
+        self.assertEqual(self.output.read_text().count('batch/test: uncommitted'), 1)
+        self.assertEqual(self.output.read_text().count('batch/test: waiting'), 1)
+        event('task_complete')
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_approval_then_unknown_then_idle(self):
+        self.foreground(detached=True)
+        self.record.write_text('batch/test\n')
+        (self.batch/'file').write_text('dirty')
+        event = self.worker_turn()
+        pane = self.worker['pane']
+        self.tmux('set-option', '-w', '-t', pane, '@agent_status_pane', pane)
+        self.tmux('set-option', '-w', '-t', pane, '@agent_status', 'waiting')
+        self.start_watch(self.repo)
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 4)
+        self.assertEqual(self.output.read_text().count('waiting (Worker approval'), 1)
+        self.assertNotIn('retry limit', self.output.read_text())
+        self.tmux('set-option', '-w', '-t', pane, '@agent_status_pane', '%999')
+        self.wait_for(lambda: 'lifecycle is unknown' in self.output.read_text())
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 9)
+        self.assertEqual(self.output.read_text().count('lifecycle is unknown'), 1)
+        self.tmux('set-option', '-w', '-t', pane, '@agent_status_pane', pane)
+        event('task_complete')
+        self.wait_for(lambda: self.output.read_text().count('waiting (Worker approval') == 2)
+        self.tmux('set-option', '-w', '-t', pane, '@agent_status', 'working')
+        self.wait_for(lambda: 'waiting (Worker busy)' in self.output.read_text())
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.tmux('set-option', '-w', '-t', pane, '@agent_status', 'done')
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_managed_busy_conflict(self):
+        self.foreground(detached=True)
+        (self.batch/'file').write_text('in progress')
+        self.record.write_text('change\n:batch/test\n')
+        event = self.worker_turn()
+        event('task_started')
+        self.start_watch()
+        self.addCleanup(self.stop_watch)
+        self.wait_for(lambda: self.output.read_text().count('poll\n') >= 3)
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.received.read_bytes(), b'')
+        self.assertEqual(self.output.read_text().count('batch/test: waiting'), 1)
+        event('task_complete')
+        self.wait_for(lambda: 'batch/test: delivered' in self.output.read_text())
+
     def test_busy_then_idle(self):
         event = self.detached_watch()
         self.start_watch()
         self.addCleanup(self.stop_watch)
-        for count in range(1, 5):
-            self.wait_for(lambda: self.output.read_text().count('busy') >= count)
+        self.wait_for(lambda: 'busy' in self.output.read_text())
+        self.wait_for_rechecks()
+        self.assertEqual(self.output.read_text().count('batch/test: waiting'), 1)
         self.assertEqual(self.log.read_text(), '')
         self.assertEqual(self.received.read_bytes(), b'')
         event('task_complete')
@@ -704,11 +794,7 @@ while True:
             self.worker['spec'] = str(spec)
         self.record.write_text('change\nbatch/test\n')
         self.env['LOSE_REPLY'] = '1'
-        thread = '11111111-2222-3333-4444-555555555555'
-        history = self.base/'sessions/2026/01/01'/f'rollout-test-{thread}.jsonl'
-        history.parent.mkdir(parents=True)
-        history.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread, cwd=str(self.batch)))) + '\n')
-        self.worker['codex_session'] = dict(home=str(self.base), id=thread)
+        history, = (self.base/'sessions').rglob('*.jsonl')
         self.report('current')
         self.start_watch()
         self.addCleanup(self.stop_watch)

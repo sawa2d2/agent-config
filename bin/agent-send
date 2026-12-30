@@ -73,10 +73,9 @@ def main():
                     if worker:
                         condition = '#{&&:#{==:#{pid},' + str(worker['tmux_server']) + '},#{&&:#{==:#{@codex_delegate_task},' + worker['id'] + '},#{==:#{pane_pid},' + str(worker['pane_pid']) + '}}}'
                         if args.seen_request:
-                            cockpit_actions.require_revision_idle(worker)
+                            cockpit_actions.require_revision_idle(worker, request)
                             # A lost transport reply must not turn into a second paste.
                             if request['uncommitted']:
-                                cockpit_actions.require_finished_worker(worker)
                                 # Persist before paste, including a lost reply or watcher restart.
                                 marker = cockpit_actions.seen_marker(worker, request['uncommitted'])
                                 marker.touch(exist_ok=False)

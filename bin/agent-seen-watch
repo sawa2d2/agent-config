@@ -250,17 +250,21 @@ def uncommitted(record, data):
             continue
         if result:
             warning, digest = result
-            print(f'{branch}: {warning}', flush=True)
             yield branch, warning, None, digest
 
 
-def monitor(record, pending):
+def monitor(record, pending, notices):
     if not record.exists():
         pending.clear()
+        notices.clear()
         return
     before = record.read_bytes()
     dirty = list(uncommitted(record, before))
     marked = [name for name in entries(before) if name.startswith(':')]
+    active = {(branch, True) for branch, *_ in dirty}
+    active.update((marker[1:], False) for marker in marked)
+    for target in notices.keys() - active:
+        del notices[target]
     for marker in pending.keys() - set(marked):
         del pending[marker]
     for marker in marked:
@@ -293,12 +297,12 @@ def monitor(record, pending):
     yield from dirty
 
 
-def watch(repo):
+def watch(repo, notices):
     record = repo / '.seen-branches.txt'
     pending = {}
     new_conflict = None
     try:
-        yield from monitor(record, pending)
+        yield from monitor(record, pending, notices)
     except (OSError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr, flush=True)
     while True:
@@ -313,7 +317,7 @@ def watch(repo):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
                     try:
-                        yield from monitor(record, pending)
+                        yield from monitor(record, pending, notices)
                     except (OSError, subprocess.CalledProcessError) as error:
                         print(error, file=sys.stderr, flush=True)
                     deadline = time.monotonic() + 3
@@ -337,7 +341,7 @@ def watch(repo):
                     pending[':' + branch] = current, failure
                     new_conflict = failure
                     continue
-            yield from monitor(record, pending)
+            yield from monitor(record, pending, notices)
         except (OSError, subprocess.CalledProcessError) as error:
             print(error, file=sys.stderr, flush=True)
         subprocess.run(['sleep', '3'], check=True)
@@ -357,7 +361,13 @@ def main():
     attempts = {}
     delivered = set()
     uncertain = {}
-    for branch, snapshot, sources, digest in watch(repo):
+    notices = {}
+    for branch, snapshot, sources, digest in watch(repo, notices):
+        # Report visible changes independently of the content digest used for delivery.
+        notice = notices.setdefault((branch, bool(digest)), {})
+        if digest and notice.get('warning') != snapshot:
+            print(f'{branch}: {snapshot}', flush=True)
+            notice['warning'] = snapshot
         # Candidate commits can change even for identical ordered inputs.
         key = (branch, digest) if digest else tuple(sources)
         if branch in uncertain:
@@ -372,12 +382,18 @@ def main():
             continue
         try:
             request = Request(repo, branch, snapshot, sources, digest)
-            if not request.submit(planner):
+            authorized = request.submit(planner)
+            notice.pop('waiting', None)
+            if not authorized:
                 attempts[key] = 3
                 print(f'{repo} {branch}: not authorized by Planner; inspect before restart', flush=True)
                 continue
         except actions.RevisionBlocked as error:
-            print(f'{repo} {branch}: waiting ({error})', flush=True)
+            # A marked branch can also be dirty during the same wait.
+            other = notices.get((branch, not digest), {})
+            if str(error) not in (notice.get('waiting'), other.get('waiting')):
+                print(f'{repo} {branch}: waiting ({error})', flush=True)
+            notice['waiting'] = str(error)
             continue
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             state, detail = 'not sent', str(error)

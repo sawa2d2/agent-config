@@ -190,32 +190,46 @@ def seen_marker(task, digest):
     return Path(task['ocp_origin'] + '.actions') / ('.seen-' + task['id'] + '-' + digest)
 
 
-def require_finished_worker(task):
-    report = task.get('report') or {}
-    if report.get('state') != 'completed' or not report.get('reported_at') or not task.get('codex_session'):
-        raise RevisionBlocked('Waiting for a completed Worker report and bound session')
-    # Managed Workers have no transferred execution route. Check their bound turn too.
-    if not worker_execution.transferred(task):
-        import delegate_startup
-        if not delegate_startup.agent_process(task['pane'], 'codex'):
-            raise RevisionBlocked('Waiting for the assigned Codex process')
-    if worker_execution.lifecycle(task)['lifecycle'] != 'task_complete':
-        raise RevisionBlocked('Worker busy or interrupted; waiting for a completed turn')
-
-
 class RevisionBlocked(ValueError):
     """No transport attempted. Recheck readiness on the next poll."""
 
 
-def require_revision_idle(task):
-    if not worker_execution.transferred(task):
+def require_revision_idle(task, request):
+    seen = 'seen_request' in request
+    if seen:
+        pane = task['pane']
+        # The hook writes window options. Only the recorded pane can confirm a wait.
+        status = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane,
+            '#{@agent_status_pane}\t#{@agent_status}'], text=True).rstrip('\n')
+        if status == pane + '\twaiting':
+            raise RevisionBlocked('Worker approval pending')
+        if status == pane + '\tworking':
+            raise RevisionBlocked('Worker busy')
+    transferred = worker_execution.transferred(task)
+    if not seen and not transferred:
         return
+    if seen and not task.get('codex_session'):
+        raise RevisionBlocked('Worker lifecycle is unknown; waiting for a bound session')
     try:
-        observed = worker_execution.evidence(task)
+        observed = worker_execution.evidence(task) if transferred else worker_execution.lifecycle(task)
     except worker_execution.LifecyclePending as error:
+        raise RevisionBlocked(str(error)) from error
+    except (OSError, ValueError) as error:
+        if not seen:
+            raise
         raise RevisionBlocked(str(error)) from error
     if observed['state'] != 'idle':
         raise RevisionBlocked('Exact Worker is busy; correction was not sent')
+    if request.get('uncommitted'):
+        report = task.get('report') or {}
+        if report.get('state') != 'completed' or not report.get('reported_at'):
+            raise RevisionBlocked('Waiting for a completed Worker report and bound session')
+        if not transferred:
+            import delegate_startup
+            if not delegate_startup.agent_process(task['pane'], 'codex'):
+                raise RevisionBlocked('Waiting for the assigned Codex process')
+        if observed['lifecycle'] != 'task_complete':
+            raise RevisionBlocked('Worker interrupted; waiting for a completed turn')
 
 
 def planner_reconcile_only(name, task, reservation):
@@ -249,7 +263,7 @@ def revision_target(request, pane):
         if (not task.get('tmux_server') or not task.get('pane_pid') or observed.split('\t') !=
                 [str(task['tmux_server']), task['id'], str(task['pane_pid']), '0']):
             raise ValueError('Revision Worker tmux ownership changed; no send permitted')
-        require_revision_idle(task)
+        require_revision_idle(task, request)
         path = folder / ('.revision-' + task['id'])
         previous = read(path) if path.exists() else None
         report = task.get('report') or {}
@@ -271,10 +285,8 @@ def revision_target(request, pane):
         assigned = [item for item in items if item['origin'] == name and item.get('worker') == task['id']
                     and item['status'] == 'open']
         merges = [item for item in assigned if item['category'] == 'merge']
-        if request.get('uncommitted'):
-            if assigned != merges:
-                raise RevisionBlocked('Waiting for the Worker human action')
-            require_finished_worker(task)
+        if request.get('uncommitted') and assigned != merges:
+            raise RevisionBlocked('Waiting for the Worker human action')
         if 'seen_request' in request:
             if (task.get('report') or {}).get('state') == 'needs-input':
                 raise RevisionBlocked('Seen Worker needs input; no send permitted')
