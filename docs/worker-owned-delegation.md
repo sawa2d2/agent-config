@@ -91,7 +91,8 @@ plan IDs are excluded from that restoration. A successor sees only the Workers
 in its committed handoff manifest; later source Workers' actions do not block it.
 
 When a recorded process is gone, the diagnostic names the exact worktree, pane,
-Codex home and `codex resume THREAD` command. It does not launch a replacement
+Codex home and `codex resume THREAD` command, including the recorded permission
+flags when available. It does not launch a replacement
 blindly. A resumed Worker may submit its running report with
 `--ack-worker-ownership`. Recovery requires the old process to be absent, the
 same immutable route, a report descended from the native process, matching

@@ -14,6 +14,25 @@ import delegate_startup
 import worker_log
 
 
+# Native Worker launches already have full filesystem access; do not queue
+# interactive runtime approvals for new unattended Workers.
+WORKER_PERMISSIONS = ["--sandbox", "danger-full-access", "--ask-for-approval", "never"]
+LEGACY_WORKER_PERMISSIONS = ["--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
+
+
+def resume_command(worker):
+    session = worker['execution']['route']['codex_session']
+    permissions = worker.get('permissions')
+    if permissions is None:
+        permissions = []
+    elif permissions not in (WORKER_PERMISSIONS, LEGACY_WORKER_PERMISSIONS):
+        raise ValueError('Unrecognized recorded Worker permissions; inspect before resuming')
+    # Pass the recorded permissions explicitly so the normal Codex wrapper
+    # cannot replace them with its interactive default on native resume.
+    return 'CODEX_HOME=' + shlex.quote(session['home']) + ' ' + shlex.join(
+        ['codex', 'resume', session['id'], *permissions])
+
+
 ROUTE_FIELDS = ('branch', 'worktree', 'plan_tasks', 'codex_session', 'pane', 'pane_pid', 'tmux_server')
 
 
@@ -90,8 +109,7 @@ def evidence(worker):
     process = route['process']
     current = processes()
     if current.get(process['pid'], (None, None))[1] != process['started']:
-        session = route['codex_session']
-        command = 'CODEX_HOME=' + shlex.quote(session['home']) + ' codex resume ' + shlex.quote(session['id'])
+        command = resume_command(worker)
         raise ValueError('Worker process missing or replaced; inspect pane ' + pane +
             ' and resume only in the recorded worktree ' + route['worktree'] + ': ' + command +
             '. Then the resumed Worker must report --report ' + worker['id'] +

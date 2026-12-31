@@ -194,6 +194,7 @@ call('feat/handoff')
 assert seen.read_bytes() == b'feat/handoff-longer\nfeat/handoff\n'
 first = listing()[0]
 first_argv = json.loads((base / 'codex.args').read_text())
+assert first_argv[3:7] == ['--sandbox', 'danger-full-access', '--ask-for-approval', 'never']
 assert '--model' not in first_argv[:-1]
 assert first_argv[-1].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
 worker = Path(first['worktree'])
@@ -235,7 +236,7 @@ assert reference == dict(repo=str(primary), id=second['id'])
 commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitlines()]
 assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
 assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
-permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
+permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'never']
 arguments = json.loads((base / 'codex.args').read_text())
 assert arguments[:-1] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model]
 worker_text = arguments[-1]
@@ -619,6 +620,7 @@ for subdir in ('.', 'docs with spaces'):
 
     for change in (dict(launch='sent'), dict(pane='%12'), dict(report={'state': 'running'}),
                    dict(codex_session={'id': 'existing'}), dict(permissions=['--sandbox', 'read-only']),
+                   dict(permissions=['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']),
                    dict(launch_error=original['launch_error'].replace('#{pid}', '#{pane_pid}')) if legacy else dict(failed_stage=None)):
         ledger.write_text(json.dumps(dict(original, **change)))
         snapshot_before = ledger.read_bytes(), (base / 'tmux.log').read_bytes()

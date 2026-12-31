@@ -1,6 +1,7 @@
 """Requirements policy and exact-process recovery do not infer execution authority."""
 import tempfile
 import runpy
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -33,6 +34,18 @@ class Policy(unittest.TestCase):
                                           ('worker', 'reason', None), ('worker', ' ', '/origin')]:
             with self.assertRaises(ValueError):
                 self.choose(evaluator, reason, origin=origin)
+
+    def test_resume_preserves_recorded_worker_permissions(self):
+        worker = dict(execution=dict(route=dict(codex_session=dict(
+            home='/home/with spaces', id='exact-thread'))))
+        base = ['CODEX_HOME=/home/with spaces', 'codex', 'resume', 'exact-thread']
+        self.assertEqual(shlex.split(worker_execution.resume_command(worker)), base)
+        for approval in ('never', 'on-request'):
+            permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', approval]
+            self.assertEqual(shlex.split(worker_execution.resume_command(
+                dict(worker, permissions=permissions))), base + permissions)
+        with self.assertRaisesRegex(ValueError, 'Unrecognized recorded Worker permissions'):
+            worker_execution.resume_command(dict(worker, permissions=['--unknown']))
 
     def test_recovery_requires_dead_old_process_and_independent_exact_resume(self):
         old = dict(process=dict(pid=1, started='old'), codex_session=dict(id='thread'), pane='%1')

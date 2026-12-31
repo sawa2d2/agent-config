@@ -275,9 +275,12 @@ without a prompt, an explicitly selected shared task is required and its ID is
 bound in the new worktree. Explicit prompts do not inherit an unrelated selection.
 Before launching a worker, Codex's config API registers only the new worktree
 as trusted in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). Existing
-settings are preserved. Workers start with `--sandbox danger-full-access` and
-`--ask-for-approval on-request`: this disables the Codex sandbox for the whole
-worker session while retaining approval requests. It does not authorize merges;
+settings are preserved. New Workers start with `--sandbox danger-full-access` and
+`--ask-for-approval never`: the existing full-access sandbox mode is unchanged,
+but runtime permission prompts no longer interrupt unattended work. Managed
+restrictions and explicit denies still apply. Existing Worker permission records
+are not migrated; finish or explicitly restart older sessions as appropriate.
+It does not authorize merges;
 the explicit `A` requirement and approval marker remain. Existing user
 permission to commit/push verified development-branch changes carries over without
 another conversational confirmation; runtime approval requirements still apply.

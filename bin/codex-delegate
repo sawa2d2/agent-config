@@ -28,7 +28,7 @@ import worker_execution
 from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
 
 
-WORKER_PERMISSIONS = ["--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
+WORKER_PERMISSIONS = worker_execution.WORKER_PERMISSIONS
 BACKLOG = str(Path(__file__).resolve().with_name("agent-backlog"))
 
 
