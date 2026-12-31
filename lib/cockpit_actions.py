@@ -12,6 +12,7 @@ import time
 import tempfile
 import uuid
 
+import delegate_registry as registry
 import worker_log
 import worker_execution
 import worker_notifications
@@ -42,6 +43,8 @@ def validate_approval_reply(category, reply, assigned):
             or any(c in worktree for c in '"\r\n\0')
             or reply['content'] != f'A "{worktree}"'):
         raise ValueError('Merge reply requires A and one quoted absolute worktree target')
+    if not assigned and (Path(worktree) / '.git').exists() and registry.worktree_worker(worktree):
+        raise ValueError('Merge reply requires the explicit Worker assignment')
     if assigned and worktree != assigned.get('worktree'):
         raise ValueError('Merge reply must name the exact assigned worker worktree')
 
@@ -81,7 +84,7 @@ def save(path, record):
 
 
 def worker(name, task_id, *, discovery=False):
-    if not isinstance(task_id, str) or not re.fullmatch('[0-9a-f]{32}', task_id):
+    if not registry.valid_key(task_id):
         raise ValueError('Invalid worker ID')
     ref = read(Path(name + '.workers') / (task_id + '.json'))
     if discovery and worker_notifications.missing_repository(ref, task_id):
@@ -97,12 +100,24 @@ def visible(item):
         item['category'] == 'verification' and item.get('response') in ('I will do it now', 'これからやる'))
 
 
+def open_for_worker(item, task):
+    return (item['status'] == 'open' and item.get('worker') == task['id']
+            and item.get('worker_session') == task.get('codex_session'))
+
+
 def open_actions(name):
     for entry in sorted(Path(name + '.actions').glob('*.json')):
         item = read(entry)
         if item['origin'] != name:
             raise ValueError('Action origin association changed')
-        if item['status'] == 'open' and not (item.get('worker') and worker(name, item['worker']).get('finalized')):
+        if item['status'] != 'open':
+            continue
+        key = item.get('worker')
+        if key and ':' in key and not (Path(name + '.workers') / (key + '.json')).exists():
+            continue  # The branch has moved to a different origin.
+        assigned = worker(name, key) if key else {}
+        if (not assigned.get('finalized')
+                and item.get('worker_session') == assigned.get('codex_session')):
             yield entry, item
 
 
@@ -256,7 +271,8 @@ def revision_target(request, pane):
     name = origin(request)
     with locked(name) as folder:
         task = worker(name, request['worker'])
-        if task.get('finalized') or task.get('pane') != pane:
+        registry.require_current(task)
+        if task.get('pane') != pane:
             raise ValueError('Revision target is not the exact assigned Worker pane')
         observed = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane,
             '#{pid}\t#{@codex_delegate_task}\t#{pane_pid}\t#{pane_dead}'], text=True).strip()
@@ -284,8 +300,7 @@ def revision_target(request, pane):
                     continue
                 raise RevisionBlocked('Continuation delivery is pending or uncertain; no competing revision send')
         items = [read(entry) for entry in folder.glob('*.json')]
-        assigned = [item for item in items if item['origin'] == name and item.get('worker') == task['id']
-                    and item['status'] == 'open']
+        assigned = [item for item in items if item['origin'] == name and open_for_worker(item, task)]
         merges = [item for item in assigned if item['category'] == 'merge']
         if request.get('uncommitted') and assigned != merges:
             raise RevisionBlocked('Waiting for the Worker human action')
@@ -344,8 +359,8 @@ def revision_merge_ready(folder, task, item_id, previous):
         raise ValueError('Do not reopen the stale Merge action; register a fresh reviewed action')
     for entry in folder.glob('*.json'):
         item = read(entry)
-        if (item['origin'] == task['ocp_origin'] and item.get('worker') == task['id']
-                and item['category'] == 'merge' and item['status'] == 'open'
+        if (item['origin'] == task['ocp_origin'] and open_for_worker(item, task)
+                and item['category'] == 'merge'
                 and item['id'] not in revision['stale'] and item['id'] != item_id):
             raise ValueError('A fresh Merge action already exists for this revised report')
 
@@ -392,6 +407,7 @@ def focus_pane(tmux, pane, server, checks=()):
 
 
 def command(request):
+    request = registry.resolve_request(request)
     op = request['op']
     if op == 'context':
         name = planner_origin(request)
@@ -454,6 +470,8 @@ def command(request):
         if op == 'jump' and request.get('worker') != item.get('worker'):
             raise ValueError('Action worker association changed; refresh before navigation')
         task = worker(name, item['worker']) if item.get('worker') else None
+        if task and not open_for_worker(item, task):
+            raise ValueError('Registered Worker session changed')
         if task and task.get('finalized'):
             raise ValueError('Associated worker is finalized')
         if op == 'navigate' and not (task and worker_execution.transferred(task)):
@@ -490,6 +508,11 @@ def command(request):
     with locked(name) as folder:
         path = folder / (item_id + '.json')
         previous = read(path) if path.exists() else None
+        if previous and previous.get('worker') and op != 'resolve':
+            assigned = worker(name, previous['worker'])
+            registry.require_current(assigned)
+            if assigned.get('codex_session') != previous.get('worker_session'):
+                raise ValueError('Registered Worker session changed')
         if direct:
             if not previous or not previous.get('worker'):
                 raise ValueError('An exact worker action is required')
@@ -591,8 +614,11 @@ def command(request):
             if request['category'] not in CATEGORIES:
                 raise ValueError('Unknown action category')
             worker_id = request.get('worker', (previous or {}).get('worker'))
+            if previous and previous.get('worker') and previous['worker'] != worker_id:
+                raise ValueError('Worker assignment changed')
             if worker_id:
                 assigned = worker(name, worker_id)
+                registry.require_current(assigned)
                 if request['category'] == 'merge':
                     revision_merge_ready(folder, assigned, item_id, previous)
             candidates = request.get('candidates')
@@ -642,6 +668,8 @@ def command(request):
                 record['response_revision'] = previous['response_revision']
             if worker_id:
                 record['worker'] = worker_id
+                if assigned.get('codex_session'):
+                    record['worker_session'] = assigned['codex_session']
         with badge_change(name):
             save(path, record)
         if direct:

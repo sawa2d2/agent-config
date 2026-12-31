@@ -13,7 +13,7 @@ local function run()
   connected(other)
   local foreign = require('agent_config_worker_notifications').origin(other)
   assert(origin ~= foreign)
-  local worker, repo = string.rep('c', 32), vim.env.TASK_REPO
+  local worker, repo = vim.env.TASK_WORKER, vim.env.TASK_REPO
   local ledger = repo .. '/.codex-tasks/' .. worker .. '.json'
   local function save(path, data)
     vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
@@ -38,7 +38,7 @@ local function run()
   local output = command({'git', 'show', head .. ':result.txt'})
   assert(output.code == 0 and vim.trim(output.stdout) == 'Local output ready')
   for _ = 1, 2 do
-    local result = command({'codex-delegate', '--report', worker, 'completed', '--summary',
+    local result = command({'codex-delegate', '--report', 'feat/worker', 'completed', '--summary',
       vim.trim(output.stdout), '--checks', 'Local-only check; deployment unavailable', '--commit', head})
     assert(result.code == 0, result.stderr)
   end

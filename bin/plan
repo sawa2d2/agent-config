@@ -53,22 +53,22 @@ def read_text(path):
         return stream.read()
 
 
-def print_worker_logs(task_id):
+def print_worker_logs(branch):
     command = Path(__file__).resolve().with_name('codex-delegate')
-    result = subprocess.run([str(command), *(['--log', task_id] if task_id else ['--list'])],
+    result = subprocess.run([str(command), *(['--log', branch] if branch else ['--list'])],
                             capture_output=True, text=True)
     if result.returncode:
         sys.stderr.write(result.stderr)
         return result.returncode
     data = json.loads(result.stdout)
-    if task_id:
+    if branch:
         print('\n'.join(data))
     elif not data:
         print('No workers recorded in this repository.')
     else:
         for task in data:
             print(f"\n{task['branch']} [{(task.get('report') or {}).get('state', 'unreported')}]\n"
-                  f"Task: {task['id']}")
+                  f"Session: {(task.get('codex_session') or {}).get('id', 'unregistered')}")
             print('\n'.join(worker_log.render(task)))
     return 0
 
@@ -119,7 +119,7 @@ Cockpit setup (run these yourself; plan does not perform setup):
     add = commands.add_parser("add", help="Append an item under Inbox through the owning editor.")
     add.add_argument("text", nargs="?")
     logs = commands.add_parser("worker-log", help="Print saved Worker logs in this repository, without opening an editor or calling a model.")
-    logs.add_argument("task_id", nargs="?", help="Show only this exact Worker task ID; otherwise show all recorded Workers.")
+    logs.add_argument("branch", nargs="?", help="Show only this branch; otherwise show all recorded Workers.")
     args = parser.parse_args()
     if args.web and args.command:
         parser.error("--web requires launching the cockpit")
@@ -129,7 +129,7 @@ Cockpit setup (run these yourself; plan does not perform setup):
         cockpit_plan = workspace() / "plan.md"
         plan = Path(os.environ.get("PLAN_FILE", cockpit_plan))
         if args.command == "worker-log":
-            return print_worker_logs(args.task_id)
+            return print_worker_logs(args.branch)
         elif args.command == "show":
             sys.stdout.write(read_text(plan))
         elif args.command == "read":

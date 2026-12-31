@@ -15,7 +15,7 @@ vim.api.nvim_create_autocmd('VimEnter', { once = true, callback = function()
       vim.fn.getcharstr = function() return '\r' end
       api.nvim_feedkeys(api.nvim_replace_termcodes('V<Space>aD', true, false, true), 'xt', false)
       assert(vim.wait(5000, function() return vim.fn.filereadable(vim.env.TASK_LOG) == 1 end), 'no submission')
-      local report = vim.system({ 'codex-delegate', '--report', vim.env.TASK_WORKER, 'completed',
+      local report = vim.system({ 'codex-delegate', '--report', 'feat/worker', 'completed',
         '--summary', 'Live worker result', '--checks', 'fixture' }, { cwd = vim.env.TASK_REPO }):wait()
       assert(report.code == 0, report.stderr)
       local ledger = vim.env.TASK_REPO .. '/.codex-tasks/' .. vim.env.TASK_WORKER .. '.json'

@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 
 import cockpit_actions as api
+import delegate_registry
 import plan_completion as plans
 import worker_notifications
 
@@ -34,7 +35,7 @@ def agents(origin):
         for ref in sorted(Path(str(path) + '.workers').glob('*.json')):
             agent = identity(str(path), ref.stem)
             worker = api.worker(str(path), ref.stem)
-            yield dict(agent, branch=worker['branch'], finalized=bool(worker.get('finalized')))
+            yield dict(agent, repo=api.read(ref)['repo'], branch=worker['branch'], finalized=bool(worker.get('finalized')))
 
 
 def database():
@@ -107,6 +108,7 @@ def tasks(origin):
 
 
 def command(request):
+    request = delegate_registry.resolve_request(request, pinned=False)
     origin = api.origin(request)
     actor = identity(origin, request.get('worker'))
     op = request['op']
@@ -117,6 +119,8 @@ def command(request):
     with db() as conn:
         if op == 'post':
             recipient = request.get('to')
+            if not isinstance(recipient, str) or not recipient.startswith('planner:'):
+                recipient = 'worker:' + delegate_registry.addressed_worker(recipient)['id']
             if recipient == actor['id'] or recipient not in {a['id'] for a in agents(origin) if not a.get('finalized')}:
                 raise ValueError('Select a different registered agent in this workspace')
             body, topic = request.get('body'), request.get('topic', '')

@@ -34,11 +34,14 @@ if vim.env.NOTIFICATION_CASE == 'recovery' then
       session_id = session, _agent_config_workspace = vim.env.AGENT_CONFIG_DELEGATE_WORKSPACE,
     } })
     for number = 1, 12 do
-      local worker = string.format('%032x', index * 100 + number)
+      local suffix = string.format('%032x', index * 100 + number)
+      local branch = 'feat/recovery-' .. suffix
+      local worker = 'git:' .. vim.fn.sha256(vim.env.TASK_REPO .. ':' .. branch)
       local path = vim.env.TASK_REPO .. '/.codex-tasks/' .. worker .. '.json'
-      json(path, { id = worker, branch = 'feat/worker', worktree = vim.env.TASK_REPO, ocp_origin = origin })
+      command({ 'git', 'switch', '-qc', branch })
+      json(path, { id = worker, branch = branch, worktree = vim.env.TASK_REPO, ocp_origin = origin })
       json(origin .. '.workers/' .. worker .. '.json', { id = worker, repo = vim.env.TASK_REPO })
-      command({ 'codex-delegate', '--report', worker, number == 1 and 'running' or 'completed',
+      command({ 'codex-delegate', '--report', branch, number == 1 and 'running' or 'completed',
         '--summary', 'Recovery worker ' .. worker .. '\nDetailed report', '--checks', 'fixture checks' })
       local record = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
       if number == 2 or number == 3 then
@@ -64,7 +67,7 @@ if vim.env.HANDOFF_RESTART then
   vim.cmd('qa!'); return
 end
 vim.fn.writefile({ origin }, vim.env.TASK_BASE .. '/origin-path')
-local id = string.rep('a', 32)
+local id = vim.env.TASK_WORKER
 local scenario = vim.env.NOTIFICATION_CASE
 if scenario == 'real-gbatch' then
   local batch = vim.env.GBATCH_WORKTREE
@@ -139,7 +142,7 @@ elseif scenario == 'real' then
     id = id, branch = 'feat/worker', worktree = vim.env.TASK_REPO, ocp_origin = origin,
   })
   json(origin .. '.workers/' .. id .. '.json', { id = id, repo = vim.env.TASK_REPO })
-  command({ 'codex-delegate', '--report', id, 'completed', '--summary', 'Disposable verification worker completed; inspect report and Git evidence', '--checks', 'git show --format=%s --no-patch HEAD: fixture' })
+  command({ 'codex-delegate', '--report', 'feat/worker', 'completed', '--summary', 'Disposable verification worker completed; inspect report and Git evidence', '--checks', 'git show --format=%s --no-patch HEAD: fixture' })
   wait(function()
     local record = vim.json.decode(table.concat(vim.fn.readfile(vim.env.TASK_REPO .. '/.codex-tasks/' .. id .. '.json'), '\n'))
     return record.notifications[1].delivery == 'delivered'
@@ -152,7 +155,7 @@ elseif scenario == 'active-exit' then
     id = id, branch = 'feat/worker', worktree = vim.env.TASK_REPO, ocp_origin = origin,
   })
   json(origin .. '.workers/' .. id .. '.json', { id = id, repo = vim.env.TASK_REPO })
-  command({ 'codex-delegate', '--report', id, 'running', '--summary', 'Independent worker active' })
+  command({ 'codex-delegate', '--report', 'feat/worker', 'running', '--summary', 'Independent worker active' })
   chat:add_message({ role = 'user', content = 'Busy request interrupted' })
   chat:add_buf_message({ role = 'user', content = 'Busy request interrupted' })
   chat:submit({ auto_submit = true })
@@ -188,13 +191,14 @@ elseif scenario == 'first' then
   vim.api.nvim_feedkeys('V', 'xt', false)
   module.visual()
   wait(function() return chat._cockpit.queue[1] and chat._cockpit.queue[1].state == 'Queued' end)
-  command({ 'codex-delegate', '--report', id, 'completed', '--summary', 'Verified worker result', '--checks', 'fixture checks' })
+  command({ 'codex-delegate', '--report', 'feat/worker', 'completed', '--summary', 'Verified worker result', '--checks', 'fixture checks' })
   -- A different foreground conversation must not receive the completion.
   local other = assert(module.new())
   wait(function() return other.acp_connection:is_connected() end)
   wait(function() return #chat._cockpit.queue == 2 end)
   assert(#other._cockpit.queue == 0)
-  assert(chat._cockpit.queue[2].content:find(id, 1, true))
+  local routing = vim.json.decode(assert(chat._cockpit.queue[2].content:match('Keep these review routing fields: (%b{})')))
+  assert(routing.worker.repo == vim.env.TASK_REPO and routing.worker.branch == 'feat/worker')
   assert(not chat._cockpit.queue[2].content:find('PRIVATE HISTORY', 1, true))
   vim.fn.writefile({ 'release' }, vim.env.TASK_BASE .. '/release-previous')
   wait(function() return #chat._cockpit.queue == 0 and not chat.current_request end)

@@ -7,6 +7,7 @@ import tempfile
 import uuid
 
 import cockpit_actions
+import delegate_registry
 import worker_execution
 import worker_notifications
 
@@ -16,6 +17,7 @@ def git(worker, *args):
 
 
 def revision(worker):
+    delegate_registry.require_current(worker)
     route = worker['execution']['route']
     if any(worker.get(key) != route.get(key) for key in worker_execution.ROUTE_FIELDS):
         raise ValueError('Review requires the unchanged explicit execution binding')

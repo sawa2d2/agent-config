@@ -16,9 +16,13 @@ return function(chat)
     return vim.json.decode(run({ 'codex-delegate', '--ocp', mode }, vim.json.encode(value)))
   end
   local base = run({ 'git', 'rev-parse', 'HEAD' })
-  local ids = { string.rep('c', 32), string.rep('d', 32) }
-  for index, id in ipairs(ids) do
+  local ids = {}
+  local addresses = {}
+  for index = 1, 2 do
     local tree, branch = root .. '/actual-worker' .. index, 'feat/actual-' .. index
+    local id = 'git:' .. vim.fn.sha256(repo .. ':' .. branch)
+    ids[index] = id
+    addresses[index] = { repo = repo, branch = branch }
     run({ 'git', 'worktree', 'add', '-qb', branch, tree, base })
     vim.fn.writefile({ tostring(index) }, tree .. '/file' .. index)
     run({ 'git', '-C', tree, 'add', 'file' .. index })
@@ -27,7 +31,7 @@ return function(chat)
     json(repo .. '/.codex-tasks/' .. id .. '.json', { id = id, branch = branch, worktree = tree,
       ocp_origin = origin, coordinator_progress = { state = 'done', actor = 'none', next = 'Fixture worker idle' } })
   end
-  local integration = cli('integration-start', { workers = ids, base = base })
+  local integration = cli('integration-start', { workers = addresses, base = base })
   local function checked(previous)
     return vim.wait(150000, function()
       local status = cli('integration-status', { id = integration.id })
@@ -41,7 +45,7 @@ return function(chat)
     vim.fn.writefile({ 'update' .. index }, tree .. '/file' .. index)
     run({ 'git', '-C', tree, 'add', 'file' .. index })
     run({ 'git', '-C', tree, 'commit', '-qm', 'update' })
-    run({ 'codex-delegate', '--report', id, 'completed', '--summary',
+    run({ 'codex-delegate', '--report', addresses[index].branch, 'completed', '--summary',
       'Fixture worker committed update ' .. index, '--checks', 'git commit in isolated test repository' }, nil, tree)
     assert(checked(before.worktree), 'updated integration was not retested after worker ' .. index)
     local record = vim.json.decode(table.concat(vim.fn.readfile(repo .. '/.codex-tasks/' .. id .. '.json'), '\n'))

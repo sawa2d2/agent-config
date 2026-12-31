@@ -10,6 +10,7 @@ import subprocess
 import time
 import uuid
 
+import delegate_registry
 import delegate_startup
 import worker_log
 
@@ -49,9 +50,7 @@ def processes():
     return process_evidence()
 
 
-def acknowledgment(worker, repo, session):
-    if not session or (worker.get('codex_session') and worker['codex_session'] != session):
-        raise ValueError('Worker acknowledgment requires its exact immutable Codex thread')
+def assigned_process(worker):
     pid = delegate_startup.agent_process(worker['pane'], 'codex')
     current = processes()
     ancestor = os.getpid()
@@ -59,6 +58,13 @@ def acknowledgment(worker, repo, session):
         ancestor = current[ancestor][0]
     if not pid or ancestor != pid:
         raise ValueError('Acknowledgment must run inside the assigned worker Codex process')
+    return pid, current
+
+
+def acknowledgment(worker, repo, session):
+    if not session or (worker.get('codex_session') and worker['codex_session'] != session):
+        raise ValueError('Worker acknowledgment requires its exact immutable Codex thread')
+    pid, current = assigned_process(worker)
     route = {key: worker.get(key) for key in ROUTE_FIELDS}
     route.update(repo=str(repo), codex_session=session,
                  process=dict(pid=pid, started=current[pid][1]))
@@ -86,6 +92,7 @@ def reacknowledgment(worker, repo, session):
 
 def evidence(worker):
     """Missing/disconnected/uncertain is an error, never an idle result."""
+    delegate_registry.require_current(worker)
     route = worker['execution']['route']
     if any(worker.get(key) != route.get(key) for key in ROUTE_FIELDS):
         raise ValueError('Worker execution identity changed; inspect the exact stored route')
@@ -112,7 +119,7 @@ def evidence(worker):
         command = resume_command(worker)
         raise ValueError('Worker process missing or replaced; inspect pane ' + pane +
             ' and resume only in the recorded worktree ' + route['worktree'] + ': ' + command +
-            '. Then the resumed Worker must report --report ' + worker['id'] +
+            '. Then the resumed Worker must report --report ' + shlex.quote(worker['branch']) +
             ' running --ack-worker-ownership --summary "Resumed exact Worker". '
             'No send or uncertain delivery is replayed; a changed pane requires explicit recovery diagnosis.')
     if delegate_startup.agent_process(pane, 'codex') != process['pid']:

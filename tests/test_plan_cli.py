@@ -8,8 +8,13 @@ import tempfile
 import unittest
 import pty
 import select
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+sys.path.insert(0, str(ROOT / 'lib'))
+from delegate_registry import branch_key
 
 
 class PlanCLI(unittest.TestCase):
@@ -87,7 +92,7 @@ class PlanCLI(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(self.base)], check=True)
         state = self.base / '.codex-tasks'
         state.mkdir()
-        task_id = 'a' * 32
+        task_id = branch_key(self.base, 'feat/example')
         thread = '11111111-1111-1111-1111-111111111111'
         task = dict(id=task_id, branch='feat/example', worktree=str(self.base),
                     codex_session=dict(id=thread, home=str(self.base)))
@@ -103,15 +108,15 @@ class PlanCLI(unittest.TestCase):
         def run(*args):
             return subprocess.run([str(ROOT / 'bin/plan'), 'worker-log', *args],
                                   cwd=self.base, env=self.env, capture_output=True, text=True)
-        old = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--log', task_id],
+        old = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--log', task['branch']],
                              cwd=self.base, env=self.env, capture_output=True, text=True, check=True)
-        result = run(task_id)
+        result = run(task['branch'])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '\n'.join(json.loads(old.stdout)) + '\n')
         all_logs = run()
         self.assertEqual(all_logs.returncode, 0, all_logs.stderr)
         self.assertIn('feat/example', all_logs.stdout)
-        self.assertIn(task_id, all_logs.stdout)
+        self.assertIn(thread, all_logs.stdout)
         self.assertIn(result.stdout, all_logs.stdout)
         self.assertFalse((self.base / 'invoked').exists())
         self.assertEqual(json.loads(task_path.read_text()), task)

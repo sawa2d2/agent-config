@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+from delegate_registry import valid_key
 import subprocess
 import tempfile
 import types
@@ -110,10 +111,12 @@ def historical_merge(action, path, origin):
     if (action.get('category') != 'merge' or action['status'] != 'open'
             or action.get('delivery') not in (None, 'sent') or action.get('origin') != origin
             or action['id'] != path.stem or not isinstance(worker_id, str)
-            or not re.fullmatch('[0-9a-f]{32}', worker_id)):
+            or not valid_key(worker_id)):
         return False
     ref = Path(origin + '.workers') / (worker_id + '.json')
     worker, repo = associated_worker(origin, ref)
+    if not cockpit_actions.open_for_worker(action, worker):
+        return False
     receipt = worker.get('finalized')
     if not receipt or receipt.get('kind') != 'git-squash':
         return False

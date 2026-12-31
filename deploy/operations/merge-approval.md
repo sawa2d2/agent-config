@@ -74,7 +74,7 @@ integration receipt or archive entry.
 
 - With the matching dotfiles gfinish, run `agent-task finish --worktree "/absolute/worktree" -y -m "branch summary"` from the primary checkout after exact approval of that target. The wrapper reads the binding and worker association at the named root, then passes the target and remaining arguments to gfinish from the caller's directory. gfinish checks the target's approval and owns branch-list removal after cleanup. Older gfinish requires invoking the wrapper from the development worktree without the target option.
 
-- For delegated branches without a plan task ID, use `agent-task finish` with the usual gfinish arguments after explicit `A` approval. It records unified completion history from the explicit worker association and verified finalization receipt, without selecting or removing a plan item. Direct gfinish plan hooks do not record unbound workers. After history failure, retry only `agent-task complete-worker WORKER_ID`; this requires the persisted finalized receipt. Deploy the matching agent-config runtime before relying on this behavior.
+- For delegated branches without a plan task ID, use `agent-task finish` with the usual gfinish arguments after explicit `A` approval. It records unified completion history from the explicit worker association and verified finalization receipt, without selecting or removing a plan item. Direct gfinish plan hooks do not record unbound workers. After history failure, retry only `agent-task complete-worker BRANCH`; this requires the persisted finalized receipt. Deploy the matching agent-config runtime before relying on this behavior.
 
 ## Opt-in automatic integration (Codex detached Worker)
 

@@ -61,18 +61,29 @@ def main():
     try:
         Path(approval_dir).mkdir(parents=True, exist_ok=True)
         marker = Path(approval_dir) / name
-        if kind == "A":
-            marker.touch()
-        else:
+        root = worktrees(top)[0]['worktree']
+        ref = git(top, 'symbolic-ref', '--short', 'HEAD')
+        key = 'git:' + hashlib.sha256(os.fsencode(f'{root}:{ref}')).hexdigest()
+        record = Path(root) / '.codex-tasks' / (key + '.json')
+        grant = {}
+        if record.exists():
+            worker = json.loads(record.read_text())
+            if not worker.get('finalized'):
+                if worker.get('worktree') != top or not worker.get('codex_session'):
+                    raise ValueError('No registered Worker session for this worktree')
+                grant['assignment'] = worker['codex_session']
+        if kind != "A":
             branch = git(top, "symbolic-ref", "HEAD")
             common = Path(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir"))
             binding = common / ("plan-task-" + hashlib.sha256(branch.encode()).hexdigest() + ".json")
-            grant = dict(root=top, branch=branch, head=git(top, "rev-parse", "HEAD"),
+            grant.update(root=top, branch=branch, head=git(top, "rev-parse", "HEAD"),
                          binding=binding.read_text() if binding.exists() else None, issued=time.time())
-            with tempfile.NamedTemporaryFile("w", dir=approval_dir, delete=False) as stream:
+            marker = marker.with_suffix(".partial" if kind == "P" else ".discard")
+        with tempfile.NamedTemporaryFile("w", dir=approval_dir, delete=False) as stream:
+            if grant:
                 json.dump(grant, stream)
-            os.replace(stream.name, marker.with_suffix(".partial" if kind == "P" else ".discard"))
-    except (OSError, subprocess.CalledProcessError) as error:
+        os.replace(stream.name, marker)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         # gfinish then refuses to merge; say why without blocking the prompt.
         print(f"agent-approval-marker: {error}", file=sys.stderr)
 

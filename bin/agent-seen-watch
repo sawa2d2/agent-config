@@ -20,18 +20,13 @@ import cockpit_actions as actions
 import seen_planner
 import task_spec
 import worker_execution
-from delegate_registry import git, no_symlink, repository
+from delegate_registry import by_branch, git, no_symlink, repository
 
 
 def owner(repo, branch):
-    workers = []
-    for path in (repo / '.codex-tasks').glob('*.json'):
-        task = actions.read(path)
-        if task.get('branch') == branch and not task.get('finalized'):
-            workers.append(task)
-    if len(workers) != 1:
-        raise ValueError(f'expected one active Worker, found {len(workers)}')
-    task = workers[0]
+    task = by_branch(repo, branch)
+    if task.get('finalized'):
+        raise ValueError('expected one active Worker')
     origin, identity = task['ocp_origin'], task['id']
     if (not origin or not task.get('window') or not task.get('worktree') or
             actions.read(Path(origin + '.workers') / (identity + '.json'))['repo'] != str(repo)
@@ -268,7 +263,7 @@ class Request:
                                                   origin=self.origin, task=self.task, identity=self.identity,
                                                   spec=self.spec, uncommitted=self.digest))
             command = [Path(__file__).resolve().with_name('agent-send'), '--window', self.task['window'],
-                       '--origin', self.origin, '--revise-worker', self.worker, '--seen-request', directory,
+                       '--origin', self.origin, '--repo', self.repo, '--revise-worker', self.task['branch'], '--seen-request', directory,
                        '--', self.message]
             result = subprocess.run(command, stdin=subprocess.DEVNULL)
             self.uncertain = (folder / 'sending').exists() or (

@@ -1,5 +1,6 @@
 """Exercise only disposable raw input receivers on a private tmux server."""
 import os
+import sys
 import json
 from pathlib import Path
 import shlex
@@ -9,6 +10,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'lib'))
+from delegate_registry import branch_key
 
 
 def wait_for(predicate):
@@ -95,15 +98,15 @@ with open(sys.argv[1], 'ab', buffering=0) as output:
         # Scoped Planner revision through the real CLI and private tmux transport.
         origin = base / 'planner.json'
         origin.write_text(json.dumps(dict(workspace=str(base), adapter='codex', session='planner')))
-        worker_id = 'a' * 32
         repo = base / 'repo'
+        worker_id = branch_key(repo, 'feat/revision')
         ledger = repo / '.codex-tasks' / (worker_id + '.json')
         ledger.parent.mkdir(parents=True)
         subprocess.run(['git', 'init', '-qb', 'feat/revision', str(repo)], check=True)
         refs = Path(str(origin) + '.workers')
         refs.mkdir()
         (refs / (worker_id + '.json')).write_text(json.dumps(dict(id=worker_id, repo=str(repo))))
-        task = dict(id=worker_id, ocp_origin=str(origin), worktree=str(repo), pane=first,
+        task = dict(id=worker_id, repo=str(repo), branch='feat/revision', ocp_origin=str(origin), worktree=str(repo), pane=first,
                     tmux_server=tmux('display-message', '-p', '-t', first, '#{pid}'),
                     pane_pid=tmux('display-message', '-p', '-t', first, '#{pane_pid}'),
                     report=dict(state='completed', reported_at='old'), notifications=[])
@@ -126,7 +129,8 @@ with open(sys.argv[1], 'ab', buffering=0) as output:
         actions = Path(str(origin) + '.actions')
         for item, delivery in ((pending, 'pending'), (sent, 'sent')):
             (actions / (item['id'] + '.json')).write_text(json.dumps(dict(item, delivery=delivery)))
-        other_worker = dict(task, id='b' * 32)
+        other_worker = dict(task, branch='other', id='b' * 32)
+        other_worker.pop('repo')
         (ledger.parent / ('b' * 32 + '.json')).write_text(json.dumps(other_worker))
         (refs / ('b' * 32 + '.json')).write_text(json.dumps(dict(id='b' * 32, repo=str(repo))))
         unrelated = action(op='set', worker='b' * 32, title='Other', category='merge', request='Other worker')
@@ -135,13 +139,13 @@ with open(sys.argv[1], 'ab', buffering=0) as output:
         action(op='claim', id=permit['id'], reply=permit['reply'])
         unbound = action(op='set', title='Merge', category='merge', request='Unbound')
         before = {p.name: p.read_bytes() for p in actions.glob('*.json')}
-        scoped = ['--origin', str(origin), '--revise-worker', worker_id]
+        scoped = ['--origin', str(origin), '--repo', str(repo), '--revise-worker', task['branch']]
         result = send('--window', 'work:0', *scoped, '--', 'Accepted scoped correction')
         assert result.returncode != 0
         assert {p.name: p.read_bytes() for p in actions.glob('*.json')} == before
         wrong_origin = base / 'wrong.json'
         wrong_origin.write_text(origin.read_text())
-        result = send('--window', window, '--origin', str(wrong_origin), '--revise-worker', worker_id, '--', 'Wrong owner')
+        result = send('--window', window, '--origin', str(wrong_origin), '--repo', str(repo), '--revise-worker', task['branch'], '--', 'Wrong owner')
         assert result.returncode != 0
         assert {p.name: p.read_bytes() for p in actions.glob('*.json')} == before
         tmux('set-option', '-p', '-t', first, '@codex_delegate_task', 'wrong-worker')

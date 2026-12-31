@@ -5,6 +5,7 @@ editor exit without identifying tasks by their prose or a generated branch name.
 """
 from contextlib import contextmanager
 from datetime import datetime
+import delegate_registry as registry
 import fcntl
 import hashlib
 import json
@@ -227,11 +228,14 @@ def git(*args, cwd=None, check=True, env=None):
     return subprocess.run(['git', *args], cwd=cwd, text=True, capture_output=True, check=check, env=env)
 
 
+def binding_path(common, branch):
+    return common / ('plan-task-' + hashlib.sha256(branch.encode()).hexdigest() + '.json')
+
+
 def context(cwd=None):
     common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=cwd).stdout.strip())
     branch = git('symbolic-ref', '--quiet', 'HEAD', cwd=cwd).stdout.strip()
-    key = hashlib.sha256(branch.encode()).hexdigest()
-    return common, branch, common / ('plan-task-' + key + '.json')
+    return common, branch, binding_path(common, branch)
 
 
 def validate_scope(data, scope):
@@ -306,7 +310,7 @@ def continuation_owner(task):
             return None
         return dict(plan=task['id'], origin=owner, identity=json.loads(Path(owner).read_text()))
     common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=task['repo']).stdout.strip())
-    expected = common / ('plan-task-' + hashlib.sha256(task['branch'].encode()).hexdigest() + '.json')
+    expected = binding_path(common, task['branch'])
     if Path(task['binding']) != expected:
         raise ValueError('Plan repository/branch binding changed')
     if task['id'] not in binding_ids(json.loads(Path(task['binding']).read_text())):
@@ -314,22 +318,16 @@ def continuation_owner(task):
     primary = git('worktree', 'list', '--porcelain', '-z', cwd=task['repo']).stdout.split('\0')[0]
     if not primary.startswith('worktree '):
         raise ValueError('Original repository root unavailable')
-    workers = []
-    for path in (Path(primary[len('worktree '):]) / '.codex-tasks').glob('*.json'):
-        worker = json.loads(path.read_text())
-        if task['id'] in worker_plan_ids(worker):
-            if worker.get('id') != path.stem or task['branch'] != 'refs/heads/' + worker['branch']:
-                raise ValueError('Plan worker binding changed')
-            workers.append(worker)
-    if len(workers) > 1:
-        raise ValueError('No unique explicit worker association; inspect existing work')
-    owner = workers[0].get('ocp_origin') if workers else task.get('continuation_origin')
+    worker = registry.current(Path(primary[len('worktree '):]), task['branch'].removeprefix('refs/heads/'))
+    if worker and task['id'] not in worker_plan_ids(worker):
+        raise ValueError('Plan worker binding changed')
+    owner = worker.get('ocp_origin') if worker else task.get('continuation_origin')
     if not owner or (task.get('continuation_origin') and task['continuation_origin'] != owner):
         raise ValueError('Existing work has no matching continuation owner; inspect original ownership')
     identity = json.loads(Path(owner).read_text())
-    if workers:
-        reference = json.loads(Path(owner + '.workers', workers[0]['id'] + '.json').read_text())
-        if reference != dict(id=workers[0]['id'], repo=primary[len('worktree '):]):
+    if worker:
+        reference = json.loads(Path(owner + '.workers', worker['id'] + '.json').read_text())
+        if reference != dict(id=worker['id'], repo=primary[len('worktree '):]):
             raise ValueError('Worker origin association changed')
     return dict(plan=task['id'], origin=owner, identity=identity)
 
@@ -344,7 +342,7 @@ def branch_owner(repo, branch):
     root = Path(primary[len('worktree '):])
     common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=repo).stdout.strip())
     ref = 'refs/heads/' + branch
-    binding = common / ('plan-task-' + hashlib.sha256(ref.encode()).hexdigest() + '.json')
+    binding = binding_path(common, ref)
     if binding.exists():
         owners = []
         for task_id in binding_ids(json.loads(binding.read_text())):
@@ -356,18 +354,9 @@ def branch_owner(repo, branch):
         if len({owner['origin'] for owner in owners}) != 1:
             raise ValueError('Branch has conflicting plan owners: ' + ref)
         return owners[0]
-    workers = []
-    for path in (root / '.codex-tasks').glob('*.json'):
-        worker = json.loads(path.read_text())
-        if worker.get('branch') == branch and not worker.get('finalized'):
-            if worker.get('id') != path.stem:
-                raise ValueError('Worker ledger identity changed')
-            workers.append(worker)
-    if not workers:
+    worker = registry.current(root, branch)
+    if not worker or worker.get('finalized'):
         return None
-    if len(workers) != 1:
-        raise ValueError('No unique owner for ' + str(root) + ' / ' + branch)
-    worker = workers[0]
     if worker_plan_ids(worker):
         raise ValueError('Assigned plan branch binding is missing: ' + str(binding))
     owner = worker.get('ocp_origin')
@@ -485,6 +474,7 @@ def reviewed_member(task, member):
     import cockpit_actions
     import worker_notifications
     worker = cockpit_actions.worker(task['continuation_origin'], member['worker'])
+    registry.require_current(worker)
     worker_task(task, worker)
     report = worker.get('report') or {}
     reviews = worker_notifications.review_reports(worker)
@@ -809,17 +799,15 @@ def worker_association(primary, branch, task_id):
     delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
     delegate['no_symlink'](ledger)
     worktree = git('rev-parse', '--show-toplevel').stdout.strip()
-    matches = []
-    for path in ledger.glob('*.json'):
-        data = delegate['read'](path)
-        if data.get('worktree') == worktree and data.get('branch') == branch.removeprefix('refs/heads/'):
-            if task_id and task_id not in worker_plan_ids(data):
-                continue
-            matches.append(data['id'])
-    if len(matches) != 1:
-        print('No unique explicit worker association; worker cleanup skipped.')
+    data = registry.current(Path(primary), branch.removeprefix('refs/heads/'))
+    if not data or data.get('finalized'):
         return None
-    return delegate, delegate['repository'](), matches[0]
+    if data.get('worktree') != worktree or (task_id and task_id not in worker_plan_ids(data)):
+        raise ValueError('Worker worktree or plan association changed')
+    registry.require_current(data)
+    if data.get('launch') and not data.get('codex_session'):
+        raise ValueError('Worker has no registered session')
+    return delegate, delegate['repository'](), data['id'], data.get('codex_session')
 
 
 def finish_success(task_id, delegate=None):
@@ -900,13 +888,14 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
         return []
     finalized = []
     with delegate['writing'](*context) as ledger:
-        paths = [ledger / (worker_id + '.json')] if worker_id else sorted(ledger.glob('*.json'))
-        for path in paths:
+        key = worker_id or registry.branch_key(primary, task['branch'].removeprefix('refs/heads/'))
+        path = ledger / (key + '.json')
+        if worker_id or path.exists():
             worker = delegate['read'](path)
             if not set(worker_plan_ids(worker)).intersection(task.get('bound_ids', [task['id']])) or 'refs/heads/' + worker['branch'] != task['branch']:
                 if worker_id:
                     raise ValueError('worker and completed plan association disagree')
-                continue
+                return []
             if worker['id'] != path.stem:
                 raise ValueError('worker identity changed')
             verify_worker_receipt(receipt)
@@ -914,7 +903,7 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
                 if any(worker['finalized'].get(k) != receipt.get(k)
                        for k in ('kind', 'default_ref', 'commit', 'feature')):
                     raise ValueError('worker already has different finalization evidence')
-                continue
+                return []
             worker.update(finalized=receipt, updated_at=delegate['now']())
             delegate['replace'](path, worker)
             finalized.append(worker['id'])
@@ -922,7 +911,7 @@ def reconcile_plan_workers(task, worker_id=None, delegate=None):
 
 
 def reconcile_worker(worker_id):
-    if not re.fullmatch('[0-9a-f]{32}', worker_id):
+    if not registry.valid_key(worker_id):
         raise ValueError('invalid worker identity')
     delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
     primary, _, _ = delegate['repository']()
@@ -944,9 +933,17 @@ def reconcile_worker(worker_id):
     return 0
 
 
+def worker_marker(worker):
+    # The same branch can have multiple independently verified squash receipts.
+    key = worker['id']
+    if ':' in key:
+        key += ':' + worker['finalized']['commit']
+    return ' <!-- agent-worker:' + key + ' -->'
+
+
 def complete_worker(worker_id, recovery=True, delegate=None):
     """Record only an explicitly finalized, unbound worker; never read a plan."""
-    if not re.fullmatch('[0-9a-f]{32}', worker_id):
+    if not registry.valid_key(worker_id):
         raise ValueError('invalid worker identity')
     if delegate is None:
         delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
@@ -957,7 +954,7 @@ def complete_worker(worker_id, recovery=True, delegate=None):
         raise ValueError('requires an explicitly finalized worker without a plan task')
     verify_worker_receipt(receipt)
     commit, feature = receipt['commit'], receipt['feature']
-    marker = ' <!-- agent-worker:' + worker_id + ' -->'
+    marker = worker_marker(data)
     with locked():
         done = done_path()
         previous = read_text(done) if done.exists() else ''
@@ -1008,6 +1005,9 @@ def finish(args):
     feature = git('rev-parse', 'HEAD').stdout.strip()
     before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/').stdout.splitlines()
     worker = worker_association(primary, branch, task_id.split(':')[0] if task_id else None)
+    if not automatic and (os.environ.get('AGENT_APPROVAL_DIR') or (worker and worker[3])):
+        import partial_approval
+        partial_approval.check_assignment(partial_approval.marker_path())
     # Retain executable helpers before gfinish can delete this source worktree.
     delegate = worker[0] if worker else (runpy.run_path(
         str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate')) if task_id else None)
@@ -1042,8 +1042,8 @@ def finish(args):
         finish_success(task_id, delegate=delegate)
     if worker and not task_id:
         receipt = prior or squash_receipt(evidence)
-        delegate, context, worker_id = worker
-        delegate['update'](context, worker_id, finalized=receipt)
+        delegate, context, worker_id, session = worker
+        delegate['update'](context, worker_id, expected_session=session, finalized=receipt)
         # gfinish may have removed the worktree containing this source.
         complete_worker(worker_id, recovery=False, delegate=delegate)
         for result in delegate['cleanup_completed'](context, worker_id):
@@ -1179,10 +1179,9 @@ def reconcile():
 def command(action, args):
     if action == 'migrate-history' and len(args) <= 1:
         return migrate_history(*args)
-    if action == 'reconcile-worker' and len(args) == 1:
-        return reconcile_worker(args[0])
-    if action == 'complete-worker' and len(args) == 1:
-        return complete_worker(args[0])
+    if action in ('reconcile-worker', 'complete-worker') and len(args) == 1:
+        task = registry.by_branch(registry.repository()[0], args[0])
+        return (reconcile_worker if action == 'reconcile-worker' else complete_worker)(task['id'])
     if action == 'retarget' and len(args) == 2:
         return retarget(*args)
     if action == 'finish-record' and len(args) == 3:

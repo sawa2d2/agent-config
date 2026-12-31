@@ -277,9 +277,9 @@ merge permission. The worker ledger retains `plan_task` as the first ID for
 compatibility and `plan_tasks` as the full explicit list.
 
 If tmux session or server lookup failed after binding and before pane creation,
-inspect the Worker with `codex-delegate --repo /target/repo --status WORKER_ID`.
+inspect the Worker with `codex-delegate --repo /target/repo --status BRANCH`.
 Retry from the original tmux server with
-`codex-delegate --repo /target/repo --retry WORKER_ID`. For a split, use the
+`codex-delegate --repo /target/repo --retry BRANCH`. For a split, use the
 original pane. Retry reuses the worktree, binding, origin, spec and saved launch
 options. For older records without options, confirm the original launch used
 a new window, worktree root and default model before retrying. Only exact
@@ -370,7 +370,7 @@ explicit `A` approval. Its explicit launch association and verified squash
 receipt produce a worker history entry after successful gfinish, without reading
 or removing a plan item. Direct gfinish's plan-only hooks cannot record unbound
 workers. Reports, commits and pushes never append completion history. If history
-writing fails after finalization, retry `agent-task complete-worker WORKER_ID`
+writing fails after finalization, retry `agent-task complete-worker BRANCH`
 from that repository. This also recovers an explicitly finalized unbound worker;
 recovery entries carry the current recording timestamp and state that the
 historical completion time is unknown. Worker identity prevents duplicate entries.
@@ -740,7 +740,7 @@ existing task.
 
 After bound plan completion, the worker ledger is reconciled from the explicit
 plan association and verified squash receipt. Recover older stale workers with
-`agent-task reconcile-worker WORKER_ID` from the matching repository. This does
+`agent-task reconcile-worker BRANCH` from the matching repository. This does
 not merge, archive or clean panes. Historical reports remain available;
 `codex-delegate --status` exposes `current_report`, and notification snapshots
 and Action Required omit obsolete requests after finalization. A missing pane
@@ -960,11 +960,12 @@ name the specific uncertainty. Preserve approval checks and duplicate-send guard
 This is a targeted necessity check, not a mandatory heavy audit or extra model call.
 
 Use category `merge`, `permission`, `decision`, `verification`, or `manual`. `set` without
-an ID creates one; retain the returned ID for updates/resolution. `worker` is
-optional and must match the origin's existing worker index. Omitted `origin`
+an ID creates one. Retain the returned ID for updates and resolution. Use
+`"worker":{"repo":"/target/repo","branch":"fix/task"}` only for an explicit
+assignment. It must match the origin's existing worker index. Omitted `origin`
 uses the existing exact Codex ACP origin environment; other clients must pass
 it explicitly. Workers get their preserved `ocp_origin` via `codex-delegate
---status ID`; they must not substitute their own worker session for it. Include
+--status BRANCH`; they must not substitute their own worker session for it. Include
 open action IDs in worker reports; the originating agent handles replies there and updates/resolves the same IDs.
 
 Register before asking; update when the requested decision changes; resolve
@@ -1075,12 +1076,10 @@ python3 tests/test_action_cleanup.py -q
 ## Durable Codex progress
 
 Worker logs are not opened automatically. The persisted renderer and
-`plan worker-log [TASK_ID]` provide on-demand plain-text inspection: without an
-ID it shows all recorded Workers in the current Git repository; with an ID it
-shows only that exact Worker. It prints a snapshot, without opening an editor,
-polling, or calling a model. Use `plan worker-log TASK_ID | less` for paging.
+`plan worker-log [BRANCH]` provide on-demand plain-text inspection: by default it shows all recorded Workers in the current Git repository. A branch selects its current assignment. It prints a snapshot, without opening an editor,
+polling, or calling a model. Use `plan worker-log BRANCH | less` for paging.
 It uses the same saved-log renderer as the former pane. The existing
-`codex-delegate --log ID` / `--logs ORIGIN` remain available. Reading logs makes
+`codex-delegate --log BRANCH` / `--logs ORIGIN` remain available. Reading logs makes
 no model calls and does not add them to ACP messages or claim notifications.
 
 Codex orchestration subprocesses inherit the exact workspace/adapter origin
@@ -1099,11 +1098,11 @@ from sessions or archived_sessions. Only saved user/assistant messages and tool
 activity appear; internal reasoning and system/developer messages are excluded.
 Missing bindings/logs, incomplete records and the last-2-MiB truncation limit
 are indicated. Codex may already truncate tool output; unpersisted terminal
-activity is unavailable. `--log ID` reads a single task and `--logs ORIGIN` reads
+activity is unavailable. `--log BRANCH` reads a single task and `--logs ORIGIN` reads
 the explicitly associated conversation, without writing task records.
 
 Durable task reports remain available with `codex-delegate --repo PATH --list`
-and `--status ID`. A report or turn-end alone does not establish completion.
+and `--status BRANCH`. A report or turn-end alone does not establish completion.
 
 For Bob, Claude and Codex, a completed response can prefill an empty `## Me`
 input with a concrete next message. The shared editor recognizes explicit
@@ -1228,7 +1227,7 @@ explicit origin index and worker ledger. OCP shows the count of non-finalized
 workers and a recovery summary in `:CockpitQueue`, without individual historical
 notifications. Retained failed or uncertain deliveries keep their report and error
 details in that queue;
-`codex-delegate --status ID` still exposes the worker ledger and current report.
+`codex-delegate --status BRANCH` still exposes the worker ledger and current report.
 `running` is a last report, not proof of current process progress.
 This inspection neither submits model input nor
 changes notification delivery state. The existing poll/claim/complete/fail
@@ -1334,7 +1333,7 @@ cannot observe or close live tabs.
 
 Review reconciliation is independent of that delivery path. At coordinator resume
 and work boundaries, inspect `pending_reviews` in
-`codex-delegate --repo /exact/assigned/repo --list` (also exposed by `--status ID`).
+`codex-delegate --repo /exact/assigned/repo --list` (also exposed by `--status BRANCH`).
 This repository-scoped read includes workers with older origins, delivered reports,
 and failed follow-ups; it neither adopts their conversations nor submits prompts.
 Review only explicitly assigned workers. Record the exact report revision with
@@ -1352,7 +1351,7 @@ only the coordinator's explicit evidence-based acknowledgement does.
 After review, execute the next authorized coordinator step or send a necessary
 scoped follow-up to the assigned worker using the delegation procedure. For an
 accepted correction superseding Merge readiness, send through
-`agent-send --window @ID --origin /exact/original-origin.json --revise-worker WORKER_ID -- "message"`.
+`agent-send --window @ID --origin /exact/original-origin.json --repo /target/repo --revise-worker BRANCH -- "message"`.
 Only confirmed tmux delivery withdraws the exact origin/Worker's unsubmitted Merge;
 pending/sent approvals and unrelated actions remain. Delivery errors preserve
 actions and the last successful revision record without adding an uncertainty
@@ -1374,8 +1373,8 @@ can trigger turns. Recovery snapshots and running reports alone do not.
 For a read-only incident integration check from this development worktree, run:
 
 ```bash
-bin/codex-delegate --repo /home/dev/agent-config --status 227a5daef69e49eb9cb3e4bdc5070bd9
-bin/codex-delegate --repo /home/dev/dotfiles --status 9ae199704eaa45ab9d080d5e1a5c5620
+bin/codex-delegate --repo /home/dev/agent-config --list | jq '.[] | select(.id == "227a5daef69e49eb9cb3e4bdc5070bd9")'
+bin/codex-delegate --repo /home/dev/dotfiles --list | jq '.[] | select(.id == "9ae199704eaa45ab9d080d5e1a5c5620")'
 ```
 
 For non-finalized workers before explicit reconciliation, expect pending reviews
@@ -1481,7 +1480,7 @@ projection conflicts, neighboring content, and live unsaved Neovim buffers.
 
 `agent-task timing PLAN_ID` prints a read-only JSON report of recorded progress
 intervals, referenced Action Required ages, and explicitly linked workers.
-`agent-task timing --worker WORKER_ID` reports a worker in the current repository,
+`agent-task timing --worker BRANCH` reports a worker in the current repository,
 including workers without a plan binding. Neither command projects, writes,
 archives, or changes actions. Reports do not require a running editor or pane.
 
@@ -1705,7 +1704,7 @@ For a reviewed worker without a plan ID, include `progress` in the existing
 `--ocp review` request, or update it later through the same worker ledger:
 
 ```bash
-printf '%s\n' '{"origin":"/exact/origin.json","worker":"WORKER_ID","progress":{"state":"pending","actor":"coordinator","next":"Recover the completion record within existing authorization"}}' | codex-delegate --ocp progress
+printf '%s\n' '{"origin":"/exact/origin.json","worker":{"repo":"/target/repo","branch":"fix/task"},"progress":{"state":"pending","actor":"coordinator","next":"Recover the completion record within existing authorization"}}' | codex-delegate --ocp progress
 ```
 
 Allowed states are `pending`/`running` (coordinator), `blocked` (the actual actor
@@ -2136,7 +2135,7 @@ wait
 Check each launch and report separately. The first binding fixes membership
 and the Planner. Reselecting the saved item routes to that Planner. Keep one
 progress entry and review each Worker's checks and current commit separately
-with `--ocp review`. Start the integration below with all Worker IDs and the
+with `--ocp review`. Start the integration below with all Worker repository and branch pairs and the
 current default branch commit. Run the agreed checks in the returned clone.
 Include `"plan_task":"ID"` and boolean `"passed":true` or `"passed":false` in
 the integration-result request with the exact commits, worktree and outcome.
@@ -2150,12 +2149,12 @@ all individual squash receipts verify and the final tree matches the tested
 tree. A mismatch retains the evidence and leaves the item open.
 
 When the user explicitly asks to test named workers together, the owning
-conversation can start an integration with the exact origin, worker IDs and
+conversation can start an integration with the exact origin, Worker repository and branch pairs and
 base commit. It must first identify the intended workers and their common
 repository; this command never discovers or selects workers by itself.
 
 ```bash
-printf '%s\n' '{"origin":"/absolute/origin.json","workers":["WORKER_ID_1","WORKER_ID_2"],"base":"FULL_BASE_COMMIT"}' | codex-delegate --ocp integration-start
+printf '%s\n' '{"origin":"/absolute/origin.json","workers":[{"repo":"/target/repo","branch":"fix/one"},{"repo":"/target/repo","branch":"fix/two"}],"base":"FULL_BASE_COMMIT"}' | codex-delegate --ocp integration-start
 ```
 
 The result records the exact committed heads and an isolated temporary clone.

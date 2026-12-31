@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+from delegate_registry import branch_key
 import agent_board as board
 import cockpit_actions as api
 import work_continuation as continuation
@@ -96,13 +97,15 @@ class AgentBoard(unittest.TestCase):
                                           body='Thanks', reply_to=message['id']))['reply_to'], message['id'])
 
     def test_detached_worker_receives_board_only_turn_after_handoff(self):
-        worker_id = 'b' * 32
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        worker_id = branch_key(self.root, 'feature/task')
         folder = Path(self.b + '.workers')
         folder.mkdir()
         (folder / (worker_id + '.json')).write_text(json.dumps(dict(id=worker_id, repo=str(self.root))))
         ledger = self.root / '.codex-tasks'
         ledger.mkdir()
-        worker = dict(id=worker_id, branch='feature/task', ocp_origin=self.b,
+        subprocess.run(['git', 'symbolic-ref', 'HEAD', 'refs/heads/feature/task'], cwd=self.root, check=True)
+        worker = dict(id=worker_id, repo=str(self.root), worktree=str(self.root), branch='feature/task', ocp_origin=self.b,
                       execution=dict(owner='worker'), report=dict(state='completed', reported_at='one'))
         (ledger / (worker_id + '.json')).write_text(json.dumps(worker))
         # Existing completed report has already been handed off; only a message
@@ -117,7 +120,8 @@ class AgentBoard(unittest.TestCase):
              patch.object(continuation.worker_execution, 'send') as send:
             continuation.worker_tick(api, request)
             send.assert_not_called()
-            message = board.command(dict(origin=self.a, op='post', to='worker:' + worker_id, body='Inspect contract'))
+            address = dict(repo=str(self.root), branch=worker['branch'])
+            message = board.command(dict(origin=self.a, op='post', to=address, body='Inspect contract'))
             continuation.worker_tick(api, dict(request, paused=True))
             send.assert_not_called()
             send.side_effect = continuation.worker_execution.NotSent('buffer unavailable')
@@ -131,7 +135,7 @@ class AgentBoard(unittest.TestCase):
             self.assertIn(message['id'], send.call_args.args[1])
             continuation.worker_tick(api, request)
             send.assert_called_once()
-            inbox = board.command(dict(origin=self.b, worker=worker_id, op='inbox'))
+            inbox = board.command(dict(origin=self.b, worker=address, op='inbox'))
             self.assertEqual(inbox[0]['delivery'], 'delivered')
 
     def test_task_registry_is_existing_ledger_and_does_not_grant_authority(self):

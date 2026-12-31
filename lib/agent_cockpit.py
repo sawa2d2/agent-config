@@ -75,7 +75,7 @@ Maintain Action Required explicitly with `agent-task action` (JSON on stdin).
 Before asking for user action, set an entry with op=set, the exact origin,
 title, category (merge/permission/decision/verification/manual), and request containing
 the exact decision or real verification/manual operation and expected result. Retain
-the returned id; set with that id updates it. Include a worker id only when
+the returned id; set with that id updates it. Include "worker":{"repo":"/target/repo","branch":"fix/task"} only when
 explicitly associated; pre-delegation discussions need no worker or plan ID.
 After handling the response for that item, resolve with op=resolve, origin, id,
 and resolution. Unrelated input, worker completion, or navigation never resolves
@@ -285,7 +285,7 @@ def send(task, completion=None):
                     "For one approved parallel split, launch the managed Workers concurrently from this "
                     "origin with the same --plan-task ID and repeat --plan-branch NAME for every approved "
                     "branch on each launch. Review each report and its checks separately. Use integration-start "
-                    "with all Worker IDs and the default branch commit, test the combined clone, then include "
+                    "with all Worker repository and branch pairs and the default branch commit, test the combined clone, then include "
                     "plan_task and boolean passed in integration-result. Require separate human A for each "
                     "worktree. Only finalization archives the parent." if codex else
                     "For Git selections carrying a plan task identity, explicitly instruct the worker "

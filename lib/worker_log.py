@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from delegate_registry import valid_key
 
 LIMIT = 2 * 1024 * 1024
 THREAD_ID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
@@ -122,7 +123,7 @@ def conversation(api, name):
     lines = ['Worker logs (human only; refresh every 3 seconds).']
     for ref in sorted(Path(name + '.workers').glob('*.json')):
         binding = api.read(ref)
-        if not re.fullmatch(r'[0-9a-f]{32}', binding['id']):
+        if not valid_key(binding['id']):
             raise ValueError('Invalid worker task binding')
         task = api.read(Path(binding['repo']) / '.codex-tasks' / (binding['id'] + '.json'))
         if task.get('ocp_origin') != name or task['id'] != binding['id']:

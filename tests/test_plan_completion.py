@@ -16,6 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
+from delegate_registry import branch_key
 from plan_completion import move, subtree, worker_description
 
 
@@ -111,6 +112,7 @@ git('branch', '-D', branch)
         ledger = self.repo / '.codex-tasks'
         registry.mkdir()
         ledger.mkdir()
+        self.env.update(AGENT_APPROVAL_DIR=str(self.base / 'approvals'), CODEX_HOME=str(self.base / 'codex'))
         branches = ['one', 'two', 'three']
         workers = []
         def ocp(action, ok=True, **values):
@@ -122,7 +124,8 @@ git('branch', '-D', branch)
                 return json.loads(result.stdout)
         base = self.git('rev-parse', 'HEAD')
         for index, branch in enumerate(branches):
-            worker = str(index) * 32
+            worker = branch_key(self.repo, branch)
+            self.env['CODEX_THREAD_ID'] = f'11111111-0000-0000-0000-{index:012d}'
             workers.append(worker)
             tree = self.base / branch
             self.git('worktree', 'add', '-qb', branch, str(tree))
@@ -139,7 +142,7 @@ git('branch', '-D', branch)
             (registry / (worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
             (ledger / (worker + '.json')).write_text(json.dumps(dict(id=worker, branch=branch,
                 worktree=str(tree), plan_task=identity, ocp_origin=origin)))
-            subprocess.run([str(ROOT / 'bin/codex-delegate'), '--report', worker, 'completed', '--summary', branch,
+            subprocess.run([str(ROOT / 'bin/codex-delegate'), '--report', branch, 'completed', '--summary', branch,
                 '--checks', 'checked ' + branch, '--commit', self.git('rev-parse', branch)], cwd=tree,
                 env=self.env, check=True, capture_output=True)
             notice = json.loads((ledger / (worker + '.json')).read_text())['notifications'][0]
@@ -148,7 +151,7 @@ git('branch', '-D', branch)
         _, routed = self.selected()
         self.assertEqual(routed['id'], identity)
         self.cli('complete', identity, ok=False)
-        started = ocp('integration-start', workers=workers, base=base)
+        started = ocp('integration-start', workers=[dict(repo=str(self.repo), branch=b) for b in branches], base=base)
         result = {key: started[key] for key in ('id', 'worktree', 'commits')}
         for branch in branches:
             self.assertEqual((Path(started['worktree']) / branch).read_text(), branch)
@@ -176,6 +179,8 @@ if current != primary:""")
             self.repo = self.base / branch
             token = self.cli('finish-binding').stdout.strip()
             self.assertEqual(token, identity + ':' + workers[index])
+            subprocess.run([ROOT / 'scripts/agent-approval-marker'], env=self.env, check=True,
+                           input=json.dumps(dict(prompt='A', cwd=str(self.repo))), text=True)
             self.repo = primary
             self.cli('finish', '--worktree', str(self.base / branch), '-y')
             saved = json.loads(self.cli('list').stdout)[0]
@@ -425,7 +430,7 @@ if current != primary:""")
         worker['branch'] = 'fix/other'
         worker_path.write_text(json.dumps(worker))
         failed = self.cli('send', data=dict(request=request, reviewed=prepared, confirmed=True), ok=False)
-        self.assertIn('Plan worker binding changed', failed.stdout)
+        self.assertIn('Worker repository or branch changed', failed.stdout)
         worker['branch'] = 'fix/fixture'
         worker_path.write_text(json.dumps(worker))
         (references / (worker['id'] + '.json')).write_text(json.dumps(dict(id=worker['id'], repo='/another/repo')))
@@ -547,10 +552,10 @@ if current != primary:""")
         origin = self.base / (label + '.json')
         identity = dict(workspace=str(self.workspace), adapter='codex', session=label)
         origin.write_text(json.dumps(identity))
-        worker_id = ('a' if label == 'A' else 'b') * 32
+        worker_id = branch_key(repo, 'fix/fixture')
         ledger = repo / '.codex-tasks'
         ledger.mkdir(exist_ok=True)
-        worker = dict(id=worker_id, branch='fix/fixture', ocp_origin=str(origin),
+        worker = dict(id=worker_id, repo=str(repo), branch='fix/fixture', ocp_origin=str(origin),
                       prompt='Existing implementation scope', report=dict(state='running'))
         (ledger / (worker_id + '.json')).write_text(json.dumps(worker))
         refs = Path(str(origin) + '.workers')
@@ -597,7 +602,7 @@ if current != primary:""")
         duplicate = dict(worker, id='c' * 32)
         duplicate_path = self.repo / '.codex-tasks' / (duplicate['id'] + '.json')
         duplicate_path.write_text(json.dumps(duplicate))
-        self.assertIn('No unique owner', self.route_selection(request, ok=False).stdout)
+        self.assertEqual(json.loads(self.route_selection(request).stdout)['continuations'][0]['origin'], origin)
         duplicate_path.unlink()
         Path(origin + '.workers', worker['id'] + '.json').write_text(json.dumps(dict(id=worker['id'], repo='/wrong')))
         self.assertIn('Worker origin association changed', self.route_selection(request, ok=False).stdout)
@@ -663,7 +668,7 @@ if current != primary:""")
         exclude = self.repo / self.git('rev-parse', '--git-path', 'info/exclude')
         with exclude.open('a') as stream:
             stream.write('\n.codex-tasks/\n')
-        data = dict(id='a' * 32, branch='fix/fixture', worktree=str(self.repo),
+        data = dict(id=branch_key(self.repo, 'fix/fixture'), repo=str(self.repo), branch='fix/fixture', worktree=str(self.repo),
                     prompt='履歴の作業説明を読みやすくする。\n\nTechnical implementation instructions.',
                     plan_task=task_id, pane='%22', window='@8', pane_pid='456', tmux_server='123',
                     report=dict(state='completed', summary='Worker done, not merged'))
@@ -684,7 +689,7 @@ if current != primary:""")
         data['report'] = dict(state='needs-input', summary='Await deployment')
         data['notifications'] = [dict(state='needs-input', delivery='pending')]
         path.write_text(json.dumps(data))
-        self.cli('reconcile-worker', data['id'], ok=False)
+        self.cli('reconcile-worker', data['branch'], ok=False)
         self.assertEqual(json.loads(path.read_text()), data)
         self.cli('finish', '-y')
         completed = json.loads(path.read_text())
@@ -696,9 +701,9 @@ if current != primary:""")
         del stale['finalized']
         path.write_text(json.dumps(stale))
         before = self.plan.read_bytes(), self.done.read_bytes()
-        self.cli('reconcile-worker', data['id'])
+        self.cli('reconcile-worker', data['branch'])
         repaired = path.read_bytes()
-        self.cli('reconcile-worker', data['id'])
+        self.cli('reconcile-worker', data['branch'])
         self.assertEqual(path.read_bytes(), repaired)
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
         self.assertEqual(json.loads(repaired)['report'], data['report'])
@@ -708,7 +713,7 @@ if current != primary:""")
         for change in (dict(branch='refs/heads/other'), dict(repo=str(self.base)),
                        dict(completed=False), dict(receipt=dict(evidence['receipt'], feature=self.git('rev-parse', 'main^')))):
             record.write_text(json.dumps(dict(evidence, **change)))
-            self.cli('reconcile-worker', data['id'], ok=False)
+            self.cli('reconcile-worker', data['branch'], ok=False)
             self.assertEqual(path.read_bytes(), repaired)
         record.write_text(json.dumps(evidence))
         # The existing completion retry also repairs older records, without archival.
@@ -760,7 +765,7 @@ if current != primary:""")
         self.assertEqual(json.loads(other_path.read_text()), other)
         args = json.loads((self.base / 'cleanup.json').read_text())
         self.assertEqual(args[:4], ['if-shell', '-F', '-t', '%22'])
-        for guard in ('#{pid},123', '#{@codex_delegate_task},' + 'a' * 32,
+        for guard in ('#{pid},123', '#{@codex_delegate_task},' + path.stem,
                       '#{window_id},@8', '#{pane_pid},456'):
             self.assertIn(guard, args[4])
         self.assertIn('#{window_panes},1', args[5])
@@ -773,7 +778,7 @@ if current != primary:""")
         self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
         stamp = self.done.read_text().split('- [x] ')[1].split(': ', 1)[0]
         self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
-        self.cli('complete-worker', 'a' * 32)
+        self.cli('complete-worker', 'fix/fixture')
         self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
         self.assertIn('- [ ] same task', self.plan.read_text())
 
@@ -791,8 +796,8 @@ if current != primary:""")
         data = json.loads(path.read_text())
         data['user_request'] = '完了した作業が何だったか読めるようにしてくれないか？'
         path.write_text(json.dumps(data))
-        self.cli('complete-worker', data['id'])
-        self.cli('complete-worker', data['id'])
+        self.cli('complete-worker', data['branch'])
+        self.cli('complete-worker', data['branch'])
         self.assertIn('user request: ' + data['user_request'], self.done.read_text())
         self.assertNotIn('delegation summary:', self.done.read_text())
         self.assertEqual(self.done.read_text().count('agent-worker:'), 1)
@@ -810,18 +815,18 @@ if current != primary:""")
     def test_worker_recovery_requires_finalized_evidence(self):
         path = self.worker()
         before = self.plan.read_bytes(), self.done.read_bytes()
-        self.cli('complete-worker', 'a' * 32, ok=False)
+        self.cli('complete-worker', 'fix/fixture', ok=False)
         self.assertEqual((self.plan.read_bytes(), self.done.read_bytes()), before)
         self.cli('finish', '-y')
         self.done.write_text('# Done\n')
-        self.cli('complete-worker', 'a' * 32)
-        self.cli('complete-worker', 'a' * 32)
+        self.cli('complete-worker', 'fix/fixture')
+        self.cli('complete-worker', 'fix/fixture')
         self.assertEqual(self.done.read_text().count('historical completion time unknown'), 1)
         self.assertEqual(self.plan.read_bytes(), before[0])
         data = json.loads(path.read_text())
         data['finalized']['feature'] = self.git('rev-parse', 'HEAD^')
         path.write_text(json.dumps(data))
-        self.cli('complete-worker', 'a' * 32, ok=False)
+        self.cli('complete-worker', 'fix/fixture', ok=False)
 
     def test_unbound_worker_finish_after_source_worktree_removal(self):
         # Run the CLI from tracked source that gfinish actually removes.
@@ -860,7 +865,7 @@ if current != primary:""")
         self.assertEqual(saved['cleanup'], 'closed')
         self.assertIn('delegated work (no plan linkage): delegation prompt excerpt: 履歴の作業説明を読みやすくする。', self.done.read_text())
         self.assertEqual(self.done.read_text().count('agent-worker:' + data['id']), 1)
-        self.cli('complete-worker', data['id'])
+        self.cli('complete-worker', data['branch'])
         self.assertEqual(self.done.read_text().count('agent-worker:' + data['id']), 1)
         self.assertEqual(self.plan.read_bytes(), plan_before)
         self.assertEqual(json.loads(other_path.read_text()), other)
@@ -945,13 +950,13 @@ if current != primary:""")
         self.assertIn('configured history', target.read_text())
         self.assertEqual(configured.read_text(), 'configured history\n')
 
-    def test_ambiguous_worker_is_retained(self):
+    def test_historical_duplicate_does_not_override_branch_record(self):
         path = self.worker()
         duplicate = dict(json.loads(path.read_text()), id='b' * 32)
         (path.parent / ('b' * 32 + '.json')).write_text(json.dumps(duplicate))
         self.cli('finish', '-y')
-        self.assertFalse((self.base / 'cleanup.json').exists())
-        self.assertNotIn('finalized', json.loads(path.read_text()))
+        self.assertIn('finalized', json.loads(path.read_text()))
+        self.assertEqual(json.loads((path.parent / (duplicate['id'] + '.json')).read_text()), duplicate)
 
     def test_finalization_failure_after_merge_retains_worker(self):
         task = self.bound()
@@ -1107,11 +1112,11 @@ if current != primary:""")
         self.assertEqual(records[ids[0]]['receipt'], records[ids[1]]['receipt'])
         self.assertTrue(Path(records[ids[0]]['binding']).exists())
         self.assertNotIn('finalized', json.loads(worker.read_text()))
-        self.cli('reconcile-worker', 'a' * 32, ok=False)
+        self.cli('reconcile-worker', 'fix/fixture', ok=False)
         self.plan.write_text(self.plan.read_text().replace('- two', '- two' + marker))
         self.cli('complete', ids[1])
         self.cli('complete', ids[0])
-        self.cli('reconcile-worker', 'a' * 32)
+        self.cli('reconcile-worker', 'fix/fixture')
         self.assertFalse(Path(records[ids[0]]['binding']).exists())
         for identity in ids[:2]:
             self.assertEqual(self.done.read_text().count(identity), 1)
@@ -1454,9 +1459,9 @@ if current != primary:""")
         pane = tmux('new-window', '-d', '-P', '-F', '#{pane_id}')
         server, window, pid = tmux('display-message', '-p', '-t', pane,
                                    '#{pid}\t#{window_id}\t#{pane_pid}').split('\t')
-        worker_id = 'a' * 32
+        worker_id = branch_key(primary, 'fix/linked')
         tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', worker_id)
-        worker = dict(id=worker_id, branch='fix/linked', worktree=str(linked),
+        worker = dict(id=worker_id, repo=str(primary), branch='fix/linked', worktree=str(linked),
                       plan_task=data['id'], pane=pane, window=window,
                       pane_pid=pid, tmux_server=server,
                       report=dict(state='completed', summary='fixture worker'))

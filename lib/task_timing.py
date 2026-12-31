@@ -2,8 +2,7 @@
 from datetime import datetime
 import json
 from pathlib import Path
-import re
-import runpy
+import delegate_registry
 
 import cockpit_actions
 import plan_completion as plans
@@ -82,11 +81,7 @@ def report(task_id, as_of=None):
                 actions=list(actions.values()), workers=workers)
 
 
-def report_worker(worker_id):
-    if not re.fullmatch('[0-9a-f]{32}', worker_id):
-        raise ValueError('Invalid worker ID')
-    delegate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/codex-delegate'))
-    primary, _, _ = delegate['repository']()
-    worker = delegate['read'](primary / '.codex-tasks' / (worker_id + '.json'))
+def report_worker(branch):
+    worker = delegate_registry.by_branch(delegate_registry.repository()[0], branch)
     return dict(note='Launch to latest explicit report is wall time, not active work or necessarily '
                 'completion. Null means unknown.', active_work_seconds=None, worker=worker_timing(worker))

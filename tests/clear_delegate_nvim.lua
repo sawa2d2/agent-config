@@ -79,7 +79,7 @@ return function(module, chat, original, keys, wait_for, messages)
     assert(branch.code == 0, branch.stderr)
     json(record_path, { id = worker, branch = vim.trim(branch.stdout), worktree = vim.env.TASK_REPO, ocp_origin = origin })
     json(origin .. '.workers/' .. worker .. '.json', { id = worker, repo = vim.env.TASK_REPO })
-    local result = system({ 'codex-delegate', '--report', worker, 'completed',
+    local result = system({ 'codex-delegate', '--report', vim.trim(branch.stdout), 'completed',
       '--summary', 'Old origin report after clear', '--checks', 'fixture checks' }, { text = true, cwd = vim.env.TASK_REPO }):wait()
     assert(result.code == 0, result.stderr)
     wait_for(function() return pending_poll ~= nil end)

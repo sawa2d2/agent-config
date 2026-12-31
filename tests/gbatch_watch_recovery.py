@@ -10,8 +10,11 @@ import sqlite3
 import subprocess
 import time
 import unittest
+import sys
 
 from test_agent_task import Tasks, ROOT
+sys.path.insert(0, str(ROOT / "lib"))
+from delegate_registry import branch_key
 
 
 class Recovery(unittest.TestCase):
@@ -166,11 +169,11 @@ for line in sys.stdin:
             path.write_text(json.dumps(dict(json.loads(path.read_text()), pane='%99')))
         if os.environ.get('OPEN_PERMIT'):
             Path(os.environ['OPEN_PERMIT']).write_text(json.dumps(dict(
-                origin=os.environ['OWNER'], worker='a'*32, status='open', category='permission')))
+                origin=os.environ['OWNER'], worker=os.environ['BATCH_WORKER'], status='open', category='permission')))
         while (base/'hold').exists():
             time.sleep(.02)
         decision = dict(assessment='Missing API contract',
-                        clarify=dict(worker='a'*32, question='Which API should seen expose?'))
+                        clarify=dict(worker=os.environ['BATCH_WORKER'], question='Which API should seen expose?'))
         if (base/'decision').exists():
             decision = json.loads((base/'decision').read_text())
         for line in prompt.splitlines():
@@ -256,7 +259,8 @@ while True:
         command = 'cd ' + shlex.quote(str(self.batch)) + ' && stty raw -echo && exec ' + shlex.quote(str(receiver)) + ' > ' + shlex.quote(str(self.received))
         pane = tmux('-f', '/dev/null', 'new-session', '-dP', '-F', '#{pane_id}', command)
         self.addCleanup(tmux, 'kill-server')
-        worker = 'a' * 32
+        worker = branch_key(self.repo, 'batch/test')
+        self.env['BATCH_WORKER'] = worker
         tmux('set-option', '-p', '-t', pane, '@codex_delegate_task', worker)
         server, pid, window = tmux('display-message', '-p', '-t', pane, '#{pid} #{pane_pid} #{window_id}').split()
         self.origin, _ = self.owners()
@@ -476,7 +480,7 @@ while True:
         self.report('initial')
         source = self.base/'source'
         self.git('worktree', 'add', '-q', str(source), 'change')
-        symbol = 'b' * 32
+        symbol = branch_key(self.repo, 'change')
         (Path(self.origin + '.workers')/(symbol+'.json')).write_text(json.dumps(dict(id=symbol, repo=str(self.repo))))
         (self.ledger.parent/(symbol+'.json')).write_text(json.dumps(dict(
             id=symbol, ocp_origin=self.origin, branch='change', worktree=str(source), window='@2',
@@ -699,7 +703,7 @@ while True:
         self.git('remote', 'add', 'origin', str(remote))
         items = {}
         for key, category, request in [('a', 'manual', 'Tell Planner to send the repair'), ('b', 'merge', 'Review merge')]:
-            item = dict(id=key*32, origin=self.origin, worker=self.worker['id'],
+            item = dict(id=key*32, origin=self.origin, worker=self.worker['id'], worker_session=self.worker['codex_session'],
                         category=category, status='open', request=request)
             if category == 'merge':
                 item['reply'] = dict(target=self.origin, worktree=str(self.batch), content=f'A "{self.batch}"')

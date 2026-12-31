@@ -36,7 +36,7 @@ def usage(api, request):
             archived = all(api.read(plans.record(identity, create=False)).get('completed') is True for identity in ids)
         else:
             done = plans.done_path()
-            archived = done.exists() and any(line.endswith(' <!-- agent-worker:' + worker['id'] + ' -->')
+            archived = done.exists() and any(line.endswith(plans.worker_marker(worker))
                                              for line in done.read_text().splitlines())
     # A Planner session can contain several delegations. Session totals remain
     # visible, but never charge the whole shared session to each task.

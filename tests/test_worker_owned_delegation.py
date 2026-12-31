@@ -1,6 +1,7 @@
 """Isolated watcher-to-tmux delivery; a dummy is not a real Codex validation."""
 import json
 import os
+import sys
 from pathlib import Path
 import shlex
 import shutil
@@ -11,6 +12,8 @@ import time
 import unittest
 
 ROOT = Path(os.environ.get('WORKER_TEST_ROOT', Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(ROOT / 'lib'))
+from delegate_registry import branch_key
 
 
 class WorkerOwned(unittest.TestCase):
@@ -25,6 +28,7 @@ class WorkerOwned(unittest.TestCase):
         self.env = dict(os.environ, AGENT_CONFIG_AUTO_CONTINUE='1', TMUX=self.socket + ',0,0',
                         XDG_STATE_HOME=str(self.base / 'state'))
         self.thread = '11111111-2222-3333-4444-555555555555'
+        self.env.update(CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))
         self.rollout = self.base / 'codex-home/sessions/2026/12/07' / ('rollout-test-' + self.thread + '.jsonl')
         self.rollout.parent.mkdir(parents=True)
         self.rollout.write_text(json.dumps(dict(type='session_meta', timestamp='2026-12-07T11:00:00Z', payload=dict(
@@ -57,9 +61,9 @@ class WorkerOwned(unittest.TestCase):
         started = subprocess.check_output(['ps', '-p', str(pid), '-o', 'lstart='], text=True).strip()
         self.origin = self.base / 'state/nvim/agent-config/cockpit/origins/planner.json'
         self.save(self.origin, dict(workspace=str(self.base), adapter='codex', session='planner'))
-        self.identity = 'a' * 32
+        self.identity = branch_key(self.repo, 'feat/worker')
         self.tmux('set-option', '-p', '-t', self.pane, '@codex_delegate_task', self.identity)
-        self.worker = dict(id=self.identity, ocp_origin=str(self.origin), branch='feat/worker',
+        self.worker = dict(id=self.identity, repo=str(self.repo), ocp_origin=str(self.origin), branch='feat/worker',
             worktree=str(self.repo), plan_tasks=[], prompt='Perform the authorized isolated task.',
             launch='verified', codex_session=dict(id=self.thread, home=str(self.base / 'codex-home')),
             pane=self.pane, pane_pid=self.tmux('display-message', '-p', '-t', self.pane, '#{pane_pid}'),
@@ -125,7 +129,7 @@ class WorkerOwned(unittest.TestCase):
 
         def complete(revision, results):
             checks = json.dumps(dict(revision=revision, results=results))
-            return subprocess.run([str(ROOT/'bin/codex-delegate'), '--report', self.identity, 'completed',
+            return subprocess.run([str(ROOT/'bin/codex-delegate'), '--report', self.worker['branch'], 'completed',
                 '--summary', 'Checked files', '--checks', checks], cwd=self.repo, env=self.env,
                 text=True, capture_output=True)
 
@@ -142,7 +146,7 @@ class WorkerOwned(unittest.TestCase):
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         extra = self.base/'extra.json'
         self.save(extra, dict(gamma=dict(requirement='Write gamma', expected='gamma contains C')))
-        command = [str(ROOT/'bin/agent-send'), '--origin', str(self.origin), '--revise-worker', self.identity,
+        command = [str(ROOT/'bin/agent-send'), '--origin', str(self.origin), '--repo', str(self.repo), '--revise-worker', 'feat/worker',
                    '--window', self.tmux('display-message', '-p', '-t', self.pane, '#{window_id}'),
                    '--add-requirements', str(extra), 'Add gamma']
         self.action(dict(op='set', worker=self.identity, title='Merge', category='merge', request='Ready'))
@@ -185,7 +189,8 @@ class WorkerOwned(unittest.TestCase):
         self.event('task_complete', 'busy')
         action = Path(str(self.origin) + '.actions') / ('b' * 32 + '.json')
         self.save(action, dict(id='b' * 32, origin=str(self.origin), worker=self.identity,
-                              status='open', category='merge', request='Exact human approval needed'))
+                              worker_session=self.worker['codex_session'], status='open',
+                              category='merge', request='Exact human approval needed'))
         self.tick()
         self.assertEqual(self.received(), 100)
 
@@ -345,7 +350,7 @@ class WorkerOwned(unittest.TestCase):
         del self.worker['execution']
         self.save(self.ledger, self.worker)
         self.save(self.base / 'recovery.json', dict(args=[str(ROOT / 'bin/codex-delegate'),
-            '--report', self.identity, 'running', '--ack-worker-ownership', '--summary', 'Started'],
+            '--report', self.worker['branch'], 'running', '--ack-worker-ownership', '--summary', 'Started'],
             env=dict(self.env, CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))))
         self.tmux('send-keys', '-t', self.pane, 'RECOVER', 'Enter')
         self.wait(lambda: (self.base / 'recovery-result').exists())
@@ -369,7 +374,7 @@ class WorkerOwned(unittest.TestCase):
         self.save(self.ledger, self.worker)
         self.tmux('set-option', '-p', '-t', self.pane, '@codex_delegate_task', 'different-worker')
         self.save(self.base / 'recovery.json', dict(args=[str(ROOT / 'bin/codex-delegate'),
-            '--report', self.identity, 'running', '--ack-worker-ownership', '--summary', 'Started'],
+            '--report', self.worker['branch'], 'running', '--ack-worker-ownership', '--summary', 'Started'],
             env=dict(self.env, CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))))
         self.tmux('send-keys', '-t', self.pane, 'RECOVER', 'Enter')
         self.wait(lambda: (self.base / 'recovery-result').exists())
@@ -391,7 +396,7 @@ class WorkerOwned(unittest.TestCase):
         self.save(path, flight)
         self.assertEqual(self.tick()[0]['state'], 'blocked')
         self.save(self.base / 'recovery.json', dict(args=[str(ROOT / 'bin/codex-delegate'),
-            '--report', self.identity, 'running', '--ack-worker-ownership', '--summary', 'Exact dummy resumed'],
+            '--report', self.worker['branch'], 'running', '--ack-worker-ownership', '--summary', 'Exact dummy resumed'],
             env=dict(self.env, CODEX_THREAD_ID=self.thread, CODEX_HOME=str(self.base / 'codex-home'))))
         self.tmux('send-keys', '-t', self.pane, 'RECOVER', 'Enter')
         self.wait(lambda: (self.base / 'recovery-result').exists())
@@ -509,14 +514,14 @@ class WorkerOwned(unittest.TestCase):
         window = self.tmux('display-message', '-p', '-t', self.pane, '#{window_id}')
         self.event('task_started', 'busy-correction')
         busy = subprocess.run([str(ROOT / 'bin/agent-send'), '--window', window,
-            '--origin', str(self.origin), '--revise-worker', self.identity, '--', 'Must not interrupt'],
+            '--origin', str(self.origin), '--repo', str(self.repo), '--revise-worker', 'feat/worker', '--', 'Must not interrupt'],
             env=self.env, text=True, capture_output=True)
         self.assertNotEqual(busy.returncode, 0)
         self.assertEqual([item['id'] for item in self.action(dict(op='list'))], [stale['id']])
         self.assertEqual(self.received(), 1)
         self.event('task_complete', 'busy-correction')
         result = subprocess.run([str(ROOT / 'bin/agent-send'), '--window', window,
-            '--origin', str(self.origin), '--revise-worker', self.identity, '--', 'Accepted scoped correction'],
+            '--origin', str(self.origin), '--repo', str(self.repo), '--revise-worker', 'feat/worker', '--', 'Accepted scoped correction'],
             env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait(lambda: self.received() == 2)

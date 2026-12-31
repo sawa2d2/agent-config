@@ -12,7 +12,7 @@ import uuid
 
 import agent_target
 import auto_integration
-from delegate_registry import git, no_symlink, read, replace, repository
+from delegate_registry import worktree_worker, git, no_symlink, read, replace, repository
 import plan_completion as plans
 import task_dag
 
@@ -74,9 +74,22 @@ def marker_path():
     return Path(os.environ['AGENT_APPROVAL_DIR']) / key
 
 
+def check_assignment(marker):
+    worker = worktree_worker('.')
+    expected = worker and worker.get('codex_session')
+    if worker and worker.get('launch') and not expected:
+        raise ValueError('Worker has no registered session')
+    if expected and not marker.exists():
+        raise ValueError('Missing human approval: submit exactly A for this worktree')
+    grant = read(marker) if marker.is_file() and marker.stat().st_size else {}
+    if grant.get('assignment') != expected:
+        raise ValueError('Human approval belongs to a different Worker assignment')
+
+
 def approval(marker, kind, branch, head, plan):
     if not marker.exists():
         raise ValueError(f'Missing human {kind} approval')
+    check_assignment(marker)
     grant = read(marker)
     if ((grant['root'], grant['branch'], grant['head']) != (str(Path.cwd()), branch, head)
             or grant['binding'] != (plan.read_text() if plan.exists() else None)
@@ -212,8 +225,8 @@ def discard(primary):
 
     cleanup(primary, branch, head, marker, recheck)
     if worker:
-        delegate, context, worker_id = worker
-        delegate['update'](context, worker_id, discarded=evidence)
+        delegate, context, worker_id, session = worker
+        delegate['update'](context, worker_id, expected_session=session, discarded=evidence)
     else:
         replace(common / ('discard-' + uuid.uuid4().hex + '.json'), evidence)
     print(f'Discarded {branch} at {head}')

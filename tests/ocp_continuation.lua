@@ -31,7 +31,7 @@ end
 return function(chat, native_notify)
   local notices = require('agent_config_worker_notifications')
   local origin = notices.origin(chat)
-  local worker = string.rep('a', 32)
+  local worker = vim.env.TASK_WORKER
   local path = vim.env.TASK_REPO .. '/.codex-tasks/' .. worker .. '.json'
   local data = { id = worker, branch = 'feat/worker', ocp_origin = origin,
     report = { state = 'completed', reported_at = 'one' }, notifications = {
@@ -190,22 +190,24 @@ return function(chat, native_notify)
         return vim.trim(result.stdout)
       end
       local base = run({ 'git', 'rev-parse', 'HEAD' })
-      local ids = { string.rep('c', 32), string.rep('d', 32) }
-      for index, id in ipairs(ids) do
+      local addresses = {}
+      for index = 1, 2 do
         local tree, branch = vim.env.TASK_BASE .. '/integration-worker' .. index, 'feat/integration-' .. index
+        local id = 'git:' .. vim.fn.sha256(vim.env.TASK_REPO .. ':' .. branch)
         run({ 'git', 'worktree', 'add', '-qb', branch, tree, base })
         vim.fn.writefile({ tostring(index) }, tree .. '/file' .. index)
         run({ 'git', '-C', tree, 'add', 'file' .. index })
         run({ 'git', '-C', tree, 'commit', '-qm', 'worker' })
         json(origin .. '.workers/' .. id .. '.json', { id = id, repo = vim.env.TASK_REPO })
         json(vim.env.TASK_REPO .. '/.codex-tasks/' .. id .. '.json', { id = id, branch = branch,
-          worktree = tree, ocp_origin = origin, finalized = { commit = base } })
+          worktree = tree, ocp_origin = origin })
+        addresses[index] = { repo = vim.env.TASK_REPO, branch = branch }
       end
       local function cli(mode, payload)
         payload.origin = origin
         return vim.json.decode(run({ 'codex-delegate', '--ocp', mode }, vim.json.encode(payload)))
       end
-      local integration = cli('integration-start', { workers = ids, base = base })
+      local integration = cli('integration-start', { workers = addresses, base = base })
       for index = 1, 2 do
         local tree = vim.env.TASK_BASE .. '/integration-worker' .. index
         vim.fn.writefile({ 'update' .. index }, tree .. '/file' .. index)

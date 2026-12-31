@@ -5,9 +5,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
+sys.path.insert(0, str(ROOT / "lib"))
+from delegate_registry import branch_key
 
 class ParallelIntegration(unittest.TestCase):
     def setUp(self):
@@ -25,7 +28,8 @@ class ParallelIntegration(unittest.TestCase):
         self.base = self.git('rev-parse', 'HEAD')
         self.origin = self.root / 'origin.json'
         self.origin.write_text(json.dumps(dict(workspace=str(self.root), adapter='codex', session='exact')))
-        self.workers = ['a' * 32, 'b' * 32]
+        self.addresses = [dict(repo=str(self.repo), branch=f'feat/worker{i}') for i in range(2)]
+        self.workers = [branch_key(self.repo, a['branch']) for a in self.addresses]
         self.heads = {}
         ledger = self.repo / '.codex-tasks'
         ledger.mkdir()
@@ -40,7 +44,7 @@ class ParallelIntegration(unittest.TestCase):
             subprocess.run(['git', '-C', str(worktree), 'commit', '-qm', branch], check=True)
             self.heads[worker] = self.git('rev-parse', branch)
             (registry / (worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
-            (ledger / (worker + '.json')).write_text(json.dumps(dict(id=worker, branch=branch,
+            (ledger / (worker + '.json')).write_text(json.dumps(dict(id=worker, repo=str(self.repo), branch=branch,
                 worktree=str(worktree), ocp_origin=str(self.origin))))
 
     def git(self, *args):
@@ -53,7 +57,7 @@ class ParallelIntegration(unittest.TestCase):
                               text=True, capture_output=True)
 
     def test_explicit_start_and_update_reaches_continuation(self):
-        started = self.call('integration-start', workers=self.workers, base=self.base)
+        started = self.call('integration-start', workers=self.addresses, base=self.base)
         self.assertEqual(started.returncode, 0, started.stderr)
         result = json.loads(started.stdout)
         self.assertEqual(result['commits'], self.heads)
@@ -89,7 +93,7 @@ class ParallelIntegration(unittest.TestCase):
     def test_explicit_scope_dirty_and_origin(self):
         self.assertNotEqual(self.call('integration-start', workers=[], base=self.base).returncode, 0)
         (self.root / 'worker0' / 'local').write_text('preserve')
-        result = json.loads(self.call('integration-start', workers=self.workers, base=self.base).stdout)
+        result = json.loads(self.call('integration-start', workers=self.addresses, base=self.base).stdout)
         self.assertIn(self.workers[0], result['dirty'])
         self.assertEqual((self.root / 'worker0' / 'local').read_text(), 'preserve')
         self.assertFalse((Path(result['worktree']) / 'local').exists())
@@ -102,6 +106,15 @@ class ParallelIntegration(unittest.TestCase):
         self.assertNotEqual(subprocess.run(['git', '-C', str(self.repo), 'config', '--local', '--get',
                                             'rerere.enabled'], capture_output=True).returncode, 0)
 
+    def test_reuse_invalidates_integration_at_same_commit(self):
+        result = json.loads(self.call('integration-start', workers=self.addresses, base=self.base).stdout)
+        path = self.repo / '.codex-tasks' / (self.workers[0] + '.json')
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), codex_session=dict(id='replacement'))))
+        denied = self.call('integration-result', id=result['id'], worktree=result['worktree'],
+                           commits=result['commits'], result='Old session')
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn('session changed', denied.stderr)
+
     def test_cross_repository_selection_is_rejected(self):
         other = self.root / 'other-repo'
         other.mkdir()
@@ -109,13 +122,14 @@ class ParallelIntegration(unittest.TestCase):
         subprocess.run(['git', '-C', str(other), 'config', 'user.name', 'Fixture'], check=True)
         subprocess.run(['git', '-C', str(other), 'config', 'user.email', 'fixture@example.invalid'], check=True)
         subprocess.run(['git', '-C', str(other), 'commit', '--allow-empty', '-qm', 'base'], check=True)
-        worker = self.workers[1]
+        worker = branch_key(other, 'main')
         ledger = other / '.codex-tasks'
         ledger.mkdir()
         (ledger / (worker + '.json')).write_text(json.dumps(dict(id=worker, branch='main',
             worktree=str(other), ocp_origin=str(self.origin))))
         (Path(str(self.origin) + '.workers') / (worker + '.json')).write_text(json.dumps(dict(repo=str(other), id=worker)))
-        denied = self.call('integration-start', workers=self.workers, base=self.base)
+        self.addresses[1] = dict(repo=str(other), branch='main')
+        denied = self.call('integration-start', workers=self.addresses, base=self.base)
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn('same repository', denied.stderr)
 
@@ -125,13 +139,13 @@ class ParallelIntegration(unittest.TestCase):
             (worktree / 'collision').write_text(str(index))
             subprocess.run(['git', '-C', str(worktree), 'add', 'collision'], check=True)
             subprocess.run(['git', '-C', str(worktree), 'commit', '-qm', 'conflict'], check=True)
-        result = json.loads(self.call('integration-start', workers=self.workers, base=self.base).stdout)
+        result = json.loads(self.call('integration-start', workers=self.addresses, base=self.base).stdout)
         self.assertEqual(result['conflict']['worker'], self.workers[1])
         self.assertIn('CONFLICT', result['conflict']['details'])
         self.assertTrue((Path(result['worktree']) / 'collision').exists())
 
     def test_verification_is_bound_to_current_commits(self):
-        result = json.loads(self.call('integration-start', workers=self.workers, base=self.base).stdout)
+        result = json.loads(self.call('integration-start', workers=self.addresses, base=self.base).stdout)
         binding = dict(id=result['id'], worktree=result['worktree'], commits=result['commits'],
                        operation='Open the combined view', expected='Both changes are visible')
         request = ' '.join([binding['worktree'], *binding['commits'].values(),

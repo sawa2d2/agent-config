@@ -10,6 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 import cockpit_actions
+from delegate_registry import branch_key
 import plan_completion as plans
 import plan_progress
 import task_timing
@@ -88,17 +89,17 @@ class Timing(unittest.TestCase):
     def test_workers_use_explicit_binding_and_latest_report(self):
         ledger = self.root / '.codex-tasks'
         ledger.mkdir()
-        worker = dict(id='b' * 32, plan_tasks=[self.id], created_at='2026-01-01T00:00:00Z',
+        worker = dict(branch='timing', id=branch_key(self.root, 'timing'), plan_tasks=[self.id], created_at='2026-01-01T00:00:00Z',
                       report=dict(state='running', reported_at='2026-01-01T00:03:00+00:00'))
         (ledger / (worker['id'] + '.json')).write_text(json.dumps(worker))
-        other = dict(worker, id='c' * 32, plan_tasks=['d' * 32])
+        other = dict(worker, branch='other', id='c' * 32, plan_tasks=['d' * 32])
         (ledger / (other['id'] + '.json')).write_text(json.dumps(other))
         result = self.report()['workers']
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['launch_to_report_wall_seconds'], 180)
         self.assertEqual(result[0]['state'], 'running')
         before = (ledger / (worker['id'] + '.json')).read_bytes()
-        cli = subprocess.run([str(ROOT / 'bin/agent-task'), 'timing', '--worker', worker['id']],
+        cli = subprocess.run([str(ROOT / 'bin/agent-task'), 'timing', '--worker', worker['branch']],
                              cwd=self.root, capture_output=True, text=True)
         self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
         self.assertEqual(json.loads(cli.stdout)['worker'], result[0])

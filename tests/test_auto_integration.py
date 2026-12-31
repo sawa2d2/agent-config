@@ -7,9 +7,12 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 GFINISH = Path(os.environ.get('GFINISH_TEST_EXECUTABLE', ROOT.parent / 'dotfiles/bin/git/gfinish'))
+sys.path.insert(0, str(ROOT / "lib"))
+from delegate_registry import branch_key
 
 
 @unittest.skipUnless(GFINISH.is_file(), 'Set GFINISH_TEST_EXECUTABLE to the matching dotfiles script')
@@ -25,7 +28,7 @@ class IntegrationFixture(unittest.TestCase):
         self.done = self.root / 'done.md'
         self.state = self.root / 'state'
         self.origin = self.root / 'origin.json'
-        self.task_id, self.worker_id = 'a' * 32, 'b' * 32
+        self.task_id, self.worker_id = 'a' * 32, branch_key(self.repo, 'feat/auto')
         self.env = dict(os.environ, PATH=os.pathsep.join([str(GFINISH.parent), str(ROOT / 'bin'), os.environ['PATH']]),
                         HOME=str(self.root), XDG_STATE_HOME=str(self.state), DONE_FILE=str(self.done),
                         GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
@@ -170,7 +173,7 @@ class AutomaticIntegration(IntegrationFixture):
         self.assert_unmerged()
         self.plan.write_text(original)
         action = Path(str(self.origin)+'.actions')/'action.json'
-        self.save(action, dict(worker=self.worker_id, status='open'))
+        self.save(action, dict(worker=self.worker_id, worker_session=dict(id='worker'), status='open'))
         self.assertNotEqual(self.finish('--auto').returncode, 0)
         self.assert_unmerged()
         action.unlink()

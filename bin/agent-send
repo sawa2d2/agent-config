@@ -16,7 +16,8 @@ def main():
                         help='exact session name and numeric window index, or window ID, on the current tmux server')
     parser.add_argument('--add-requirements', help='JSON file of accepted additions to the assigned spec')
     parser.add_argument('--origin', help='exact original OCP origin for an accepted scoped Worker correction')
-    parser.add_argument('--revise-worker', help='exact Worker ID accepting the correction; withdraw its unsubmitted stale Merge on success')
+    parser.add_argument('--repo', help='assigned Git repository')
+    parser.add_argument('--revise-worker', help='assigned branch accepting the correction; withdraw its unsubmitted stale Merge on success')
     parser.add_argument('--seen-request', type=Path, help='watcher request directory for this scoped send')
     parser.add_argument('message', help='literal text; use -- before messages starting with a dash')
     args = parser.parse_args()
@@ -44,11 +45,14 @@ def main():
             sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
             import cockpit_actions
             import task_spec
-            request = dict(origin=args.origin, worker=args.revise_worker)
+            import delegate_registry
+            root = delegate_registry.repository(args.repo)[0]
+            task = delegate_registry.by_branch(root, args.revise_worker)
+            request = dict(origin=args.origin, worker=task['id'])
             if args.seen_request:
                 expected = cockpit_actions.read(args.seen_request / 'request')
                 if (expected.get('worker'), expected.get('origin'), expected.get('message')) != (
-                        args.revise_worker, args.origin, args.message):
+                        task['id'], args.origin, args.message):
                     raise ValueError('Seen request does not match Worker, origin and message')
                 request['seen_request'] = expected['id']
                 request['uncommitted'] = expected.get('uncommitted')

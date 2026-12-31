@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+from delegate_registry import valid_key
 import uuid
 import worker_execution
 
@@ -26,7 +27,7 @@ def register(api, name, root, task_id):
 
 def missing_repository(binding, worker_id):
     """Only an absent repository root makes a registration skippable during discovery."""
-    if binding['id'] != worker_id or not re.fullmatch(r'[0-9a-f]{32}', worker_id):
+    if binding['id'] != worker_id or not valid_key(worker_id):
         raise ValueError('Invalid worker task binding')
     repo = Path(binding['repo'])
     if not repo.is_absolute():
@@ -90,11 +91,19 @@ def pending_reviews(data):
 def _command(api, action, request, selected=None, inspect_worker=None):
     if not isinstance(request, dict) or not isinstance(request.get('origin'), str):
         raise ValueError('Notification request requires an origin file')
-    if action not in ('poll', 'snapshot', 'progress') and any(not re.fullmatch(r'[0-9a-f]{32}', request.get(k, '')) for k in ('worker', 'id')):
+    if action not in ('poll', 'snapshot', 'progress') and (
+            not valid_key(request.get('worker')) or not re.fullmatch(r'[0-9a-f]{32}', request.get('id', ''))):
         raise ValueError('Notification request requires worker and notification IDs')
     name = origin(api, request['origin'])
     results = []
-    for ref in sorted(Path(name + '.workers').glob('*.json')):
+    folder = Path(name + '.workers')
+    if action in ('poll', 'snapshot'):
+        refs = sorted(folder.glob('*.json'))
+    else:
+        if not valid_key(request.get('worker')):
+            raise ValueError('Invalid Worker address')
+        refs = [folder / (request['worker'] + '.json')]
+    for ref in refs:
         binding = api.read(ref)
         if selected is not None and binding['id'] not in selected:
             continue
@@ -117,12 +126,14 @@ def _command(api, action, request, selected=None, inspect_worker=None):
                 continue
             for item in data.get('notifications', []):
                 if item['delivery'] != 'delivered':
-                    results.append(dict(item, worker=data['id'], repo=binding['repo']))
+                    results.append(dict(item, worker=data['id'], repo=binding['repo'], branch=data['branch']))
             continue
         os.chdir(binding['repo'])
         with api.writing(*api.repository()) as state:
             path = state / (data['id'] + '.json')
             data = api.read(path)
+            if data.get('ocp_origin') != name:
+                raise ValueError('Worker assignment is historical')
             if action in ('claim', 'complete', 'fail', 'progress') and worker_execution.transferred(data):
                 raise ValueError('Execution belongs to the exact Worker; Planner delivery is disabled')
             if action == 'claim' and data.get('finalized'):
@@ -199,6 +210,8 @@ def coordinator_progress(request):
 
 def command(api, action, request, inspect_worker=None):
     import orchestrator_handoff as handoff
+    import delegate_registry
+    request = delegate_registry.resolve_request(request)
     name = origin(api, request['origin'])
     recipient = origin(api, request.get('recipient', name))
     if action == 'acknowledge-notice':

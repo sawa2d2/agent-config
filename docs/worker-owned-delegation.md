@@ -166,7 +166,7 @@ The Planner launches with `codex-delegate --spec FILE --evaluation-owner worker
 'authorized instructions'` for Detached (use `planner` for Managed).
 The explicit compatibility flag `--worker-owned` also selects Detached. The origin
 must be Codex. Directory launches reject orchestration options. The Worker reports from its
-assigned worktree with `--report ID running --ack-worker-ownership --summary ...`.
+assigned worktree with `--report BRANCH running --ack-worker-ownership --summary ...`.
 The launch parent verifies that acknowledgment before committing `execution`.
 The report must descend from the exact native Codex process in the assigned pane.
 The ledger retains `ocp_origin`, `prompt`, `permissions`, `execution_policy`,
@@ -205,7 +205,7 @@ to resolve the action; sending does not resolve it. An uncertain send is retaine
 never replayed or silently cleared.
 
 Optionally run `codex-delegate --ocp worker-review` with JSON
-`{"origin":"/exact/origin.json","worker":"EXACT_ID"}` from the assigned
+`{"origin":"/exact/origin.json","worker":{"repo":"/target/repo","branch":"fix/task"}}` from the assigned
 repository after the completed report. A separate read-only Codex Reviewer
 checks the committed change. Review records bind notification revision, HEAD,
 verdict and Reviewer thread. Merge registration, delivery and finalization do
@@ -220,7 +220,7 @@ fresh review. Existing Reviewer/report history is retained.
 
 Existing `agent-task`/`gfinish` still owns receipts and editor-safe archive writes.
 The timer verifies receipt plus archive before saying done. Incomplete archive
-recovery exposes `agent-task complete ID` or `agent-task complete-worker ID` in
+recovery exposes `agent-task complete ID` or `agent-task complete-worker BRANCH` in
 the exact repository; it never reissues merge. The implementation does not create
 an approval marker. A native CLI without its trusted approval hook cannot use a
 UI reply as a substitute for that hook.

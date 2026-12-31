@@ -8,6 +8,7 @@ import tempfile
 import uuid
 
 import cockpit_actions
+import delegate_registry
 import worker_notifications
 
 
@@ -26,13 +27,16 @@ def directory(name):
     return path
 
 
-def workers(name, ids):
+def workers(name, ids, sessions=None):
     if (not isinstance(ids, list) or len(ids) < 2 or any(not isinstance(identity, str) for identity in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError('Select at least two distinct exact workers')
     records = [cockpit_actions.worker(name, identity) for identity in ids]
+    if sessions is not None and sessions != [record.get('codex_session') for record in records]:
+        raise ValueError('Integration Worker session changed')
     roots = []
     for record in records:
+        delegate_registry.require_current(record)
         ref = cockpit_actions.read(Path(name + '.workers') / (record['id'] + '.json'))
         repo = Path(ref['repo']).resolve()
         common = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip()
@@ -87,7 +91,9 @@ def command(api, action, request):
     with cockpit_actions.locked(name):
         folder = directory(name)
         if action == 'integration-start':
-            repo, records = workers(name, request.get('workers'))
+            ids = [delegate_registry.resolve_request(dict(origin=name, worker=address), pinned=False)['worker']
+                   for address in request.get('workers', [])]
+            repo, records = workers(name, ids)
             base = request.get('base', '')
             if not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40,64}', base):
                 raise ValueError('Integration requires an exact base commit')
@@ -97,7 +103,8 @@ def command(api, action, request):
             path, conflict = build(repo, base, commits)
             folder.mkdir(mode=0o700, exist_ok=True)
             identity = uuid.uuid4().hex
-            value = dict(id=identity, origin=name, repo=str(repo), workers=request['workers'], base=base,
+            value = dict(id=identity, origin=name, repo=str(repo), workers=ids, base=base,
+                         sessions=[record.get('codex_session') for record in records],
                          commits=commits, worktree=path, conflict=conflict, dirty=changes)
             value['snapshot'] = git(path, 'rev-parse', 'HEAD').stdout.strip()
             cockpit_actions.save(folder / (identity + '.json'), value)
@@ -109,7 +116,7 @@ def command(api, action, request):
         value = cockpit_actions.read(path)
         if value['id'] != identity or value['origin'] != name:
             raise ValueError('Integration origin changed')
-        repo, records = workers(name, value['workers'])
+        repo, records = workers(name, value['workers'], value['sessions'])
         if str(repo) != value['repo']:
             raise ValueError('Integration repository changed')
         current = heads(repo, records)
@@ -151,7 +158,7 @@ def verification_current(name, binding):
     if not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{32}', identity):
         raise ValueError('Verification requires an exact integration ID')
     value = cockpit_actions.read(directory(name) / (identity + '.json'))
-    repo, records = workers(name, value['workers'])
+    repo, records = workers(name, value['workers'], value['sessions'])
     return (value['origin'] == name and value['id'] == identity and value['worktree'] == binding.get('worktree')
             and value['commits'] == binding.get('commits') and heads(repo, records) == value['commits']
             and not value['conflict'] and not dirty(records)
@@ -168,7 +175,7 @@ def pending(api, name, selected=None):
             if value.get('plan_task') and any(cockpit_actions.worker(name, worker).get('finalized')
                                               for worker in value['workers']):
                 continue
-            repo, records = workers(name, value['workers'])
+            repo, records = workers(name, value['workers'], value['sessions'])
             current = heads(repo, records)
             changes = dirty(records)
             integration_dirty = git(value['worktree'], 'status', '--porcelain', '--untracked-files=all').stdout.strip()

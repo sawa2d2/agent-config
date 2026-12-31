@@ -122,11 +122,13 @@ def prepared(feature):
     association = plans.worker_association(str(root), task['branch'].removeprefix('refs/heads/'), task_id)
     if not association:
         raise ValueError('Auto integration requires an exact assigned Worker')
-    _, _, worker_id = association
+    _, _, worker_id, session = association
     origin = owner['origin']
 
     def eligible():
         worker = cockpit_actions.worker(origin, worker_id)
+        if worker.get('codex_session') != session:
+            raise ValueError('Worker session changed')
         import task_dag
         task_dag.gate(delegate_registry.read(plans.record(task_id, create=False)), cwd=Path.cwd())
         authorized = assignment(worker)
@@ -146,7 +148,7 @@ def prepared(feature):
             raise ValueError('Auto integration must run inside the exact owning Worker process')
         # Never bypass outstanding human decisions, permissions, or verification.
         actions = Path(origin + '.actions')
-        if any(action.get('status') == 'open' and action.get('worker') == worker_id
+        if any(cockpit_actions.open_for_worker(action, worker)
                for action in (cockpit_actions.read(p) for p in actions.glob('*.json'))):
             raise ValueError('Resolve the existing Worker Action Required before auto integration')
         progress = authorized[0].get('progress') or {}

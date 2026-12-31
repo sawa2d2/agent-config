@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
+from delegate_registry import branch_key
 import worker_log
 
 
@@ -148,9 +149,10 @@ class WorkerLog(unittest.TestCase):
             git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture', '--allow-empty')
             ledger = base / '.codex-tasks'
             ledger.mkdir()
-            task = 'a' * 32
+            task = branch_key(base, 'feat/log')
             path = ledger / (task + '.json')
-            path.write_text(json.dumps(dict(id=task, branch='feat/log', worktree=directory)))
+            path.write_text(json.dumps(dict(id=task, repo=directory, branch='feat/log', worktree=directory,
+                                           codex_session=dict(id='11111111-1111-1111-1111-111111111111', home=directory))))
             thread = '11111111-1111-1111-1111-111111111111'
             env = dict(os.environ, CODEX_THREAD_ID=thread, CODEX_HOME=directory)
             def cli(*args):
@@ -158,13 +160,17 @@ class WorkerLog(unittest.TestCase):
                                    capture_output=True, text=True)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 return p.stdout
-            cli('--report', task, 'running', '--summary', 'started')
+            cli('--report', 'feat/log', 'running', '--summary', 'started')
             self.assertEqual(json.loads(path.read_text())['codex_session'], dict(id=thread, home=directory))
             env['CODEX_THREAD_ID'] = '22222222-2222-2222-2222-222222222222'
-            cli('--report', task, 'running', '--summary', 'later report')
+            before = path.read_bytes()
+            rejected = subprocess.run([str(ROOT / 'bin/codex-delegate'), '--report', 'feat/log',
+                'running', '--summary', 'later report'], cwd=base, env=env, capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(path.read_bytes(), before)
             self.assertEqual(json.loads(path.read_text())['codex_session']['id'], thread)
             before = path.read_bytes()
-            self.assertIn('missing', '\n'.join(json.loads(cli('--log', task))))
+            self.assertIn('missing', '\n'.join(json.loads(cli('--log', 'feat/log'))))
             self.assertEqual(before, path.read_bytes())
 
 

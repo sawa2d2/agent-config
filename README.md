@@ -222,8 +222,7 @@ Repository edits alone do not install the skill or change user settings.
 
 ## Agent message board
 
-The existing cockpit origins and delegate task IDs are persistent routing
-identities (across turns and exact-session resume). Agents in one Plan workspace
+Cockpit origins and immutable assignment records preserve message routing (across turns and exact-session resume). Agents in one Plan workspace
 can address each other, search their shared message history, and discover tasks
 across repository scopes. The board stores messages in local SQLite at
 `$XDG_STATE_HOME/agent-config/agent-board.sqlite3` (default
@@ -232,7 +231,7 @@ is required. The task registry is a read-only view of the existing Plan ledger
 and DAG, not a separate source of execution authority.
 
 Use `agent-task board` with JSON stdin. The cockpit provides the exact origin;
-a Worker supplies its own delegate ID as `worker`. For example, substitute the
+a Worker supplies `"worker":{"repo":"/target/repo","branch":"fix/task"}`. For example, substitute the
 actual origin and recipient returned from `agents`:
 
 ```bash
@@ -240,14 +239,14 @@ agent-task board <<'JSON'
 {"op":"agents","origin":"/absolute/origin.json"}
 JSON
 agent-task board <<'JSON'
-{"op":"post","origin":"/absolute/origin.json","to":"worker:EXACT_ID","topic":"contract","body":"The interface is ready; inspect the linked task."}
+{"op":"post","origin":"/absolute/origin.json","to":{"repo":"/target/repo","branch":"fix/task"},"topic":"contract","body":"The interface is ready; inspect the linked task."}
 JSON
 ```
 
 Other operations: `inbox` (including delivery state), `search` (`query`),
 `tasks` (current progress, dependency and launchability), `ack` (message
 `id`), and `post` with optional `reply_to`. Each operation takes the origin
-and, for a Worker, its worker ID. IDs are scoped routing labels, not authentication
+and, for a Worker, its repository and branch. Routing labels are separate from authentication
 credentials; this is a local same-user coordination plane, not a security boundary.
 
 With `AGENT_CONFIG_AUTO_CONTINUE=1`, the existing Plan watcher resumes active
@@ -295,10 +294,10 @@ status; the created worktree is retained.
 ```bash
 codex-delegate -m gpt-6.1-sol feat/fix 'Fix the bug; run relevant checks and commit/push'
 codex-delegate --list
-codex-delegate --status TASK_ID
+codex-delegate --status BRANCH
 codex-delegate --repo '/path/to/target repo' -m gpt-6.1-sol feat/fix 'Fix the target repository'
 codex-delegate --repo '/path/to/target repo' --list
-codex-delegate --repo '/path/to/target repo' --status TASK_ID
+codex-delegate --repo '/path/to/target repo' --status BRANCH
 ```
 
 Use `--repo <path>` when the target repository is explicitly named; otherwise
@@ -374,7 +373,17 @@ This verifies process startup and prompt delivery, not task acceptance or
 completion. Review results in the printed pane. Branch-mode status reporting
 remains available as described below.
 
-Codex branch launch prints a unique task ID. `--list` returns stored JSON without contacting
+Codex branch launch prints the original repository and branch. Use that pair
+for status, reports, logs and retries. The assigned Codex process registers its
+session on first report. Opening another session in the same worktree cannot
+replace it. After branch deletion a new launch creates a distinct assignment.
+The current file is `.codex-tasks/git:<digest>.json`. The SHA-256 digest of
+`<original-root>:<branch>` keeps filenames short even for long Unicode names.
+It stays the same across assignments. Origin indexes and pane checks use the
+same address. Reports and human approvals are bound to the registered session.
+Reuse saves the previous record and spec under `.codex-tasks/history/`.
+Finish outstanding legacy launches with their original tooling before switching.
+Old ledger files remain in place for inspection without migration. `--list` returns stored JSON without contacting
 tmux; `--status` adds on-demand pane identity, worktree presence, current branch
 head and whether reported commits remain ancestors of that branch. Both reads
 are read-only, require no tmux installation, and work from any linked worktree.
@@ -387,13 +396,13 @@ git diff main...feat/fix
 
 The worker prompt includes concrete reporting instructions. From its assigned
 worktree and branch, the worker must explicitly run commands like these (replace
-TASK_ID and FULL_COMMIT_SHA with the launch ID and a full commit SHA):
+BRANCH and FULL_COMMIT_SHA with the assigned branch and a full commit SHA):
 
 ```bash
-codex-delegate --report TASK_ID running --summary 'Investigating the failure'
-codex-delegate --report TASK_ID needs-input --summary 'Need a decision about expected behavior'
-codex-delegate --report TASK_ID completed --summary 'Fixed the bug; no remaining work' --checks 'tests/run tests/test_example.sh: passed' --commit FULL_COMMIT_SHA
-codex-delegate --report TASK_ID failed --summary 'Dependency unavailable; implementation unfinished' --checks 'Test command failed: dependency missing'
+codex-delegate --report BRANCH running --summary 'Investigating the failure'
+codex-delegate --report BRANCH needs-input --summary 'Need a decision about expected behavior'
+codex-delegate --report BRANCH completed --summary 'Fixed the bug; no remaining work' --checks 'tests/run tests/test_example.sh: passed' --commit FULL_COMMIT_SHA
+codex-delegate --report BRANCH failed --summary 'Dependency unavailable; implementation unfinished' --checks 'Test command failed: dependency missing'
 ```
 
 Completed/failed reports require actual check commands/outcomes (or why checks
@@ -422,7 +431,7 @@ A tmux access denial is reported as inaccessible, never as proof of a missing pa
 
 Codex branch launch waits up to 90 seconds after submission for an explicit worker
 `running` or `completed` report. A `failed`/`needs-input` report, lost pane,
-inaccessible tmux, or timeout exits nonzero with the task ID and inspection advice.
+inaccessible tmux, or timeout exits nonzero with the branch and inspection advice.
 Launch state (`starting`, `sent`, `verified`, `failed`), worker report, and pane
 observation are independent. `sent` only confirms input submission; `verified`
 confirms the worker reported startup, not that its implementation is correct.

@@ -53,7 +53,9 @@ class PartialApproval(IntegrationFixture):
                 self.finalize()
             else:
                 self.submit('P' if i else f'P "{self.feature}"', self.feature if i else self.repo)
-                self.assertIn('exactly A', self.finish().stderr)
+                denied = self.finish()
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn('exactly A', denied.stdout + denied.stderr)
                 self.partial()
                 self.assertEqual(self.git('rev-parse', 'HEAD^2', cwd=self.feature),
                                  self.git('rev-parse', 'main'))

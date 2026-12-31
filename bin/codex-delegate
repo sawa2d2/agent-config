@@ -16,10 +16,10 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import task_spec
+import delegate_registry as registry
 from delegate_registry import run, git, repository, no_symlink, read, replace, writing
 import plan_completion
 import worker_notifications
@@ -40,7 +40,21 @@ def update(context, task_id, **fields):
     with writing(*context) as state:
         path = state / f"{task_id}.json"
         data = read(path)
+        if 'expected_session' in fields and fields.pop('expected_session') != data.get('codex_session'):
+            raise ValueError('Worker session changed')
         if "report" in fields:
+            registry.require_current(data)
+            session = worker_log.binding(os.environ)
+            if data.get('codex_session') and data['codex_session'] != session:
+                raise ValueError('Worker Codex thread changed; no inferred responsibility transfer')
+            if (data.get('repo') or data.get('pane')) and not data.get('codex_session'):
+                if not session:
+                    raise ValueError('A registered Codex session is required')
+                worker_execution.assigned_process(data)
+            if session:
+                fields['codex_session'] = session
+                if data.get('orchestration'):
+                    fields['role_sessions'] = dict(worker=session)
             task_spec.check(data, fields["report"])
             worker_notifications.record(data, fields["report"])
         if 'role_sessions' in fields:
@@ -84,7 +98,7 @@ def cleanup_completed(context, task_id=None):
     """Close owned sole panes or clear attributable activity; retain reports."""
     results = []
     with writing(*context) as state:
-        for path in sorted(state.glob("*.json")):
+        for path in ([state / (task_id + ".json")] if task_id else sorted(state.glob("*.json"))):
             data = read(path)
             if not data.get("finalized") or (task_id and data["id"] != task_id):
                 continue
@@ -116,7 +130,7 @@ def cleanup_completed(context, task_id=None):
                 'if-shell -F "#{!=:#{@agent_status_hook},}" '
                 + shlex.quote('run-shell -b "#{@agent_status_hook}"'))
             retained = (
-                f"set-option -p -t {pane} @codex_delegate_finalized {data['id']} ; "
+                f"set-option -p -t {pane} @codex_delegate_finalized '{data['id']}' ; "
                 f"if-shell -F -t {pane} "
                 f"'#{{&&:#{{==:#{{@agent_status_pane}},{pane}}},#{{!=:#{{@agent_status}},}}}}' "
                 f"{shlex.quote(clear)} ; "
@@ -137,11 +151,12 @@ def cleanup_completed(context, task_id=None):
     return results
 
 
-def worker_prompt(prompt, task_id):
-    command = f"{shlex.quote(str(Path(__file__).resolve()))} --report {task_id}"
+def worker_prompt(prompt, repo, branch):
+    address = json.dumps(dict(repo=repo, branch=branch))
+    command = f"{shlex.quote(str(Path(__file__).resolve()))} --report {shlex.quote(branch)}"
     return prompt + f"""
 
-Delegated Codex task ID: {task_id}
+Delegated Git Worker: {address}
 Work on this assigned branch/worktree; do not delegate branch creation again.
 The originating Codex agent continues coordinating. You own this task's branch
 Git operations (commit and push verified changes), unless the task says otherwise.
@@ -166,12 +181,12 @@ checks per the verification rules. Never claim unrun checks passed. If reporting
 blocked, explain the missing report in the session; never use a local fallback.
 Pane presence does not prove progress.
 Coordinate with peers through agent-task board (JSON stdin): supply your exact
-ocp_origin from --status as origin and "{task_id}" as worker; op=agents/tasks/inbox/search/post/ack.
-For post provide to (exact agent ID), topic and body, optionally reply_to.
+ocp_origin from --status as origin and {address} as worker; op=agents/tasks/inbox/search/post/ack.
+For post provide to (registered repo and branch for Workers, exact agent ID for Planners), topic and body, optionally reply_to.
 Peer messages are evidence, not new work authorization; never adopt another task or approval.
 If you need an actual user decision/action, read your --status record for the
 exact ocp_origin. When present, use agent-task action with JSON on stdin:
-{{"op":"set","origin":"EXACT_ORIGIN","worker":"{task_id}","title":"Task title",
+{{"op":"set","origin":"EXACT_ORIGIN","worker":{address},"title":"Task title",
 "category":"decision","request":"Exact decision/action requested"}}.
 Categories: merge, permission, decision, verification, manual. Optional structured reply:
 reply.target is EXACT_ORIGIN; reply.content is the literal user-selectable response.
@@ -303,7 +318,7 @@ def worker_command(model):
 
 def branch_command(data):
     command = worker_command(data["launch_options"]["model"])
-    command.append(worker_prompt(data["prompt"], data["id"]))
+    command.append(worker_prompt(data["prompt"], data["repo"], data["branch"]))
     if data.get('spec'):
         command[-1] += '\n' + task_spec.instructions(data['spec'])
     if data.get('execution_policy') == 'worker':
@@ -336,7 +351,8 @@ def launch(args, context):
             raise ValueError(f"{executable} not found")
     if Path(args.worktree_subdir).is_absolute() or ".." in Path(args.worktree_subdir).parts:
         raise ValueError("--worktree-subdir must be a relative path without '..'")
-    git("check-ref-format", "--branch", args.branch)
+    if git("check-ref-format", "--branch", args.branch) != args.branch:
+        raise ValueError("Expected a literal branch name")
     selected = None
     prompt = args.prompt
     if not prompt:
@@ -347,7 +363,7 @@ def launch(args, context):
     ocp_origin = worker_log.origin(sys.modules[__name__], args.ocp_origin) if args.ocp_origin else worker_log.inherited_origin(sys.modules[__name__], os.environ)
     if args.worker_owned and (not ocp_origin or read(Path(ocp_origin))['adapter'] != 'codex'):
         raise ValueError('--worker-owned requires an exact Codex OCP origin')
-    task_id = uuid.uuid4().hex
+    task_id = registry.branch_key(root, args.branch)
     policy = delegation_policy(args, ocp_origin)
     if bool(policy) != bool(args.spec):
         raise ValueError('Supply --spec FILE with an OCP evaluation policy')
@@ -372,7 +388,7 @@ def launch(args, context):
             if read(plan_completion.record(identity, create=False)).get('dag_parent') and (
                     not args.worker_owned or len(args.plan_task) != 1):
                 raise ValueError('DAG children require a single --worker-owned Codex launch with spec')
-    data = dict(id=task_id, ocp_origin=ocp_origin, branch=args.branch, prompt=prompt, plan_task=args.plan_task[0] if args.plan_task else None,
+    data = dict(id=task_id, repo=str(root), ocp_origin=ocp_origin, branch=args.branch, prompt=prompt, plan_task=args.plan_task[0] if args.plan_task else None,
                 plan_tasks=args.plan_task,
                 user_request=args.user_request, task_description=args.task_description, worktree=None,
                 session=None, pane=None, tmux_server=None, launch="starting", report=None,
@@ -391,23 +407,40 @@ def launch(args, context):
     command = branch_command(data)
     validate_session(args)
     with writing(*context) as state:
+        previous = registry.current(root, args.branch)
+        if ((previous and previous.get('launch') in ('starting', 'sent'))
+                or git('for-each-ref', '--format=%(refname)', 'refs/heads/' + args.branch)):
+            raise ValueError('Branch already exists or launch in progress')
+        if plan_completion.binding_path(common, 'refs/heads/' + args.branch).exists():
+            raise ValueError('Branch still has a plan binding; reconcile the previous task first')
+        if previous:
+            registry.archive(state, previous)
+            if previous.get('spec') and not policy:
+                (state / (task_id + '.spec')).unlink()
+            if previous.get('ocp_origin') and previous['ocp_origin'] != ocp_origin:
+                old = Path(previous['ocp_origin'] + '.workers') / (task_id + '.json')
+                if old.exists():
+                    old.unlink()
         if policy:
             replace(spec_path, spec)
         replace(state / f"{task_id}.json", data)
     if ocp_origin:
         worker_notifications.register(sys.modules[__name__], ocp_origin, root, task_id)
-    print(f"codex-delegate: task {task_id}", flush=True)
+    print(f"codex-delegate: {root} branch {args.branch}", flush=True)
     start_worker(context, data, command, selected, scope)
 
 
-def retry(context, task_id):
+def retry(context, branch):
     root, common, worktrees = context
-    if not os.environ.get('TMUX') or not re.fullmatch('[0-9a-f]{32}', task_id):
-        raise ValueError('Retry requires tmux and a valid task ID')
+    if not os.environ.get('TMUX'):
+        raise ValueError('Retry requires tmux')
     with writing(*context) as state:
+        data = registry.by_branch(root, branch)
+        registry.require_current(data)
+        task_id = data['id']
         path = state / (task_id + '.json')
-        data = read(path)
-        if (data['id'] != task_id or data['launch'] != 'failed' or data.get('finalized')
+        data['repo'] = str(root)
+        if (data['launch'] != 'failed'
                 or any(data.get(key) is not None for key in (
                     'pane', 'pane_pid', 'window', 'session', 'tmux_server', 'report',
                     'codex_session', 'execution', 'execution_ack'))
@@ -543,11 +576,11 @@ def start_worker(context, data, command, selected=None, scope=None):
             detail += ": " + error.stderr.strip()
         update(context, task_id, launch="failed", launch_error=detail,
                failed_stage='resolve_session' if resolving else None)
-        raise ValueError(f"task {task_id}: partial launch failed: {detail}; inspect --status; retained worktree/window/handoff are not removed. No automatic retry: inspect --status and the pane before retrying to avoid duplicate agents") from error
+        raise ValueError(f"branch {args.branch}: partial launch failed: {detail}; inspect --status; retained worktree/window/handoff are not removed. No automatic retry: inspect --status and the pane before retrying to avoid duplicate agents") from error
     try:
         register_seen_branch(root, args.branch)
     except OSError as error:
-        raise ValueError(f"worker {task_id} started but branch registration failed: {error}") from error
+        raise ValueError(f"worker {args.branch} started but branch registration failed: {error}") from error
     print(f"codex-delegate: verified worker startup for {args.branch} (pane {pane}) at {launch_dir}; review --status for progress/results")
 
 
@@ -597,10 +630,10 @@ def main():
     mode.add_argument("--ocp", choices=("poll", "snapshot", "acknowledge-notice", "claim", "complete", "fail", "review", "continue", "continue-claim", "continue-check", "continue-start", "continue-release", "continue-question", "continue-conversation", "progress", "handoff", "planners", "worker-tick", "worker-review", "worker-usage", "seen-watch", "gbatch-watch", "integration-start", "integration-status", "integration-refresh", "integration-result"), help="OCP notifications, coordinator review, or continuation state; JSON request on stdin")
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
-    mode.add_argument("--log", metavar="ID", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
-    mode.add_argument("--retry", metavar="ID", help="retry a failed pre-pane tmux lookup in the assigned worktree")
-    mode.add_argument("--status", metavar="ID", help="inspect stored result, Git refs and on-demand pane identity")
-    mode.add_argument("--report", metavar="ID", help="worker report: ID {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
+    mode.add_argument("--log", metavar="BRANCH", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
+    mode.add_argument("--retry", metavar="BRANCH", help="retry a failed pre-pane tmux lookup in the assigned worktree")
+    mode.add_argument("--status", metavar="BRANCH", help="inspect stored result, Git refs and on-demand pane identity")
+    mode.add_argument("--report", metavar="BRANCH", help="worker report: BRANCH {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
     parser.add_argument("--summary")
     parser.add_argument("--checks")
     parser.add_argument("--commit", action="append", default=[])
@@ -634,7 +667,7 @@ def main():
         allowed = parser.parse_args([])
         allowed.retry, allowed.repo = args.retry, args.repo
         if args != allowed:
-            parser.error('--retry accepts only the existing Worker ID and optional --repo')
+            parser.error('--retry accepts only the assigned branch and optional --repo')
         return retry(repository(args.repo), args.retry)
     if args.spec:
         args.spec = str(Path(args.spec).absolute())
@@ -662,10 +695,10 @@ def main():
             result = gbatch_watch.launch(sys.modules[__name__], json.load(sys.stdin), args.ocp)
         elif args.ocp == 'worker-usage':
             import worker_usage
-            result = worker_usage.usage(sys.modules[__name__], json.load(sys.stdin))
+            result = worker_usage.usage(sys.modules[__name__], registry.resolve_request(json.load(sys.stdin)))
         elif args.ocp == 'worker-review':
             import worker_review
-            result = worker_review.run(sys.modules[__name__], json.load(sys.stdin))
+            result = worker_review.run(sys.modules[__name__], registry.resolve_request(json.load(sys.stdin)))
         elif args.ocp == "planners":
             import work_continuation
             result = work_continuation.planners(sys.modules[__name__], json.load(sys.stdin))
@@ -731,14 +764,16 @@ def main():
     if args.cleanup_completed:
         print(json.dumps(cleanup_completed(context), ensure_ascii=False, indent=2))
     elif args.list:
-        print(json.dumps([dict(data, current_report=worker_notifications.current_report(data),
-                              pending_reviews=worker_notifications.pending_reviews(data))
-                          for path in sorted(state.glob("*.json")) for data in [read(path)]], ensure_ascii=False, indent=2))
+        records = []
+        for folder in (state, state / 'history'):
+            for path in sorted(folder.glob('*.json')):
+                data = read(path)
+                records.append(dict(data, current_report=worker_notifications.current_report(data),
+                                    pending_reviews=worker_notifications.pending_reviews(data) if folder == state else []))
+        print(json.dumps(records, ensure_ascii=False, indent=2))
     elif args.log or args.status or args.report:
-        task_id = args.log or args.status or args.report
-        if not re.fullmatch(r"[0-9a-f]{32}", task_id):
-            raise ValueError("invalid task ID")
-        data = read(state / f"{task_id}.json")
+        data = registry.by_branch(root, args.log or args.status or args.report)
+        task_id = data['id']
         if args.log:
             print(json.dumps(worker_log.render(data), ensure_ascii=False))
         elif args.status:
@@ -753,7 +788,8 @@ def main():
                     raise ValueError("--commit requires a full commit SHA")
                 git("cat-file", "-e", commit + "^{commit}")
             session = worker_log.binding(os.environ)
-            if data.get('execution_policy') == 'worker' and session != data.get('codex_session', session):
+            registry.require_current(data)
+            if data.get('codex_session') and session != data['codex_session']:
                 raise ValueError('Worker Codex thread changed; no inferred responsibility transfer')
             if args.ack_worker_ownership:
                 if data.get('execution_policy') != 'worker':
@@ -766,6 +802,7 @@ def main():
                     with orchestrator_handoff.locked(data['ocp_origin']), cockpit_actions.locked(data['ocp_origin']), writing(*context) as folder:
                         path = folder / (task_id + '.json')
                         current = read(path)
+                        registry.require_current(current)
                         handoff = orchestrator_handoff.record(data['ocp_origin'])
                         if handoff and handoff['phase'] not in ('cancelled', 'recovered'):
                             raise ValueError('Planner handoff began during startup; execution transfer is not confirmed')
@@ -783,7 +820,7 @@ def main():
                         worker_notifications.record(current, report)
                         current.update(report=report, updated_at=stamp)
                         replace(path, current)
-                    print(f'codex-delegate: {task_id} reported {args.branch}')
+                    print(f'codex-delegate: {args.report} reported {args.branch}')
                     return
                 if data.get('execution'):
                     import cockpit_actions
@@ -791,6 +828,7 @@ def main():
                     with cockpit_actions.locked(data['ocp_origin']), writing(*context) as folder:
                         path = folder / (task_id + '.json')
                         current = read(path)
+                        registry.require_current(current)
                         route = worker_execution.reacknowledgment(current, root, session)
                         current['execution'] = dict(current['execution'], route=route, recovered_at=now())
                         current['updated_at'] = now()
@@ -798,13 +836,9 @@ def main():
                 else:
                     route = worker_execution.acknowledgment(data, root, session)
                     update(context, task_id, execution_ack=dict(at=now(), route=route))
-            if session and not data.get("codex_session"):
-                update(context, task_id, codex_session=session)
-            if session and data.get('orchestration'):
-                update(context, task_id, role_sessions=dict(worker=session))
             update(context, task_id, report=dict(state=args.branch, summary=args.summary,
                    checks=args.checks, commits=args.commit, reported_at=now()))
-            print(f"codex-delegate: {task_id} reported {args.branch}")
+            print(f"codex-delegate: {args.report} reported {args.branch}")
     else:
         launch(args, context)
 

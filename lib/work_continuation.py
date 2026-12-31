@@ -4,6 +4,7 @@ import json
 import os
 import time
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -168,9 +169,9 @@ def worker_tick(api, request):
                                 recovery = 'agent-task complete ' + ids[0]
                             else:
                                 done = plans.done_path()
-                                archived = done.exists() and any(line.endswith(' <!-- agent-worker:' + worker_id + ' -->')
+                                archived = done.exists() and any(line.endswith(plans.worker_marker(worker))
                                     for line in done.read_text().splitlines())
-                                recovery = 'agent-task complete-worker ' + worker_id
+                                recovery = 'agent-task complete-worker ' + shlex.quote(worker['branch'])
                             results.append(dict(worker=worker_id, state='done' if archived else 'blocked',
                                 reason='Receipt and archive verified' if archived else
                                     'Merge succeeded; receipt-only archive recovery in ' + worker['execution']['route']['repo'] + ': ' + recovery))
@@ -182,7 +183,7 @@ def worker_tick(api, request):
                                 continue
                         handoff = (flight or {}).get('handoff')
                         actions = [api.read(p) for p in folder.glob('*.json')]
-                        if any(a.get('status') == 'open' and a.get('worker') == worker_id for a in actions):
+                        if any(cockpit_actions.open_for_worker(a, worker) for a in actions):
                             results.append(dict(worker=worker_id, state='waiting', reason='Open Action Required'))
                             continue
                         tasks, reconcile, task_revisions = [], [], {}

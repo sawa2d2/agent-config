@@ -9,9 +9,12 @@ import shutil
 import signal
 import time
 import unittest
+import sys
 import test_agent_task
 from test_agent_task import ROOT, PLUGIN
 
+sys.path.insert(0, str(ROOT / "lib"))
+from delegate_registry import branch_key
 
 class Notifications(unittest.TestCase):
     setUp = test_agent_task.Tasks.setUp
@@ -23,6 +26,7 @@ class Notifications(unittest.TestCase):
                               text=True, capture_output=True)
 
     def prepare(self):
+        self.env['TASK_WORKER'] = branch_key(self.repo, 'feat/worker')
         for args in (['config', 'user.name', 'Fixture'], ['config', 'user.email', 'fixture@example.invalid'],
                      ['checkout', '-qb', 'feat/worker'], ['commit', '--allow-empty', '-qm', 'fixture']):
             subprocess.run(['git', *args], cwd=self.repo, check=True, capture_output=True)
@@ -40,7 +44,7 @@ class Notifications(unittest.TestCase):
         (isolated/'config.toml').write_text('sandbox_mode = "read-only"\napproval_policy = "never"\n')
         (self.workspace/'AGENTS.md').write_text(
             'This is a disposable automated integration check. Only inspect the worker repository named in the notification. '
-            'For the notification run codex-delegate --repo PATH --status ID and git -C PATH show --format=%s --no-patch HEAD. '
+            'For the notification run codex-delegate --repo PATH --status BRANCH and git -C PATH show --format=%s --no-patch HEAD. '
             'Then reply with NEXT_ACTION_EVIDENCE, the observed commit subject, and one concrete next action based on evidence. '
             'Do not merge, archive, clean up, change files or contact anyone. Do not inspect other paths.\n')
         env = dict(self.env, CODEX_HOME=str(isolated), CODECOMPANION_RUNTIME=str(PLUGIN),
@@ -219,7 +223,7 @@ class Notifications(unittest.TestCase):
         registration = json.dumps(dict(repo=str(self.base / 'deleted'), id=worker))
         ref = refs / (worker + '.json')
         ref.write_text(registration)
-        live = 'b' * 32
+        live = self.env['TASK_WORKER']
         (refs / (live + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=live)))
         ledger = self.repo / '.codex-tasks'
         ledger.mkdir()
@@ -240,7 +244,8 @@ class Notifications(unittest.TestCase):
         text = ' '.join(part['text'] for part in prompts[0]['prompt'])
         self.assertIn(str(self.repo), text)
         self.assertIn('Inspect live target', text)
-        self.assertIn('Worker ' + live + ' [completed]', prompts[1]['prompt'][0]['text'])
+        self.assertIn('Worker feat/worker [completed]', prompts[1]['prompt'][0]['text'])
+        self.assertNotIn(live, prompts[1]['prompt'][0]['text'])
 
     def test_deleted_repository_is_skipped_only_in_discovery(self):
         origin = self.base / 'origin.json'
@@ -265,7 +270,7 @@ class Notifications(unittest.TestCase):
 
     def test_transition_and_delivery_errors(self):
         self.prepare()
-        worker = 'c' * 32
+        worker = self.env['TASK_WORKER']
         origin = self.base / 'origin.json'
         origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session='origin')))
         refs = Path(str(origin) + '.workers')
@@ -280,7 +285,7 @@ class Notifications(unittest.TestCase):
         self.assertIsNone(json.loads(snapshot.stdout)[0]['report'])
         self.assertNotIn('notifications', json.loads(path.read_text()))
         for state in ('completed', 'completed', 'running', 'needs-input', 'failed'):
-            result = self.cli('--report', worker, state, '--summary', state, '--checks', 'fixture')
+            result = self.cli('--report', 'feat/worker', state, '--summary', state, '--checks', 'fixture')
             self.assertEqual(result.returncode, 0, result.stderr)
         request = dict(origin=str(origin))
         snapshot = self.cli('--ocp', 'snapshot', request=request)
@@ -315,7 +320,7 @@ class Notifications(unittest.TestCase):
         self.assertEqual(json.loads(self.cli('--ocp', 'poll', request=request).stdout), [])
         snapshot = json.loads(self.cli('--ocp', 'snapshot', request=request).stdout)[0]
         self.assertEqual(snapshot['report']['state'], 'finalized')
-        status = json.loads(self.cli('--status', worker).stdout)
+        status = json.loads(self.cli('--status', 'feat/worker').stdout)
         self.assertEqual(status['report']['state'], 'failed')
         self.assertEqual(status['current_report']['state'], 'finalized')
         self.assertNotEqual(self.cli('--ocp', 'claim', request=dict(request, worker=worker, id=events[0]['id'])).returncode, 0)
@@ -329,7 +334,7 @@ class Notifications(unittest.TestCase):
         self.prepare()
         origin = self.base/'owner.json'
         origin.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session='owner')))
-        worker, event = 'c'*32, 'b'*32
+        worker, event = self.env['TASK_WORKER'], 'b'*32
         refs = Path(str(origin) + '.workers')
         refs.mkdir()
         (refs/(worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
@@ -358,7 +363,7 @@ class Notifications(unittest.TestCase):
         other = self.base/'other.json'
         other.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session='other')))
         self.assertNotEqual(self.cli('--ocp', 'progress', request=dict(origin=str(other), worker=worker, progress=progress)).returncode, 0)
-        self.assertEqual(self.cli('--report', worker, 'running', '--summary', 'Follow-up started').returncode, 0)
+        self.assertEqual(self.cli('--report', 'feat/worker', 'running', '--summary', 'Follow-up started').returncode, 0)
         self.assertNotIn('coordinator_progress', json.loads(path.read_text()))
         data = json.loads(path.read_text())
         data['finalized'] = dict(commit='f'*40)
@@ -370,7 +375,7 @@ class Notifications(unittest.TestCase):
         owner, coordinator = self.base/'old.json', self.base/'active.json'
         for path in (owner, coordinator):
             path.write_text(json.dumps(dict(workspace=str(self.workspace), adapter='bob', session=path.stem)))
-        worker = 'c' * 32
+        worker = self.env['TASK_WORKER']
         refs = Path(str(owner) + '.workers')
         refs.mkdir()
         (refs/(worker + '.json')).write_text(json.dumps(dict(repo=str(self.repo), id=worker)))
@@ -416,7 +421,7 @@ class Notifications(unittest.TestCase):
         self.assertNotIn('plan_task', data)
         self.assertEqual(len(json.loads(command('poll').stdout)), 2)  # no delivery acknowledgement/replay
         def report(summary):
-            result = self.cli('--report', worker, 'needs-input', '--summary', summary, '--checks', 'new evidence')
+            result = self.cli('--report', 'feat/worker', 'needs-input', '--summary', summary, '--checks', 'new evidence')
             self.assertEqual(result.returncode, 0, result.stderr)
         report('Revised follow-up')
         item = pending()[0]
@@ -457,7 +462,7 @@ class Notifications(unittest.TestCase):
         self.assertFalse(any(e['method'] == 'session/prompt' for e in events))
         for path in (self.repo/'.codex-tasks').glob('*.json'):
             record = json.loads(path.read_text())
-            number = int(record['id'], 16) % 100
+            number = int(record['branch'].split('-')[-1], 16) % 100
             if number == 1:
                 self.assertEqual(record['report']['state'], 'running')
             else:
@@ -484,7 +489,7 @@ class Notifications(unittest.TestCase):
             'base = pathlib.Path(os.environ["TASK_BASE"])\n' +
             '(base/"worker-ready").touch()\n' +
             'while not (base/"worker-release").exists(): time.sleep(0.02)\n' +
-            'subprocess.run(["codex-delegate", "--report", "' + 'a'*32 + '", "completed", '
+            'subprocess.run(["codex-delegate", "--report", "feat/worker", "completed", '
             '"--summary", "Independent worker completed offline", "--checks", "fixture"], '
             'cwd=os.environ["TASK_REPO"], check=True)\n' +
             '(base/"worker-completed").touch()\n')
@@ -633,9 +638,9 @@ class Notifications(unittest.TestCase):
         self.assertIn('Verified worker result', texts[2])
         self.assertTrue(all(r['params']['sessionId'] == 'previous' for r in prompts))
         self.assertEqual(nvim('delivered'), [])
-        worker = 'a' * 32
+        worker = self.env['TASK_WORKER']
         def report(state):
-            result = self.cli('--report', worker, state, '--summary', 'Offline report', '--checks', 'fixture')
+            result = self.cli('--report', 'feat/worker', state, '--summary', 'Offline report', '--checks', 'fixture')
             self.assertEqual(result.returncode, 0, result.stderr)
         report('completed')  # same state is an edit, not a new transition
         self.assertEqual(nvim('delivered'), [])

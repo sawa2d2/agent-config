@@ -36,7 +36,7 @@ if name == 'gwt-path':
         print('fixture worktree creation failed', file=sys.stderr)
         sys.exit(1)
     assert a[0] == '-b'
-    directory = base / 'worktrees with spaces' / a[1]
+    directory = base / os.environ.get('TEST_TREES', 'worktrees with spaces') / a[1]
     subprocess.run(['git', 'worktree', 'add', '-qb', a[1], str(directory)], check=True)
     print(directory)
 elif name == 'ps':
@@ -44,7 +44,7 @@ elif name == 'ps':
         subprocess.run(['/bin/ps', *a], check=True)
         sys.exit(0)
     print('100 1 bash bash')
-    pid = (base / 'worker.pid').read_text() if os.environ.get('OWNED') else '101'
+    pid = (base / 'worker.pid').read_text()
     print(pid + ' 100 codex codex')
 elif name == 'codex':
     if a == ['app-server']:
@@ -63,9 +63,10 @@ elif name == 'codex':
                     print(json.dumps({'id': 2, 'result': {'status': 'ok'}}), flush=True)
         sys.exit(0)
     (base / 'codex.args').write_text(json.dumps(a))
-    if os.environ.get('AUTO_REPORT') and not os.environ.get('NO_REPORT') and 'Delegated Codex task ID:' in a[-1]:
-        import re
-        task = re.search(r'Delegated Codex task ID: ([0-9a-f]{32})', a[-1]).group(1)
+    if os.environ.get('AUTO_REPORT') and not os.environ.get('NO_REPORT') and 'Delegated Git Worker:' in a[-1]:
+        task = json.loads(a[-1].split('Delegated Git Worker: ')[-1].splitlines()[0])['branch']
+        (base / 'worker.pid').write_text(str(os.getpid()))
+        os.environ['CODEX_THREAD_ID'] = str(uuid.uuid4())
         if os.environ.get('EXPECTED_PLAN_ID'):
             import hashlib
             common = Path(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True).strip())
@@ -155,19 +156,20 @@ def listing(cwd=primary):
     return json.loads(call('--list', cwd=cwd).stdout)
 
 def status(task, **kw):
-    return json.loads(call('--status', task['id'], **kw).stdout)
+    return json.loads(call('--status', task['branch'], **kw).stdout)
 
 def launch(branch, prompt='Task', *options, cwd=primary, **kw):
-    before = {t['id'] for t in listing(cwd)}
+    before = {t['created_at'] for t in listing(cwd) if 'created_at' in t}
     result = call(*options, branch, prompt, cwd=cwd, **kw)
     if kw.get('ok', True):
         assert 'launch input sent' in result.stdout and 'verified worker startup' in result.stdout
-    tasks = [t for t in listing(cwd) if t['id'] not in before]
+    tasks = [t for t in listing(cwd) if t.get('created_at') and t['created_at'] not in before]
     assert len(tasks) == 1
     return tasks[0]
 
 def report(task, state, *options, ok=True, cwd=None):
-    return call('--report', task['id'], state, *options, cwd=cwd or task['worktree'], ok=ok)
+    return call('--report', task['branch'], state, *options, cwd=cwd or task['worktree'], ok=ok,
+                extra=dict(CODEX_THREAD_ID=task['codex_session']['id']))
 
 git('init', '-qb', 'main')
 git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial', '--allow-empty')
@@ -190,7 +192,14 @@ run(backlog, 'select', note_id)
 note = Path(run(backlog, 'path').stdout.strip())
 seen = primary / '.seen-branches.txt'
 seen.write_bytes(b'feat/handoff-longer')
+# Normal branch operations must never parse unrelated or historical records.
+unrelated = primary / '.codex-tasks/unrelated.json'
+unrelated.parent.mkdir(exist_ok=True)
+unrelated.write_text('not JSON')
 call('feat/handoff')
+current = status(dict(branch='feat/handoff'))
+report(current, 'running', '--summary', 'Direct lookup')
+unrelated.unlink()
 assert seen.read_bytes() == b'feat/handoff-longer\nfeat/handoff\n'
 first = listing()[0]
 first_argv = json.loads((base / 'codex.args').read_text())
@@ -243,12 +252,13 @@ worker_text = arguments[-1]
 assert worker_text.startswith(prompt)
 assert second['spec'] in worker_text
 assert json.loads(Path(second['spec']).read_text())['requirements'] == json.loads(spec.read_text())
-assert '--report ' + second['id'] in worker_text
+assert '--report ' + shlex.quote(second['branch']) in worker_text
 report_line = next(line.strip() for line in worker_text.splitlines()
                    if ' running --summary ' in line)
 report_args = shlex.split(report_line)
-assert report_args[:4] == [cli, '--report', second['id'], 'running']
-run(*report_args[:4], '--summary', 'Reporting without installed PATH launcher', cwd=second['worktree'])
+assert report_args[:4] == [cli, '--report', second['branch'], 'running']
+run(*report_args[:4], '--summary', 'Reporting without installed PATH launcher', cwd=second['worktree'],
+    extra=dict(CODEX_THREAD_ID=second['codex_session']['id']))
 assert status(second)['report']['summary'] == 'Reporting without installed PATH launcher'
 assert 'do not ask for conversational confirmation again' in worker_text
 assert 'report any denial without bypassing it' in worker_text
@@ -335,7 +345,7 @@ assert failed['launch'] == 'failed' and failed['pane'] is None and Path(failed['
 for uncertain in (first, failed):
     path = primary / '.codex-tasks' / (uncertain['id'] + '.json')
     snapshot_before = path.read_bytes(), (base / 'tmux.log').read_bytes()
-    call('--retry', uncertain['id'], ok=False)
+    call('--retry', uncertain['branch'], ok=False)
     assert snapshot_before == (path.read_bytes(), (base / 'tmux.log').read_bytes())
 failed = launch('feat/fail-send', extra={'FAIL_TMUX': 'set-option'}, ok=False)
 assert failed['launch'] == 'failed' and failed['pane']
@@ -412,8 +422,8 @@ invalid_paths = ['', str(base / 'missing repo'), str(target / 'target-only'),
 tmux_before = (base / 'tmux.log').read_bytes()
 for path in invalid_paths:
     for operation in [('feat/invalid-repo', 'Task'), ('--list',),
-                      ('--status', second['id']),
-                      ('--report', second['id'], 'running', '--summary', 'invalid')]:
+                      ('--status', second['branch']),
+                      ('--report', second['branch'], 'running', '--summary', 'invalid')]:
         call('--repo', path, *operation, ok=False)
 call('--repo', ok=False)
 call('--repo=', 'feat/empty-repo', 'Task', ok=False)
@@ -438,22 +448,23 @@ assert target_note.is_file()
 assert (target / '.git/codex-delegate.lock').is_file()
 assert git('check-ignore', '.codex-tasks/test', cwd=target) == '.codex-tasks/test'
 assert json.loads(call('--repo', str(target), '--list').stdout) == listing(target)
-assert json.loads(call('--repo', str(target), '--status', selected['id']).stdout)['branch_head'] == target_head
-call('--status', selected['id'], ok=False)
-call('--repo', str(target), '--status', second['id'], ok=False)
+assert json.loads(call('--repo', str(target), '--status', selected['branch']).stdout)['branch_head'] == target_head
+call('--status', selected['branch'], ok=False)
+call('--repo', str(target), '--status', second['branch'], ok=False)
 
 # Reporting still validates the selected worker and branch, even from elsewhere.
 record = target / '.codex-tasks' / (selected['id'] + '.json')
 record_before = record.read_bytes()
-call('--repo', str(target), '--report', selected['id'], 'running', '--summary', 'wrong checkout', ok=False)
-call('--repo', second['worktree'], '--report', selected['id'], 'running', '--summary', 'wrong repo', ok=False)
+call('--repo', str(target), '--report', selected['branch'], 'running', '--summary', 'wrong checkout', ok=False)
+call('--repo', second['worktree'], '--report', selected['branch'], 'running', '--summary', 'wrong repo', ok=False)
 assert record.read_bytes() == record_before
 selected_nested = selected_worker / 'worker subdirectory'; selected_nested.mkdir()
-call('--repo', str(selected_nested), '--report', selected['id'], 'completed',
-     '--summary', 'selected worker', '--checks', 'fixture checks passed', '--commit', target_head, cwd=nonrepo)
+call('--repo', str(selected_nested), '--report', selected['branch'], 'completed',
+     '--summary', 'selected worker', '--checks', 'fixture checks passed', '--commit', target_head, cwd=nonrepo,
+     extra=dict(CODEX_THREAD_ID=selected['codex_session']['id']))
 assert status(selected, cwd=target)['reported_commits_on_branch'] == {target_head: True}
 git('switch', '-qc', 'feat/selected-wrong', cwd=selected_worker)
-call('--repo', str(selected_worker), '--report', selected['id'], 'running', '--summary', 'wrong branch', ok=False)
+call('--repo', str(selected_worker), '--report', selected['branch'], 'running', '--summary', 'wrong branch', ok=False)
 git('switch', '-q', selected['branch'], cwd=selected_worker)
 
 # Both option orders and model spellings retain literal option-like prompts.
@@ -587,7 +598,7 @@ for subdir in ('.', 'docs with spaces'):
         prepared = task_command('prepare', dict(request=request))
         identity = task_command('send', dict(request=request, reviewed=prepared, confirmed=True))['completion']['id']
         plan.write_text(plan.read_text().replace('- untouched', '- untouched <!-- agent-task:' + identity + ' -->'))
-    branch = 'feat/plan-root' if subdir == '.' else 'feat/plan-subdir'
+    branch = 'feat/plan-root' if subdir == '.' else 'retry/' + '日本語' * 10
     before = plan.read_bytes()
     legacy = subdir == '.'
     options = [] if legacy else ['-m', 'original-model', '--pane']
@@ -609,7 +620,7 @@ for subdir in ('.', 'docs with spaces'):
     plan_record = base / 'plan-state/agent-config/plan-tasks' / (identity + '.json')
     binding = Path(json.loads(plan_record.read_text())['binding'])
     preserved = {p: p.read_bytes() for p in (plan_record, binding, Path(original['spec']))}
-    retry = ['--repo', str(plan_repo), '--retry', failed['id']]
+    retry = ['--repo', str(plan_repo), '--retry', failed['branch']]
     extra = dict(EXPECTED_PLAN_ID=identity, OWNED='1', AGENT_CONFIG_ACP_WORKER_MODEL='codex:changed')
     if legacy:
         extra.update(TMUX_PANE='%88', CURRENT_SESSION='$1')
@@ -627,11 +638,14 @@ for subdir in ('.', 'docs with spaces'):
         call(*retry, cwd=cockpit, ok=False)
         assert snapshot_before == (ledger.read_bytes(), (base / 'tmux.log').read_bytes())
     ledger.write_text(json.dumps(original))
+    poison = ledger.parent / 'unrelated.json'
+    poison.write_text('not JSON')
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         attempts = list(pool.map(lambda _: subprocess.run([cli, *retry], cwd=cockpit, env=env | extra,
                                                           text=True, capture_output=True), range(2)))
     assert sorted(r.returncode for r in attempts) == [0, 1], attempts
     assert any('refusing retry' in r.stderr for r in attempts), attempts
+    poison.unlink()
     verified = ledger.read_bytes()
     call(*retry, cwd=cockpit, ok=False)
     assert ledger.read_bytes() == verified
@@ -697,5 +711,91 @@ workers = {w['branch']: w['id'] for w in listing(plan_repo) if w.get('plan_task'
 assert sorted(workers) == branches and len(set(workers.values())) == 3
 assert workers == {branch: member['worker'] for branch, member in members.items()}
 assert plan.read_bytes() == before
+# The path and HEAD can both repeat. Only the new registered session may report.
+# Git accepts this 94-byte branch. Escaping it as a basename exceeds NAME_MAX.
+branch = 'fix/' + '日本語' * 10
+options = ['--spec', str(spec), '--ocp-origin', str(ocp_origin), '--evaluation-owner', 'planner',
+           '--orchestration-reason', 'Planner compares evidence across workers']
+legacy = dict(id='f'*32, branch=branch, ocp_origin=str(ocp_origin), plan_task='e'*32,
+              plan_tasks=['e'*32], finalized=dict(kind='git-squash', commit=git('rev-parse', 'HEAD')),
+              report=None, worktree=None, launch='verified')
+legacy_path = primary / '.codex-tasks' / (legacy['id'] + '.json')
+legacy_path.write_text(json.dumps(legacy))
+import hashlib
+binding = primary / '.git' / ('plan-task-' + hashlib.sha256(('refs/heads/' + branch).encode()).hexdigest() + '.json')
+binding.write_text(json.dumps(dict(id=legacy['plan_task'])))
+call(*options, branch, 'Still bound', ok=False)
+assert json.loads(legacy_path.read_text()) == legacy
+binding.unlink()
+old = launch(branch, 'First assignment', *options)
+other = launch(branch, cwd=target, extra={'TEST_TREES': 'other trees'})
+assert status(other, cwd=target)['codex_session'] == other['codex_session']
+assert status(old)['codex_session'] != other['codex_session']
+call(*options, branch, 'Duplicate', ok=False)
+call('--status', old['id'], ok=False)
+env['AGENT_APPROVAL_DIR'] = str(base / 'test-approvals')
+tree = old['worktree']
+reply = dict(target=str(ocp_origin), worktree=tree, content=f'A "{tree}"')
+def action(task, ok=True, **fields):
+    result = subprocess.run([agent_task, 'action'], cwd=tree, text=True, capture_output=True,
+        env=dict(env, CODEX_THREAD_ID=task['codex_session']['id']),
+        input=json.dumps(dict(origin=str(ocp_origin), reply=reply, **fields)))
+    assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
+    if ok:
+        return json.loads(result.stdout)
+def approve():
+    subprocess.run([root / 'scripts/agent-approval-marker'], cwd=tree, env=env,
+                   input=json.dumps(dict(prompt='A', cwd=tree)), text=True, check=True)
+merge = dict(op='set', worker=dict(repo=str(primary), branch=branch), title='Merge',
+             category='merge', request='Approve assignment')
+action(old, ok=False, **dict(merge, worker=None))
+pending = action(old, **merge)
+approve()
+ledger = primary / '.codex-tasks' / (old['id'] + '.json')
+history = json.loads(ledger.read_text())
+sidecars = [Path(str(ocp_origin) + '.actions') / (prefix + old['id'])
+            for prefix in ('.continuations-', '.revision-')]
+for path in sidecars:
+    path.write_text(json.dumps(dict(session=old['codex_session'])))
+git('worktree', 'remove', '--force', tree)
+git('branch', '-D', branch)
+report(old, 'running', '--summary', 'Deleted', cwd=primary, ok=False)
+new = launch(branch, 'New assignment', *options)
+assert new['worktree'] == tree and old['codex_session'] != new['codex_session']
+assert json.loads(legacy_path.read_text()) == legacy
+assert old['id'] == new['id'] != other['id']
+assert not (Path(git('rev-parse', '--absolute-git-dir', cwd=tree)) / 'codex-assignment').exists()
+assert json.loads(ledger.read_text())['codex_session'] == new['codex_session']
+archived = next((ledger.parent / 'history').glob('*.json'))
+saved = json.loads(archived.read_text())
+assert dict(saved, spec=history['spec']) == history
+assert Path(saved['spec']).is_file()
+for path in sidecars:
+    assert not path.exists()
+    archived_sidecar = archived.parent / (path.name.removesuffix(old['id']) + archived.stem)
+    assert json.loads(archived_sidecar.read_text()) == dict(session=old['codex_session'])
+archived.write_text('not JSON')
+assert status(new)['codex_session'] == new['codex_session']
+report(old, 'running', '--summary', 'Stale session', ok=False)
+report(other, 'running', '--summary', 'Wrong repository', cwd=tree, ok=False)
+action(old, ok=False, **merge)
+action(new, op='claim', id=pending['id'], ok=False)
+fresh = action(new, **merge)
+assert action(new, op='claim', id=fresh['id'])['delivery'] == 'pending'
+report(new, 'running', '--summary', 'Current assignment')
+assert status(new)['report']['summary'] == 'Current assignment'
+assert status(other, cwd=target)['id'] == other['id']
+finish = fake / 'gfinish'
+finish.write_text('#!/bin/sh\ntouch "$TEST_ROOT/reached-gfinish"\nexit 42\n')
+finish.chmod(0o755)
+args = [agent_task, 'finish', '--worktree', tree, '-y', '-m', 'fixture']
+missing = run(*args, ok=False, extra={'AGENT_APPROVAL_DIR': ''})
+assert 'Missing approval directory' in missing.stdout + missing.stderr
+stale = run(*args, ok=False)
+assert 'different Worker assignment' in stale.stderr + stale.stdout, (stale.stderr, stale.stdout)
+assert not (base / 'reached-gfinish').exists()
+approve()
+run(*args, ok=False)
+assert (base / 'reached-gfinish').exists()
 print('PASS: Codex delegation launch, explicit repository selection, lifecycle, shared state and failures (fake agents/tmux)')
 PY
