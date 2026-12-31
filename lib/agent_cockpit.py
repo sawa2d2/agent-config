@@ -69,8 +69,9 @@ this wraps gfinish without changing its approval checks. Never archive at
 worker completion, verification, commit or push. %(git_description)s For Git
 work, use the repository root to create the worktree but start the worker at
 the corresponding relative subdirectory using --worktree-subdir. Never replace a subdirectory with
-the root. For directory work, use --cwd and do not create a branch/worktree or
-infer commit/push authorization. Maintain Action Required explicitly with `agent-task action` (JSON on stdin).
+the root. For directory work, use --cwd without creating a branch/worktree.
+Pass the routed git_authorization to the worker. Do not infer push authorization.
+Maintain Action Required explicitly with `agent-task action` (JSON on stdin).
 Before asking for user action, set an entry with op=set, the exact origin,
 title, category (merge/permission/decision/verification/manual), and request containing
 the exact decision or real verification/manual operation and expected result. Retain
@@ -293,7 +294,7 @@ def send(task, completion=None):
     intro = INTRO % dict(
         git_launch=(f"Only after authorization, use `{command} --cwd PATH PROMPT` with the exact routed path "
                     f"for temporary directory work on the existing checkout of {task['use']}. "
-                    "Tell the worker not to create or switch branches, create worktrees, commit, push or finalize. "
+                    "Tell the worker not to create or switch branches, create worktrees, push or finalize. "
                     "Git branch delegation instructions do not apply." if task.get('use') else
                     "For authorized Git delegation, use `bob-delegate` from the current plan workspace: "
                     "`bob-delegate --repo ROOT --worktree-subdir RELATIVE BRANCH PROMPT`. "

@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from agent_cockpit import directory, edit, route_existing, routing, send, workspace
+from delegate_startup import CHECKOUT_COMMIT
 import plan_completion
 import cockpit_actions
 from agent_target import Invalid, require, scopes, default_push, auto_merge, verification_cache
@@ -124,6 +125,11 @@ def prepare(request):
         require(not multi, "Select temporary directory work separately")
         path = checkout_directory(route, config["use"])
         route = dict(mode="directory", repo=None, subdir=None, use=config["use"])
+        git_authorization = CHECKOUT_COMMIT + " No delegated push."
+    elif route["mode"] == "worktree":
+        git_authorization = "Discuss first; verified assigned branch commit/push only when delegation is authorized"
+    else:
+        git_authorization = "No delegated commit or push"
     branch = config.get("branch")
     if branch is not None:
         require(route["mode"] == "worktree", "branch requires non-ignored Git work")
@@ -132,8 +138,7 @@ def prepare(request):
                 completion=None if kind == "improve" else plan_completion.selection(request, workspace(), fenced_lines),
                 **route, source=request.get("source", "[unsaved buffer]"),
                 start=start, end=end, kind=kind,
-                git_authorization="Discuss first; verified assigned branch commit/push only when delegation is authorized"
-                if route["mode"] == "worktree" else "No delegated commit or push")
+                git_authorization=git_authorization)
 
     # A confirmed saved plan selection is the only source of automatic merge authority.
     # Multi-target and directory launches retain manual finalization.

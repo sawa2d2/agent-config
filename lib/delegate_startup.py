@@ -40,10 +40,17 @@ def worker_model(agent, explicit):
     return model if selected == agent else None
 
 
+CHECKOUT_COMMIT = (
+    "For authorized implementation, the worker may commit the verified assigned change on the "
+    "checked-out development branch without separate commit permission. "
+    "This grants no commit authority on the default branch or for read-only investigations or reviews."
+)
+
+
 def directory_prompt(prompt):
     return ("Directory delegation: work directly in the existing working directory. "
             "No branch/worktree is assigned; do not create one for this delegation. "
-            "Git commits/pushes require authorization in the task.\n\n" + prompt)
+            f"{CHECKOUT_COMMIT} Git pushes require authorization in the task.\n\n" + prompt)
 
 
 def launcher(agent):

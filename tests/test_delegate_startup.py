@@ -17,6 +17,15 @@ spec.loader.exec_module(startup)
 
 
 class StartupTests(unittest.TestCase):
+    def test_directory_git_authorization(self):
+        prompt = startup.directory_prompt('Implement change')
+        self.assertIn('authorized implementation', prompt)
+        self.assertIn('verified assigned change on the checked-out development branch', prompt)
+        self.assertIn('without separate commit permission', prompt)
+        self.assertIn('default branch', prompt)
+        self.assertIn('read-only investigations or reviews', prompt)
+        self.assertIn('Git pushes require authorization in the task.', prompt)
+
     def test_launch_argv_in_real_login_shell(self):
         if not shutil.which('tmux') or not shutil.which('blesh-share'):
             self.skipTest('tmux and ble.sh required')

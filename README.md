@@ -341,7 +341,11 @@ codex-delegate -m gpt-6.1-sol --cwd '/path/to/existing directory' --pane 'Task p
 location outside Git. Relative paths resolve from the caller. A nonempty prompt
 is required; no branch/worktree is created, no handoff note is moved, and no Git
 metadata or exclusions are written. Worker instructions say to work directly
-there without creating a branch/worktree; they do not delegate commits/pushes.
+there without creating a branch/worktree. For authorized implementation, the
+worker may commit the verified assigned change on the checked-out development
+branch without separate commit permission. This grants no commit authority on
+the default branch or for read-only investigations or reviews. Direct `--cwd`
+pushes require task authorization. The Planner's `use:` route forbids pushes.
 Task-specific instructions and permissions still apply. This is a generic launch
 facility: company-specific procedures, data and skills belong outside this repo.
 

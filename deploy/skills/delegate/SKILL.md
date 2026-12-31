@@ -23,7 +23,11 @@ shared task as described in the procedure. If neither a task nor an authorized
 selection is available, ask what to delegate instead of inventing work.
 
 For an existing directory, use `--cwd` with an explicit prompt; do not create
-a branch/worktree or grant commit/push authority in directory mode. Use
+a branch/worktree. For authorized implementation, the worker may commit the
+verified assigned change on the checked-out development branch without
+separate commit permission. This grants no commit authority on the default
+branch or for read-only investigations or reviews. Direct `--cwd` pushes
+require task authorization. The Planner’s `use:` route forbids pushes. Use
 `--pane` only when requested. Follow the procedure's model selection and
 target-repository rules. Quote paths and prompts as shell arguments; do not
 evaluate user text as shell code.

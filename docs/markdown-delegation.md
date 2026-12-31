@@ -411,9 +411,12 @@ Check the links in the draft.
 
 The preview shows the checked-out branch and the resolved `docs` directory
 in that repository's `feat/review` worktree. After authorization the Planner
-uses directory delegation (`--cwd`) there. This grants no branch creation,
-switching, commit, push or finalization authority. Select one such scope at
-a time. Combining `branch` and `use`, missing or ambiguous checkouts, and
+uses directory delegation (`--cwd`) there. For authorized implementation, the
+worker may commit the verified assigned change on that checked-out development
+branch without separate commit permission. This grants no commit authority on
+the default branch or for read-only investigations or reviews. The worker must
+not create or switch branches, create worktrees, push or finalize. Select one
+such scope at a time. Combining `branch` and `use`, missing or ambiguous checkouts, and
 missing target directories fail before delegation.
 
 Unknown fields, including `session`, `repo`, `cwd`, and `mode`, are rejected.

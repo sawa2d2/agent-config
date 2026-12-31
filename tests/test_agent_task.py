@@ -132,6 +132,16 @@ sys.exit(1)
                                    env=self.env, check=True, timeout=5)
                     self.assertEqual(tmux('display-message', '-p', '-t', worker_pane, '#{session_id}'), expected)
 
+    def test_branch_git_authorization(self):
+        task = self.good(self.request())
+        self.assertIn('verified assigned branch commit/push', task['git_authorization'])
+        delegate = runpy.run_path(str(ROOT / 'bin/codex-delegate'))
+        prompt = delegate['worker_prompt']('Implement change', 'task')
+        self.assertIn('commit and push verified changes', prompt)
+        self.assertIn('Never commit to the default branch', prompt)
+        ignored = self.good(self.request([f'path: {self.repo}/scratch']))
+        self.assertEqual(ignored['git_authorization'], 'No delegated commit or push')
+
     def test_use_checked_out_worktree(self):
         def git(*args):
             return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True)
@@ -155,7 +165,12 @@ sys.exit(1)
         self.assertEqual(sent['plan_targets'], [])
         self.assertIn('codex-delegate --cwd', sent['content'])
         route = json.loads(sent['content'].split('Routing (keep the specified working directory):\n')[1].splitlines()[0])
-        self.assertEqual(route['git_authorization'], 'No delegated commit or push')
+        self.assertIn('checked-out development branch', route['git_authorization'])
+        self.assertIn('No delegated push', route['git_authorization'])
+        self.assertIn('Pass the routed git_authorization to the worker', sent['content'])
+        self.assertIn('without separate commit permission', route['git_authorization'])
+        self.assertIn('create worktrees, push or finalize', sent['content'])
+        self.assertNotIn('infer commit/push authorization', sent['content'])
         self.assertEqual(route['mode'], 'directory')
 
         # Stand in for the authorizing Planner and the worker process.
