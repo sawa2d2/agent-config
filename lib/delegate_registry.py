@@ -57,7 +57,8 @@ def replace(path, data):
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        if data.get('finalized') and data.get('ocp_origin'):
+        if data.get('ocp_origin') and (data.get('finalized') or (
+                path.exists() and read(path).get('codex_session') != data.get('codex_session'))):
             from cockpit_actions import badge_change
             with badge_change(data['ocp_origin']):
                 os.replace(temporary, path)

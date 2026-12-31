@@ -136,6 +136,41 @@ sys.addaudithook(audit)
         self.action(origin, op='resolve', id=item['id'], resolution='Handled')
         self.assert_status('● 1\n')
 
+    def test_worker_session_change_and_stale_saved_count(self):
+        workspace = self.base / 'cockpit-workspace'
+        workspace.mkdir()
+        origin = self.add_origin(workspace, 'planner')
+        worker = 'a' * 32
+        ref = Path(str(origin) + '.workers') / (worker + '.json')
+        ref.parent.mkdir()
+        ref.write_text(json.dumps(dict(id=worker, repo=str(self.base))))
+        path = self.base / '.codex-tasks' / ref.name
+        path.parent.mkdir()
+        task = dict(id=worker, ocp_origin=str(origin), codex_session={'id': 'first'})
+        delegate_registry.replace(path, task)
+        for number in range(4):
+            self.add_action(origin, number)
+        for number in range(4, 10):
+            self.add_action(origin, number, worker=worker, worker_session=task['codex_session'])
+
+        def check_counts(expected):
+            output = subprocess.check_output(
+                [sys.executable, ROOT/'bin/agent-task', 'action-web', '--workspace', workspace],
+                input=json.dumps(dict(op='list')), env=self.env, text=True)
+            self.assertEqual(len(json.loads(output)['items']), expected)
+            self.assert_status(f'● {expected}\n')
+
+        check_counts(10)
+        delegate_registry.replace(path, dict(task, codex_session={'id': 'second'}))
+        with self.subTest('session change'):
+            check_counts(4)
+        with self.subTest('previously saved count'):
+            for badge in self.origins.glob('.badge-*'):
+                badge.unlink()
+            old = self.origins / ('.badge-' + hashlib.sha256(str(workspace).encode()).hexdigest())
+            old.write_text(json.dumps({origin.name: 10}))
+            check_counts(4)
+
     def test_empty_then_worker_finalized(self):
         origin = self.add_origin(self.base/'cockpit-workspace', 'worker')
         self.assert_status('')

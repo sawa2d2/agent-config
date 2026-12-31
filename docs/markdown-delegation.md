@@ -1009,7 +1009,9 @@ to colon-separated absolute paths, for example
 `AGENT_CONFIG_ACTIONS_WORKSPACES=/work/a:/work/b`. Each workspace counts once,
 including durable entries and live prompts from its connected cockpit.
 The first badge read imports existing actions once per workspace. Subsequent
-reads use saved counts updated by action writes and Worker finalization.
+reads use saved counts updated by action writes, Worker session changes and
+Worker finalization. The first read after this upgrade rebuilds counts saved
+before session changes triggered updates.
 The editor publishes native prompt counts while it owns the cockpit lock.
 Restart an already running editor after upgrading to enable prompt publication.
 An unset or empty list, or a total count of zero, produces no output.

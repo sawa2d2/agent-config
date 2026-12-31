@@ -144,8 +144,13 @@ def badge_lock(origins):
         os.close(fd)
 
 
+def badge_path(origins, workspace):
+    # Reimport counts saved before Worker session changes refreshed the badge.
+    return origins / ('.badge-v2-' + workspace_key(workspace))
+
+
 def badge_count(origins, workspace):
-    path = origins / ('.badge-' + workspace_key(workspace))
+    path = badge_path(origins, workspace)
     try:
         return sum(read(path).values())
     except FileNotFoundError:
@@ -171,7 +176,7 @@ def badge_change(name):
         return
     origin_path = Path(name)
     with badge_lock(origin_path.parent):
-        path = origin_path.parent / ('.badge-' + workspace_key(read(origin_path)['workspace']))
+        path = badge_path(origin_path.parent, read(origin_path)['workspace'])
         if not path.exists():
             yield
             return
