@@ -891,7 +891,17 @@ text is sent; candidates are not executable registered replies.
 Omit them when free text is appropriate; Enter still offers **Other (describe)**
 and **Cancel**. Omitting them on update removes old choices.
 Decide, Verify and Manual never auto-submit legacy structured replies. Omit `reply`
-for Manual; describe the operation and expected result in `request`.
+for Manual. Use existing continuation if the agent can resume work.
+Every Manual registration or update requires three nonblank strings. Give the
+human-only operation in `request`, why progress depends on a person in
+`human_reason`, and the observable result in `expected`.
+
+By default the Manual remains until explicitly closed. To withdraw it when
+one specific plan task is archived, include `expire_on_archive` with that exact
+32-character lowercase hexadecimal task ID on each set. No task is inferred.
+Lists and badges derive withdrawal from the matching completed record without
+a model call or changes to the original action file. A merge receipt alone
+does not count. Existing Manuals without this field keep their previous lifecycle.
 
 In ordinary Planner chat, `agent-task action` accepts `{"op":"context"}` on stdin.
 It returns the current conversation's exact origin and open actions, including when
@@ -925,7 +935,7 @@ origin first on resumption to recover IDs and avoid duplicate requests:
 printf '%s\n' '{"op":"list","origin":"/exact/origin.json"}' | agent-task action
 printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Export behavior","category":"decision","request":"Choose CSV or JSON as the default export.","candidates":["CSV","JSON"]}' | agent-task action
 printf '%s\n' '{"op":"set","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","title":"Export behavior","category":"decision","request":"Choose JSON only, or both formats."}' | agent-task action
-printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Save prepared plan","category":"manual","request":"Save the prepared plan buffer with :write; expect no modified marker, then report the result."}' | agent-task action
+printf '%s\n' '{"op":"set","origin":"/exact/origin.json","title":"Save prepared plan","category":"manual","request":"Save the prepared plan buffer with :write","human_reason":"Only your editor has the unsaved changes","expected":"The modified marker disappears."}' | agent-task action
 printf '%s\n' '{"op":"resolve","origin":"/exact/origin.json","id":"RETURNED_ACTION_ID","resolution":"Handled the user decision: support both formats."}' | agent-task action
 ```
 

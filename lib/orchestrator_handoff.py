@@ -102,7 +102,7 @@ def workers(api, scope):
 def open_actions(api, scope):
     result = []
     for path in Path(scope['origin'] + '.actions').glob('*.json'):
-        action = api.read(path)
+        action = files.read_action(path)
         if action['origin'] != scope['origin']:
             raise ValueError('Action origin association changed')
         if action['status'] == 'open':
@@ -316,7 +316,7 @@ def command(api, request):
             if lease:
                 return dict(eligible=False)
             for path in Path(origin + '.actions').glob('*.json'):
-                action = api.read(path)
+                action = files.read_action(path)
                 if action['origin'] != origin:
                     raise ValueError('Action origin association changed')
                 if action['status'] == 'open':

@@ -182,7 +182,7 @@ def worker_tick(api, request):
                                 results.append(dict(worker=worker_id, state='waiting', reason='Send in flight or uncertain; no replay'))
                                 continue
                         handoff = (flight or {}).get('handoff')
-                        actions = [api.read(p) for p in folder.glob('*.json')]
+                        actions = [cockpit_actions.read_action(p) for p in folder.glob('*.json')]
                         if any(cockpit_actions.open_for_worker(a, worker) for a in actions):
                             results.append(dict(worker=worker_id, state='waiting', reason='Open Action Required'))
                             continue
@@ -587,7 +587,7 @@ def snapshot(api, name, selected=None, selected_plans=None, selected_questions=N
     closure_pending = False
     for path in sorted(Path(name + '.actions').glob('*.json')):
         try:
-            item = api.read(path)
+            item = cockpit_actions.read_action(path)
             if item['origin'] != name:
                 raise ValueError('Action origin association changed')
             if item['status'] == 'open':

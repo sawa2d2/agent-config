@@ -414,7 +414,7 @@ class Continuation(unittest.TestCase):
         self.assertEqual(len(self.call()['items']), 2)
         Path(str(self.origin)+'.actions', 'e'*32+'.json').unlink()
         action = api.command(dict(op='set', origin=str(self.origin), title='Missing original evidence',
-            category='manual', request='Provide the original conversation containing this task authorization'))
+            category='manual', request='Provide the original conversation containing this task authorization', human_reason='History is private', expected='Authorization available'))
         plan_progress.set_progress(dict(id=identity, state='blocked', actor='user', summary='Original evidence needed',
             origin=str(self.origin), actions=[action['id']]))
         self.assertEqual(len(self.call()['items']), 1, 'concrete action stops repeated inspection')

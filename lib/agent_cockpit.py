@@ -74,8 +74,12 @@ Pass the routed git_authorization to the worker. Do not infer push authorization
 Maintain Action Required explicitly with `agent-task action` (JSON on stdin).
 Before asking for user action, set an entry with op=set, the exact origin,
 title, category (merge/permission/decision/verification/manual), and request containing
-the exact decision or real verification/manual operation and expected result. Retain
-the returned id; set with that id updates it. Include "worker":{"repo":"/target/repo","branch":"fix/task"} only when
+the exact decision or real verification operation and expected result.
+Use existing continuation when the agent can resume work. For Manual, set request to the
+exact human-only operation, human_reason to why progress requires the human, and
+expected to the observable result. Only set expire_on_archive to the exact plan
+task ID when its archival should withdraw this Manual. Otherwise close explicitly.
+Retain the returned id; set with that id updates it. Include "worker":{"repo":"/target/repo","branch":"fix/task"} only when
 explicitly associated; pre-delegation discussions need no worker or plan ID.
 After handling the response for that item, resolve with op=resolve, origin, id,
 and resolution. Unrelated input, worker completion, or navigation never resolves

@@ -194,9 +194,12 @@ Merge content consists of literal A and a quoted exact absolute worktree path,
 also stored in reply.worktree. Permission content identifies reply.task. Decisions
 show actual choices; verification names actual checks/results, never blanket approval.
 Complete executable preparation, changes and verification within existing authorization
-first. Reserve permission for genuinely additional authorization. Manual describes only
-remaining human-only operations and expected results (saving a plan buffer or restarting
-UI only when necessary); Enter focuses the owning composer without executing commands
+first. Reserve permission for genuinely additional authorization.
+Use existing continuation when the agent can resume work. For Manual, set request to the
+exact human-only operation, human_reason to why progress requires the human, and
+expected to the observable result. Only set expire_on_archive to the exact plan
+task ID when its archival should withdraw this Manual. Otherwise close explicitly.
+Manual Enter focuses the owning composer without executing commands
 or submitting fabricated replies.
 Omit reply when the user must provide an answer; never infer it from prose or
 simulate the human reply key via claim/sent. Sending never resolves an action.

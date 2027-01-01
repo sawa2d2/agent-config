@@ -542,7 +542,7 @@ return function(chat, native_notify)
   chat._cockpit.queue = {}
   hold_enqueue = false
   local evidence_action = vim.system({ 'agent-task', 'action' }, { text = true,
-    stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Original task evidence', category = 'manual',
+    stdin = vim.json.encode({ op = 'set', origin = origin, title = 'Original task evidence', category = 'manual', human_reason = 'History is private', expected = 'Authorization available',
       request = 'Provide the original authorization conversation for this exact task' }) }):wait()
   assert(evidence_action.code == 0, evidence_action.stderr)
   local evidence_id = vim.json.decode(evidence_action.stdout).id

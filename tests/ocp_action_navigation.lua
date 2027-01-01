@@ -44,7 +44,7 @@ return function(owner, module, keys, wait)
     })
     local title = role .. ' associated request'
     local item = vim.json.decode(run({ 'agent-task', 'action' }, vim.json.encode({
-      op = 'set', origin = origin, worker = id, title = title, request = 'Inspect the change', category = 'manual',
+      op = 'set', origin = origin, worker = id, title = title, request = 'Inspect the change', category = 'manual', human_reason = 'Private device', expected = 'Visible',
     })))
     local path = origin .. '.actions/' .. item.id .. '.json'
     local record = vim.fn.readfile(path)
@@ -67,7 +67,7 @@ return function(owner, module, keys, wait)
     local header = api.nvim_buf_get_lines(buffer, row - 2, row - 1, false)[1]
     assert(header:sub(1, 2) == role .. ' ', header)
     local hint = role == 'W' and 'Space: open Worker window' or 'Space: open Planner tab'
-    assert(api.nvim_buf_get_lines(buffer, row + 1, row + 2, false)[1]:find(hint, 1, true))
+    assert(api.nvim_buf_get_lines(buffer, row + 3, row + 4, false)[1]:find(hint, 1, true))
     assert(vim.deep_equal(record, vim.fn.readfile(path)))
     -- Invoke the external popup API while a different tmux pane and chat are active.
     api.nvim_set_current_win(other.ui.winnr)
@@ -96,12 +96,14 @@ return function(owner, module, keys, wait)
         run({ 'agent-task', 'action' }, vim.json.encode({
           op = 'set', origin = origin, worker = id, id = item.id, title = title,
           request = category, category = category, candidates = candidates,
+          human_reason = 'Private device', expected = 'Visible',
         }))
         wait(function()
           local lines = api.nvim_buf_get_lines(buffer, 0, -1, false)
           for i, line in ipairs(lines) do
             if line == title and lines[i + 1] == category then
-              assert(lines[i + 2]:find(guidance, 1, true) and lines[i + 2]:find(hint, 1, true), lines[i + 2])
+              local help = lines[i + (category == 'manual' and 4 or 2)]
+              assert(help:find(guidance, 1, true) and help:find(hint, 1, true), help)
               api.nvim_win_set_cursor(window, { i, 0 })
               return true
             end

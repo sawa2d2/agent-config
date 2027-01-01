@@ -92,6 +92,55 @@ class Status(unittest.TestCase):
         return json.loads(subprocess.check_output([sys.executable, ROOT/'bin/agent-task', 'action'],
             input=json.dumps(dict(request, origin=str(origin))), env=env, text=True))
 
+    def test_manual_registration(self):
+        origin = self.add_origin(self.base / 'cockpit-workspace', 'manual')
+        fields = dict(op='set', origin=str(origin), title='Save', category='manual',
+                      request='Save plan.md', human_reason='Only your editor owns the draft',
+                      expected='The saved plan contains the edits')
+        for key in ('request', 'human_reason', 'expected', 'expire_on_archive'):
+            with self.subTest(key=key):
+                result = subprocess.run([sys.executable, ROOT/'bin/agent-task', 'action'],
+                    input=json.dumps(dict(fields, **{key: ' '})), env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(key, result.stdout)
+        self.assert_status('')
+
+    def test_manual_archive(self):
+        workspace = self.base / 'cockpit-workspace'
+        workspace.mkdir()
+        subprocess.run(['git', 'init', '-q', workspace], check=True)
+        origin = self.add_origin(workspace, 'manual')
+        tasks = self.state / 'agent-config/plan-tasks'
+        tasks.mkdir(parents=True)
+        plan, done = workspace/'plan.md', workspace/'done.md'
+        first, second = 'a'*32, 'b'*32
+        plan.write_text(''.join(f'- Task <!-- agent-task:{key} -->\n' for key in (first, second)))
+        for key in (first, second):
+            (tasks/(key+'.json')).write_text(json.dumps(dict(id=key, source=str(plan), done=str(done),
+                merged=True, receipt='fixture', binding=str(workspace/'binding'), repo=str(workspace))))
+        def register(**extra):
+            return self.action(origin, op='set', title='Save', category='manual', request='Save plan.md',
+                               human_reason='Only your editor owns the draft', expected='Edits saved', **extra)
+        matching = register(expire_on_archive=first)
+        other = register(expire_on_archive=second)
+        explicit = register()
+        self.assert_status('● 3\n')
+        folder = Path(str(origin) + '.actions')
+        before = {path: path.read_bytes() for path in folder.glob('*.json')}
+        subprocess.run([sys.executable, ROOT/'bin/agent-task', 'complete', first],
+                       env=dict(self.env, PATH=os.environ['PATH']), cwd=workspace, check=True)
+        self.assertIn(first, done.read_text())
+        self.assertNotIn(first, plan.read_text())
+        with self.subTest('warm badge'):
+            self.assert_status('● 2\n')
+        remaining = self.action(origin, op='list')
+        self.assertEqual({row['id'] for row in remaining}, {other['id'], explicit['id']})
+        self.assertEqual({path: path.read_bytes() for path in folder.glob('*.json')}, before)
+        self.assertIn('Only your editor', matching['request'])
+        self.assertIn('Edits saved', matching['request'])
+        self.action(origin, op='resolve', id=explicit['id'], resolution='Saved')
+        self.assert_status('● 1\n')
+
     def test_existing_workspace_and_changes_need_no_history_or_rpc_on_redisplay(self):
         workspace = self.base / 'cockpit-workspace'
         origin = self.add_origin(workspace, 'existing')

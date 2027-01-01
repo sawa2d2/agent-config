@@ -33,6 +33,24 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def archived(task_id):
+    import plan_completion
+    try:
+        task = read(plan_completion.record(task_id, create=False))
+    except FileNotFoundError:
+        return False
+    return task.get('id') == task_id and task.get('completed') is True
+
+
+def read_action(path):
+    item = read(path)
+    # Derive withdrawal from the durable archive, including after a restart.
+    if (item.get('status') == 'open' and item.get('category') == 'manual'
+            and item.get('expire_on_archive') and archived(item['expire_on_archive'])):
+        item.update(status='resolved', resolution='Withdrawn on archival of ' + item['expire_on_archive'])
+    return item
+
+
 def validate_approval_reply(category, reply, assigned):
     if category == 'permission':
         if re.fullmatch(r' {0,3}A(?: "(/[^"\r\n]*)")?[ \t]*\n?', reply['content']):
@@ -107,7 +125,7 @@ def open_for_worker(item, task):
 
 def open_actions(name):
     for entry in sorted(Path(name + '.actions').glob('*.json')):
-        item = read(entry)
+        item = read_action(entry)
         if item['origin'] != name:
             raise ValueError('Action origin association changed')
         if item['status'] != 'open':
@@ -126,7 +144,11 @@ def workspace_key(workspace):
 
 
 def count_origin(counts, path):
-    count = sum(visible(item) for _, item in open_actions(str(path)))
+    count = {}
+    for _, item in open_actions(str(path)):
+        if visible(item):
+            key = item.get('expire_on_archive', '')
+            count[key] = count.get(key, 0) + 1
     if count:
         counts[path.name] = count
     else:
@@ -145,20 +167,25 @@ def badge_lock(origins):
 
 
 def badge_path(origins, workspace):
-    # Reimport counts saved before Worker session changes refreshed the badge.
-    return origins / ('.badge-v2-' + workspace_key(workspace))
+    # Group each origin by archive condition. The empty key counts unconditional items.
+    return origins / ('.badge-v3-' + workspace_key(workspace))
+
+
+def badge_total(counts):
+    return sum(count for groups in counts.values() for task_id, count in groups.items()
+               if not task_id or not archived(task_id))
 
 
 def badge_count(origins, workspace):
     path = badge_path(origins, workspace)
     try:
-        return sum(read(path).values())
+        return badge_total(read(path))
     except FileNotFoundError:
         if not origins.exists():
             return 0
     with badge_lock(origins):
         if path.exists():
-            return sum(read(path).values())
+            return badge_total(read(path))
         # Import pre-existing workspaces once, without window or editor discovery.
         counts = {}
         with os.scandir(origins) as entries:
@@ -166,7 +193,7 @@ def badge_count(origins, workspace):
                 if entry.name.endswith('.json') and read(Path(entry.path))['workspace'] == workspace:
                     count_origin(counts, Path(entry.path))
         save(path, counts)
-        return sum(counts.values())
+        return badge_total(counts)
 
 
 @contextmanager
@@ -304,7 +331,7 @@ def revision_target(request, pane):
                 if flight == planner and 'seen_request' in request and planner_reconcile_only(name, task, reservation):
                     continue
                 raise RevisionBlocked('Continuation delivery is pending or uncertain; no competing revision send')
-        items = [read(entry) for entry in folder.glob('*.json')]
+        items = [read_action(entry) for entry in folder.glob('*.json')]
         assigned = [item for item in items if item['origin'] == name and open_for_worker(item, task)]
         merges = [item for item in assigned if item['category'] == 'merge']
         if request.get('uncommitted') and assigned != merges:
@@ -363,7 +390,7 @@ def revision_merge_ready(folder, task, item_id, previous):
     if item_id in revision['stale']:
         raise ValueError('Do not reopen the stale Merge action; register a fresh reviewed action')
     for entry in folder.glob('*.json'):
-        item = read(entry)
+        item = read_action(entry)
         if (item['origin'] == task['ocp_origin'] and open_for_worker(item, task)
                 and item['category'] == 'merge'
                 and item['id'] not in revision['stale'] and item['id'] != item_id):
@@ -469,7 +496,7 @@ def command(request):
         item_id = request.get('id', '')
         if not isinstance(item_id, str) or not re.fullmatch('[0-9a-f]{32}', item_id):
             raise ValueError('An exact action ID is required')
-        item = read(Path(name + '.actions') / (item_id + '.json'))
+        item = read_action(Path(name + '.actions') / (item_id + '.json'))
         if item['origin'] != name or item['id'] != item_id or item['status'] != 'open':
             raise ValueError('Action origin or status changed; refresh before navigation')
         if op == 'jump' and request.get('worker') != item.get('worker'):
@@ -512,7 +539,7 @@ def command(request):
         raise ValueError('An exact action ID is required')
     with locked(name) as folder:
         path = folder / (item_id + '.json')
-        previous = read(path) if path.exists() else None
+        previous = read_action(path) if path.exists() else None
         if previous and previous.get('worker') and op != 'resolve':
             assigned = worker(name, previous['worker'])
             registry.require_current(assigned)
@@ -646,6 +673,19 @@ def command(request):
             record = dict(id=item_id, origin=name, status='open',
                           created_at=(previous or {}).get('created_at', path.stat().st_mtime if previous else time.time()),
                           **{key: request[key] for key in ('title', 'category', 'request')})
+            if request['category'] == 'manual':
+                for key in ('human_reason', 'expected'):
+                    if not isinstance(request.get(key), str) or not request[key].strip():
+                        raise ValueError(f'Manual requires {key}. Use continuation when the agent can resume work.')
+                    record[key] = request[key]
+                record['request'] += f"\nWhy human action is needed: {record['human_reason']}\nExpected: {record['expected']}"
+                if 'expire_on_archive' in request:
+                    task_id = request['expire_on_archive']
+                    if not isinstance(task_id, str) or not re.fullmatch('[0-9a-f]{32}', task_id):
+                        raise ValueError('expire_on_archive requires an exact plan task ID')
+                    if archived(task_id):
+                        raise ValueError('Plan task already archived')
+                    record['expire_on_archive'] = task_id
             binding = request.get('integration', (previous or {}).get('integration'))
             if binding:
                 import parallel_integration

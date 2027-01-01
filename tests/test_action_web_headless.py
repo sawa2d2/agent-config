@@ -52,7 +52,7 @@ class Headless(unittest.TestCase):
 
     def create(self, category, **extra):
         return self.action(dict(op='set', worker=self.identity, category=category,
-                                title='Test', request='Exact request', **extra))
+                                title='Test', request='Exact request', human_reason='Private device', expected='Visible', **extra))
 
     def test_durable_names_without_neovim(self):
         binary = self.base/'bin'
@@ -148,7 +148,8 @@ class Headless(unittest.TestCase):
         for category in ('decision', 'verification', 'manual', 'permission', 'merge'):
             reply = (dict(target=str(self.origin), task='fixture', content='Implement fixture') if category=='permission'
                      else dict(target=str(self.origin), worktree=str(self.repo), content='A "'+str(self.repo)+'"') if category=='merge' else None)
-            item = self.action(dict(op='set', category=category, title='Planner', request='Exact request', reply=reply))
+            item = self.action(dict(op='set', category=category, title='Planner', request='Exact request', reply=reply,
+                                    human_reason='Private device', expected='Visible'))
             choice = {'decision':'other', 'verification':'verify-worked', 'manual':'manual-done'}.get(category, 'registered')
             self.assertEqual(self.submit(self.row(item), choice, 'Answer' if category=='decision' else '')['code'], 'unavailable')
             current = next(i for i in self.action(dict(op='list')) if i['id']==item['id'])

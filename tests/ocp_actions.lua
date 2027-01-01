@@ -188,7 +188,7 @@ assert(action({ op = 'list', origin = origin })[1].delivery == nil)
 vim.cmd('stopinsert')
 local manual_command = 'touch "' .. vim.env.TASK_BASE .. '/manual-must-not-run"'
 local manual = action({ op = 'set', origin = origin, id = item.id, title = 'Before delegation',
-  category = 'manual', request = 'Save the plan buffer, then report the result.\n' .. manual_command,
+  category = 'manual', human_reason = 'Only you own the editor', expected = 'Draft saved', request = 'Save the plan buffer, then report the result.\n' .. manual_command,
   reply = { target = origin, content = manual_command } })
 wait(function() return text(buffer):find(heading(manual, 'Manual'), 1, true) end)
 assert(not text(buffer):find('Enter: send registered reply', 1, true))
@@ -249,7 +249,7 @@ for index = 1, 5 do
   local owner = index == 2 and second or first
   local closing_origin = index == 2 and other_origin or origin
   local closing = action({ op = 'set', origin = closing_origin, title = 'Close fixture ' .. index,
-    category = 'manual', request = 'First request line\nSecond request line',
+    category = 'manual', human_reason = 'Only you own the editor', expected = 'Draft saved', request = 'First request line\nSecond request line',
     reply = { target = closing_origin, task = 'fixture', content = 'Approve fixture' } })
   wait(function() return text(buffer):find(closing.title, 1, true) end)
   assert(not text(buffer):find('x: Close request', 1, true))

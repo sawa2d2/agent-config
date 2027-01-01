@@ -152,7 +152,7 @@ def inspect(identity, tasks, task_errors):
     actions = Path(origin + '.actions')
     for path in sorted(actions.glob('*.json')):
         try:
-            action = cockpit_actions.read(path)
+            action = cockpit_actions.read_action(path)
             if historical_merge(action, path, origin):
                 evidence.append(f"historical merge action {action['id']} for finalized worker {action['worker']}")
             elif action['status'] != 'resolved':

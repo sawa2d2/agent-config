@@ -284,10 +284,10 @@ class Progress(unittest.TestCase):
         self.assertIn('Progress: blocked', self.project())
 
     def test_manual_uses_existing_user_blocked_lifecycle(self):
-        item = self.action(category='manual', request='Save the plan buffer; report when saved.')
+        item = self.action(category='manual', request='Save the plan buffer; report when saved.', human_reason='Only your editor has the draft', expected='Draft saved')
         self.set(state='blocked', actor='user', actions=[item['id']], origin=str(self.origin))
         projected = self.project()
-        self.assertIn('Next: user — ' + item['request'], projected)
+        self.assertIn('Next: user — ' + item['request'].replace('\n', '<br>'), projected)
         for state in ('needs-decision', 'needs-verification'):
             with self.assertRaisesRegex(ValueError, 'category differ'):
                 self.set(state=state, actor='user', actions=[item['id']], origin=str(self.origin))

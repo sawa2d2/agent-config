@@ -117,12 +117,13 @@ class Actions(unittest.TestCase):
                 call(False, op='set', origin=second, title='Design', category='decision',
                      request='Choose', candidates=invalid)
             call(False, op='set', title='Verify', category='verification', request='Check real export', candidates=['Passed'])
-            call(False, op='set', title='Save plan', category='manual', request='Save the plan buffer', candidates=['Saved'])
+            call(False, op='set', title='Save plan', category='manual', request='Save the plan buffer', human_reason='Only you own the editor', expected='Draft saved', candidates=['Saved'])
             other = call(op='set', origin=second, id=other['id'], title='Design', category='decision', request='Free text')
             self.assertNotIn('candidates', other, 'Omitted candidates restore ordinary free text')
             self.assertEqual([x['id'] for x in call(op='list', origin=first)], [item['id']])
             for category in ('merge', 'verification', 'manual'):
-                item = call(op='set', id=item['id'], title='Export', category=category, request='Exact operation and expected result')
+                item = call(op='set', id=item['id'], title='Export', category=category, request='Exact operation and expected result',
+                            human_reason='Private device', expected='Export visible')
                 self.assertEqual(len(listing()), 2)
                 if category != 'verification':
                     call(False, op='claim', id=item['id'], response='Unregistered answer',
@@ -258,7 +259,7 @@ class Actions(unittest.TestCase):
                                         capture_output=True, text=True, env=env)
                 self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
                 return json.loads(result.stdout)
-            item = call(op='set', title='Open worker', category='manual', request='Inspect worker', worker=task_id)
+            item = call(op='set', title='Open worker', category='manual', request='Inspect worker', human_reason='Only you can see the display', expected='Worker visible', worker=task_id)
             call(False, op='jump', id=item['id'], worker='b' * 32)
             before = (Path(str(origin) + '.actions') / (item['id'] + '.json')).read_bytes()
             self.assertTrue(call(op='jump', id=item['id'], worker=task_id)['opened'])
@@ -283,7 +284,7 @@ class Actions(unittest.TestCase):
             task_path.write_text(json.dumps(task))
             rejected()
             self.assertEqual((Path(str(origin) + '.actions') / (item['id'] + '.json')).read_bytes(), before)
-            absent = call(op='set', title='No worker', category='manual', request='No association')
+            absent = call(op='set', title='No worker', category='manual', request='No association', human_reason='Only you own the editor', expected='Draft saved')
             self.assertIn('No explicitly associated worker', call(False, op='jump', id=absent['id'])['error'])
 
 

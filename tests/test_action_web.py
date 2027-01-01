@@ -32,13 +32,13 @@ class Contract(unittest.TestCase):
 vim.opt.runtimepath:prepend(vim.env.TASK_ROOT .. '/deploy/nvim')
 local origin = require('agent_config_worker_notifications').origin
 local target = { adapter = { name = 'codex' }, _cockpit = { number = 2 },
-  acp_connection = { session_id = 'exact-session', _agent_config_workspace = '/fixture' } }
+  acp_connection = { session_id = 'exact-session', _agent_config_workspace = vim.env.XDG_STATE_HOME } }
 local path = origin(target)
 local identity = table.concat(vim.fn.readfile(path), '\\n')
 local function name()
   return vim.json.decode(table.concat(vim.fn.readfile(path .. '.display'), '\\n')).name
 end
-assert(name() == 'Chat 2')
+assert(name() == 'codex / exact-session')
 target.title = 'Chat title'
 assert(origin(target) == path and name() == 'Chat title')
 target._cockpit.label = 'Section planner'
@@ -207,7 +207,18 @@ class Cockpit(unittest.TestCase):
             self.assertEqual(submit(deferred, 'verify-failed', 'Missing export'), dict(ok=True))
             wait(lambda: len(prompts()) == 3)
             self.assertIn('It failed: Missing export', prompts()[2]['prompt'][0]['text'])
-            manual = action(op='set', category='manual', title='Manual', request='Close explicitly')
+            details = dict(op='set', category='manual', title='Manual', request='Close the editor',
+                           human_reason='Only you control this desktop', expected='Editor closed')
+            task_id = 'a' * 32
+            task = state/'agent-config/plan-tasks'/(task_id + '.json')
+            task.parent.mkdir(parents=True, exist_ok=True)
+            task.write_text(json.dumps(dict(id=task_id, completed=False)))
+            expiring = listed(action(**details, expire_on_archive=task_id))
+            manual = action(**details)
+            task.write_text(json.dumps(dict(id=task_id, completed=True)))
+            self.assertNotIn(expiring['id'], {row['id'] for row in web(op='list')['items']})
+            self.assertEqual(submit(expiring, 'manual-done')['code'], 'stale')
+            self.assertEqual(len(prompts()), 3)
             self.assertEqual(submit(listed(manual), 'manual-unneeded', 'Already handled'), dict(ok=True))
             self.assertFalse(any(i['id'] == manual['id'] for i in action(op='list')))
             permit = action(op='set', category='permission', title='Permit', request='Registered only')

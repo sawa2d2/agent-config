@@ -277,7 +277,7 @@ class WorkerOwned(unittest.TestCase):
     def test_manual_response_uses_exact_worker_and_remains_open(self):
         self.env.pop('AGENT_CONFIG_AUTO_CONTINUE')
         item = self.action(dict(op='set', worker=self.identity, title='Inspect result',
-                                category='manual', request='Report the actual result'))
+                                category='manual', request='Report the actual result', human_reason='Only you can see the device', expected='Device is online'))
         listed = self.action(dict(op='list'))[0]
         self.action(dict(op='worker-send', id=item['id'], execution=listed['execution'],
                          response='Observed expected result', response_revision=0,

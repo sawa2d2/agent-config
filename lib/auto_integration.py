@@ -149,7 +149,7 @@ def prepared(feature):
         # Never bypass outstanding human decisions, permissions, or verification.
         actions = Path(origin + '.actions')
         if any(cockpit_actions.open_for_worker(action, worker)
-               for action in (cockpit_actions.read(p) for p in actions.glob('*.json'))):
+               for action in (cockpit_actions.read_action(p) for p in actions.glob('*.json'))):
             raise ValueError('Resolve the existing Worker Action Required before auto integration')
         progress = authorized[0].get('progress') or {}
         if progress.get('actor') in ('user', 'coordinator') or progress.get('state') == 'withdrawn':

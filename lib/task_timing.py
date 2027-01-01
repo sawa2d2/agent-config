@@ -52,7 +52,7 @@ def report(task_id, as_of=None):
                 continue
             path = Path(origin + '.actions') / (identity + '.json')
             try:
-                action = cockpit_actions.read(path)
+                action = cockpit_actions.read_action(path)
             except FileNotFoundError:
                 actions[key] = dict(id=identity, origin=origin, available=False)
                 continue
