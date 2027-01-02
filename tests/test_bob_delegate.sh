@@ -12,6 +12,7 @@ delegate() { "${BOB_DELEGATE_BASH:-bash}" "$root/bin/bob-delegate" "$@"; }
 # Fake gwt-path creates the worktree directory; fake tmux records its calls and
 # acknowledges shell readiness and returns a ready Bob input box.
 mkdir -p "$tmp/fake"
+ln -s "$root/tests/fixture-worker-acp" "$tmp/fake/bob"
 cat > "$tmp/fake/gwt-path" <<'SH'
 #!/usr/bin/env bash
 [[ $1 == -b ]] || exit 2
@@ -39,8 +40,9 @@ case $1 in
       '#{pane_pid}') echo 100 ;;
     esac ;;
   new-window|split-window)
-    # Read the argv released by the parent as a real pane would.
-    python3 "$TEST_ROOT/read-launch.py" "${!#}" >> "$TEST_ROOT/tmux.log" 2>&1 &
+    if [[ $* != *"agent-attach --socket "* ]]; then
+      python3 "$TEST_ROOT/read-launch.py" "${!#}" >> "$TEST_ROOT/tmux.log" 2>&1 &
+    fi
     echo %9 ;;
   capture-pane) echo '❯' ;;
   load-buffer) cat > "$TEST_ROOT/pasted" ;;
@@ -78,9 +80,9 @@ delegate feat/x > /dev/null
 [[ $(cat .seen-branches.txt) == feat/x ]] || fail 'verified branch missing from primary list'
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -Fq "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
-grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail "bob chat: $(cat "$tmp/tmux.log")"
-grep -qx 'send-keys -t %9 Enter' "$tmp/tmux.log" || fail 'Enter was not sent'
-# The handoff prompt is typed after the input box appears.
+tail -1 "$tmp/turns" | jq -e '.argv[1:]==["acp","--auto-approve"]' >/dev/null || fail 'Bob ACP arguments'
+! grep -q '^send-keys' "$tmp/tmux.log" || fail 'branch prompt used pane input'
+# The ACP prompt carries the selected task.
 [[ $(cat "$tmp/pasted") == "Use the takeover skill for task $task_id; verify Git state before continuing." ]] || fail "prompt: $(cat "$tmp/tmux.log")"
 
 # The new worktree is trusted; the existing entries are kept.
@@ -121,8 +123,9 @@ delegate feat/y "fix the build" > /dev/null
 delegate feat/literal $'--literal\nsecond line' > /dev/null
 [[ $(cat "$tmp/pasted") == $'--literal\nsecond line' ]] || fail 'multiline prompt changed'
 
-# Outside tmux it refuses.
-if TMUX= delegate feat/z "x" 2>/dev/null; then fail 'ran outside tmux'; fi
+# Branch submission also works without a tmux view.
+TMUX= delegate feat/z "x" >/dev/null
+[[ $(cat "$tmp/pasted") == x ]] || fail "headless prompt"
 
 # Directory launch works without Git/worktree creation and keeps local settings.
 mkdir -p "$tmp/plain directory/.bob" "$tmp/repo/ignored task"
@@ -156,7 +159,7 @@ mv "$tmp/fake/gwt-path.disabled" "$tmp/fake/gwt-path"
 : > "$tmp/tmux.log"
 delegate --pane --no-limit feat/pane 'branch pane' > /dev/null
 grep -Fq 'split-window -d -b -t %1' "$tmp/tmux.log" || fail 'branch split'
-grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail 'branch no-limit launch'
+tail -1 "$tmp/turns" | jq -e '.argv[1:]==["acp","--auto-approve"]' >/dev/null || fail 'Bob ACP arguments'
 [[ $(cat "$tmp/pasted") == 'branch pane' ]] || fail 'no-limit branch prompt changed'
 
 # An explicit session is exact; invalid or vanished targets create no worktree.
@@ -213,7 +216,7 @@ ln -s "$tmp/repo" "$tmp/target repo"
 : > "$tmp/tmux.log"
 delegate --repo "$tmp/target repo" --pane --no-limit feat/cross-options $'--repo literal\nsecond line' > /dev/null
 grep -Fq "split-window -d -b -t %1 -c $tmp/worktrees/feat/cross-options -P -F #{pane_id}" "$tmp/tmux.log" || fail 'cross-repo pane target'
-grep -Fqx "[\"$root/bin/bob\", \"chat\", \"--no-limit\", \"--auto-approve\"]" "$tmp/tmux.log" || fail 'cross-repo no-limit option'
+tail -1 "$tmp/turns" | jq -e '.argv[1:]==["acp","--auto-approve"]' >/dev/null || fail 'Bob ACP arguments'
 [[ $(cat "$tmp/pasted") == $'--repo literal\nsecond line' ]] || fail 'cross-repo literal prompt changed'
 
 # Bad targets and incompatible modes fail before any launch or state writes.

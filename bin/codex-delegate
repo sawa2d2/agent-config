@@ -19,13 +19,14 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import task_spec
+import branch_worker
 import delegate_registry as registry
 from delegate_registry import run, git, repository, no_symlink, read, replace, writing
 import plan_completion
 import worker_notifications
 import worker_log
 import worker_execution
-from delegate_startup import check_length, launcher, pane_alive, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
+from delegate_startup import check_length, launcher, attach_pane, launch_pane, pane_options, wait_for, verify_process, directory_prompt, worktree_directory, worker_model, register_seen_branch
 
 
 WORKER_PERMISSIONS = worker_execution.WORKER_PERMISSIONS
@@ -45,6 +46,8 @@ def update(context, task_id, **fields):
         if "report" in fields:
             registry.require_current(data)
             session = worker_log.binding(os.environ)
+            if data.get('acp') and (not session or session['id'] != data['acp']['session']):
+                raise ValueError('Worker ACP thread changed')
             if data.get('codex_session') and data['codex_session'] != session:
                 raise ValueError('Worker Codex thread changed; no inferred responsibility transfer')
             if (data.get('repo') or data.get('pane')) and not data.get('codex_session'):
@@ -68,6 +71,12 @@ def observe(data, root):
                   pending_reviews=worker_notifications.pending_reviews(data))
     directory = data.get("worktree")
     result["worktree_exists"] = bool(directory and Path(directory).is_dir())
+    if data.get('acp'):
+        try:
+            status = branch_worker.contact(data['acp'])
+            result['worker_observation'] = 'busy' if status['busy'] else 'idle'
+        except (OSError, ValueError) as error:
+            result['worker_observation'] = f'unavailable: {error}'
     result["pane_observation"] = "unavailable"
     if data.get("pane") and shutil.which("tmux"):
         try:
@@ -176,7 +185,7 @@ these examples verbatim. Send the starting report first, before investigation.
 Use repeated --commit for multiple commits; if no commit was needed, explain why
 in the summary. Terminal reports require --checks. Report running when starting,
 needs-input when blocked, and completed or failed before ending; also give the
-final outcome in this tmux session. Reporting is explicit, not automatic. Run
+final outcome in this conversation. Reporting is explicit, not automatic. Run
 checks per the verification rules. Never claim unrun checks passed. If reporting is
 blocked, explain the missing report in the session; never use a local fallback.
 Pane presence does not prove progress.
@@ -319,13 +328,12 @@ def worker_command(model):
     return command
 
 
-def branch_command(data):
-    command = worker_command(data["launch_options"]["model"])
-    command.append(worker_prompt(data["prompt"], data["repo"], data["branch"]))
+def branch_prompt(data):
+    prompt = worker_prompt(data["prompt"], data["repo"], data["branch"])
     if data.get('spec'):
-        command[-1] += '\n' + task_spec.instructions(data['spec'])
+        prompt += '\n' + task_spec.instructions(data['spec'])
     if data.get('execution_policy') == 'worker':
-        command[-1] += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
+        prompt += ('\nWorker-owned execution is explicitly requested for this NEW launch. '
             'Acknowledge responsibility in your first running report with --ack-worker-ownership. '
             'The verified acknowledgment transfers execution, not provenance or additional authority. '
             'Use worker-associated Action Required records for genuine human answers. '
@@ -335,23 +343,22 @@ def branch_command(data):
         import auto_integration
         task = read(plan_completion.record(ids[0], create=False))
         if auto_integration.policy(task):
-            command[-1] += ('\nThe saved plan explicitly authorizes merge: auto. After a completed report, '
+            prompt += ('\nThe saved plan explicitly authorizes merge: auto. After a completed report, '
                 'run agent-task finish --auto -y -m MESSAGE in your assigned worktree. '
                 'The executable gate runs the independent review and exact integration verification. '
                 'On review, check or merge conflict failure, fix the assigned change, verify and report a new revision, '
                 'then retry; for a real human decision use Action Required. Never invent A or bypass a failing gate.')
     # Reject an oversized prompt before any task state, worktree or window.
-    check_length(command)
-    return command
+    check_length([prompt])
+    return prompt
 
 
 def launch(args, context):
     root, common, worktrees = context
-    if not os.environ.get("TMUX"):
-        raise ValueError("run it inside tmux")
-    for executable in ("gwt-path", "tmux"):
-        if not shutil.which(executable):
-            raise ValueError(f"{executable} not found")
+    if (args.pane or args.session) and not os.environ.get("TMUX"):
+        raise ValueError("tmux target requires tmux")
+    if not shutil.which("gwt-path"):
+        raise ValueError("gwt-path not found")
     if Path(args.worktree_subdir).is_absolute() or ".." in Path(args.worktree_subdir).parts:
         raise ValueError("--worktree-subdir must be a relative path without '..'")
     if git("check-ref-format", "--branch", args.branch) != args.branch:
@@ -406,8 +413,8 @@ def launch(args, context):
     data['launch_options'] = dict(model=worker_model('codex', args.model), pane=args.pane,
                                   session=args.session, worktree_subdir=args.worktree_subdir,
                                   source_pane=os.environ.get('TMUX_PANE', ''),
-                                  socket=os.environ['TMUX'].split(',')[0])
-    command = branch_command(data)
+                                  socket=os.environ.get('TMUX', '').split(',')[0])
+    prompt = branch_prompt(data)
     validate_session(args)
     with writing(*context) as state:
         previous = registry.current(root, args.branch)
@@ -430,7 +437,7 @@ def launch(args, context):
     if ocp_origin:
         worker_notifications.register(sys.modules[__name__], ocp_origin, root, task_id)
     print(f"codex-delegate: {root} branch {args.branch}", flush=True)
-    start_worker(context, data, command, selected, scope)
+    start_worker(context, data, prompt, selected, scope)
 
 
 def retry(context, branch):
@@ -446,7 +453,7 @@ def retry(context, branch):
         if (data['launch'] != 'failed'
                 or any(data.get(key) is not None for key in (
                     'pane', 'pane_pid', 'window', 'session', 'tmux_server', 'report',
-                    'codex_session', 'execution', 'execution_ack'))
+                    'codex_session', 'execution', 'execution_ack', 'acp'))
                 or data.get('role_sessions', {}).get('worker')):
             raise ValueError('Worker may already have started; refusing retry')
         if 'permissions' in data and data['permissions'] != WORKER_PERMISSIONS:
@@ -503,16 +510,16 @@ def retry(context, branch):
             if data.get('spec') != str(path.with_suffix('.spec')):
                 raise ValueError('Worker spec path changed')
             read(Path(data['spec']))
-        command = branch_command(data)
+        prompt = branch_prompt(data)
         # Consume the proof under the registry lock before creating a pane.
         data.pop('launch_error', None)
         data.pop('failed_stage', None)
         data.update(launch='starting', updated_at=now())
         replace(path, data)
-    start_worker(context, data, command)
+    start_worker(context, data, prompt)
 
 
-def start_worker(context, data, command, selected=None, scope=None):
+def start_worker(context, data, prompt, selected=None, scope=None):
     root = context[0]
     task_id, directory, ocp_origin = data['id'], data['worktree'], data['ocp_origin']
     args = argparse.Namespace(**data['launch_options'], branch=data['branch'])
@@ -526,9 +533,11 @@ def start_worker(context, data, command, selected=None, scope=None):
             trust_worktree(directory)
             if selected:
                 subprocess.run([BACKLOG, "select", selected], cwd=directory, check=True)
-        resolving = True
-        session = args.session or run("tmux", "display-message", "-p", "-t", args.source_pane, "#{session_id}")
-        server = run("tmux", "display-message", "-p", "-t", session, "#{pid}")
+        session = server = None
+        if os.environ.get("TMUX"):
+            resolving = True
+            session = args.session or run("tmux", "display-message", "-p", "-t", args.source_pane, "#{session_id}")
+            server = run("tmux", "display-message", "-p", "-t", session, "#{pid}")
         resolving = False
         update(context, task_id, session=session, tmux_server=server)
         launch_dir = worktree_directory(directory, args.worktree_subdir)
@@ -541,19 +550,22 @@ def start_worker(context, data, command, selected=None, scope=None):
             if ocp_origin:
                 run("tmux", "set-option", "-p", "-t", pane, "@codex_delegate_planner_origin", ocp_origin)
 
-        options = pane_options(args.pane, session, args.branch)
-        with launch_pane(options, launch_dir, command, register) as pane:
-            update(context, task_id, launch="sent")
-            print(f"codex-delegate: launch input sent (pane {pane}); waiting up to 90s for worker report", flush=True)
+        identity = branch_worker.start(launch_dir, args.branch, 'codex', prompt, args.model,
+                                       lambda route: update(context, task_id, acp=route))
+        pane = None
+        if session:
+            pane = attach_pane(pane_options(args.pane, session, args.branch), launch_dir, identity)
+            register(pane)
+        update(context, task_id, launch="sent")
+        print(f"codex-delegate: launch input sent; agent-attach {args.branch}; waiting up to 90s for worker report", flush=True)
 
-            def acknowledged():
-                pane_alive(pane)
-                report = read(root / ".codex-tasks" / f"{task_id}.json").get("report")
-                if report and report["state"] in ("failed", "needs-input"):
-                    raise ValueError(f"worker reported {report['state']}: {report['summary']}")
-                return bool(report and report["state"] in ("running", "completed"))
-
-            wait_for(acknowledged, 90, "the worker's explicit running/completed report")
+        def acknowledged():
+            branch_worker.contact(identity)
+            report = read(root / ".codex-tasks" / f"{task_id}.json").get("report")
+            if report and report["state"] in ("failed", "needs-input"):
+                raise ValueError(f"worker reported {report['state']}: {report['summary']}")
+            return bool(report and report["state"] in ("running", "completed"))
+        wait_for(acknowledged, 90, "the worker's explicit running/completed report")
         if data.get('execution_policy') == 'worker':
             import orchestrator_handoff
             import cockpit_actions
@@ -584,7 +596,7 @@ def start_worker(context, data, command, selected=None, scope=None):
         register_seen_branch(root, args.branch)
     except OSError as error:
         raise ValueError(f"worker {args.branch} started but branch registration failed: {error}") from error
-    print(f"codex-delegate: verified worker startup for {args.branch} (pane {pane}) at {launch_dir}; review --status for progress/results")
+    print(f"codex-delegate: verified worker startup for {args.branch} at {launch_dir}; review --status for progress/results")
 
 
 def launch_directory(args):

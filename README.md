@@ -107,8 +107,9 @@ Launchers (`bin/`):
 - `claude`, `bob`, `codex`: resume the latest session in the current directory; any arguments start a new one (`bob chat --auto-approve` for Bob). They refresh managed settings and hooks on launch.
   `bob --no-limit` keeps the usual auto-approved latest-session resume and disables only the turn limit via native `--max-turns 0`; cost limits remain unchanged. For explicit commands, place the wrapper flag immediately before or after `chat`/`run`, e.g. `bob chat --no-limit --auto-approve` or `bob --no-limit run 'task'`. Other arguments are forwarded unchanged. The Claude and Codex wrappers accept a leading `--no-limit` as a no-op.
 - `claudel`, `bobl`, `codexl`, `codexla`: session pickers (current directory; `codexla` for all directories).
-- `agent-delegate`, `bob-delegate`, `codex-delegate`: start the same agent in a new branch/worktree or an existing directory, in a tmux window or pane.
-- `agent-send`: paste a literal message and Enter into the lowest-index pane of a specified existing tmux window, regardless of AI type (see below).
+- `agent-delegate`, `bob-delegate`, `codex-delegate`: launch a detached branch Worker or an interactive directory session.
+- `agent-attach BRANCH`: follow the live Worker from any terminal in the repository.
+- `agent-send`: send to a Worker with `--branch BRANCH` or use `--window` to paste a literal message and Enter into the lowest-index pane of a specified existing tmux window, regardless of AI type (see below).
 - `bobtask`: list, resume, delete, move, dump or hand off Bob tasks (`bobrm` = `bobtask rm -c`).
 - `clauderm`: delete Claude Code sessions of the current repository.
 - `codexrm`: delete Codex sessions of the current repository (with their subagent threads).
@@ -196,7 +197,7 @@ it does not provide a custom bare `/delegate` entry point. Its
 installed at `CODEX_HOME/prompts/delegate.md` (default `~/.codex/prompts/`).
 Claude has no documented native `$delegate` shortcut.
 
-The launchers still require tmux and their existing dependencies/permissions.
+Directory launches and explicit pane or window targets require tmux.
 Existing-directory requests use `--cwd`; new branch requests use the normal
 worktree workflow. Startup checks, same-agent routing, worker Git authority and
 Codex coordination remain governed by `operations/delegation.md`. A missing
@@ -274,9 +275,8 @@ without a prompt, an explicitly selected shared task is required and its ID is
 bound in the new worktree. Explicit prompts do not inherit an unrelated selection.
 Before launching a worker, Codex's config API registers only the new worktree
 as trusted in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). Existing
-settings are preserved. New Workers start with `--sandbox danger-full-access` and
-`--ask-for-approval never`: the existing full-access sandbox mode is unchanged,
-but runtime permission prompts no longer interrupt unattended work. Managed
+settings are preserved. New Codex branch Workers select ACP mode `agent-full-access` for the recorded
+`--sandbox danger-full-access --ask-for-approval never` policy. Managed
 restrictions and explicit denies still apply. Existing Worker permission records
 are not migrated; finish or explicitly restart older sessions as appropriate.
 It does not authorize merges;
@@ -322,10 +322,31 @@ task's exact `agent-task bind ID` instruction and existing approval/subdirectory
 Claude's command is `agent-delegate`, not `claude-delegate`. It does not support
 `--repo`; run it from the target checkout for branch mode.
 
-Bob branch and directory delegations launch `bob chat --no-limit --auto-approve`
-by default. An explicit `bob-delegate --no-limit` remains valid. This disables
-the turn limit only. Cost limits, context-based handoff suggestions and native
-context compaction still apply.
+### Branch Worker terminals
+
+Each new branch owns one detached process and one ACP connection. Install the
+provider executable on PATH (`codex-acp`, `claude-agent-acp` or `bob`). Bob uses
+`bob acp --auto-approve`. The chat turn-limit flag applies only to directory mode,
+which still launches `bob chat --no-limit --auto-approve`.
+
+```bash
+agent-attach feat/example
+agent-send --branch feat/example 'Run the focused check'
+```
+
+Run these commands in any worktree of the same repository. Each attached
+terminal shows the live history, tool progress and replies. Enter sends one line.
+For a permission request, type the displayed `/permission ID` for your choice.
+Ctrl+C or closing the view leaves the Worker running. Input accepted during a
+turn waits in FIFO order, including while all terminals are detached. The owner
+checks the branch, worktree and live session before delivery. History and the
+queue last for the lifetime of that process. A lost connection is never replayed
+automatically. Existing interactive Workers keep their original transport.
+
+For an opt-in live check, run `bash tests/real-branch-worker PROVIDER LOGIN_HOME`
+with `codex`, `claude` or `bob` and a separate directory containing only that
+provider's login files. This uses a temporary repository, private tmux server and
+a copy of the isolated login. It submits two real turns and may incur charges.
 
 All three launchers also support directory mode (no Git repository or `gwt-path`
 required):
@@ -351,7 +372,7 @@ facility: company-specific procedures, data and skills belong outside this repo.
 Put options before the prompt (or branch in branch mode). Use `--` before a prompt
 that exactly matches an option name. `--pane` splits above the current tmux pane,
 keeps focus, and also works in branch mode. Without it, a detached window is
-created as before. tmux is required in both modes. If a split fails (for example,
+created inside tmux. Outside tmux, branch launches run without a view. If a split fails (for example,
 insufficient space), the command fails without switching to another window or
 retrying; inspect any retained launch state before retrying.
 
@@ -410,7 +431,7 @@ were not run); repeat `--commit` for multiple commits. Explain when no commit is
 needed. Invalid reports fail without updating the stored result. Only the latest
 report is stored; these are explicit agent statements, not automatic telemetry.
 The launch prompt delegates branch commits/pushes unless the task overrides it.
-Workers also leave a final outcome in their tmux session if reporting is blocked.
+Workers also leave a final outcome in their conversation if reporting is blocked.
 
 Records persist in the original checkout's untracked `.codex-tasks/`, shared
 across linked worktrees and retained after a worker worktree is deleted. Root
@@ -421,17 +442,17 @@ state blocks writes. Use the CLI for all writers. Report blocked launch/report
 writes; never fall back to worktree-local state. Reads never create files or
 change exclusions.
 
-All three delegates launch the installed wrapper in a tmux pane with its
+Directory launches run the installed wrapper in a tmux pane with its
 interactive login shell environment. The helper reads the argument list from
 a private temporary file and executes the wrapper directly. Codex branch
-launches register the pane identity before releasing the arguments.
+launches register the ACP session before submitting the initial prompt.
 No launch is automatically retried: ambiguous delivery can leave a running agent.
 On failure, inspect the retained pane/worktree before deciding whether to retry.
 A tmux access denial is reported as inaccessible, never as proof of a missing pane.
 
 Codex branch launch waits up to 90 seconds after submission for an explicit worker
-`running` or `completed` report. A `failed`/`needs-input` report, lost pane,
-inaccessible tmux, or timeout exits nonzero with the branch and inspection advice.
+`running` or `completed` report. A `failed`/`needs-input` report, lost Worker connection,
+or timeout exits nonzero with the branch and inspection advice.
 Launch state (`starting`, `sent`, `verified`, `failed`), worker report, and pane
 observation are independent. `sent` only confirms input submission; `verified`
 confirms the worker reported startup, not that its implementation is correct.
@@ -439,6 +460,7 @@ The starting report must describe the worker's actual first action; never submit
 example summaries verbatim. If reporting is blocked, explain the missing report
 in the session.
 
+Claude/Bob branch launches confirm ACP submission. In directory mode,
 Claude/Bob wait up to 30 seconds for a stable agent process in the pane's process
 tree. Bob additionally waits up to 30 seconds for its input box before submitting
 the prompt via a named bracketed-paste buffer. Timeouts never send the prompt to

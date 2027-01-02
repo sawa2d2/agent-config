@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""A single-session ACP peer for branch delegate tests."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+base = Path(os.environ['TEST_ROOT'])
+sys.stderr = open(base / "fixture.log", "a")
+session = str(uuid.uuid4())
+model = None
+mode = None
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, params = msg['method'], msg['params']
+    result = {}
+    if method == 'initialize':
+        result = dict(protocolVersion=1, agentCapabilities={})
+    elif method == 'session/new':
+        assert Path(params['cwd']) == Path.cwd()
+        result = dict(sessionId=session)
+    else:
+        assert params['sessionId'] == session
+        if method == 'session/set_mode':
+            mode = params['modeId']
+        elif method == 'session/set_model':
+            model = params['modelId']
+        elif method == 'session/prompt':
+            prompt = params['prompt'][0]['text']
+            with (base / 'turns').open('a') as log:
+                print(json.dumps(dict(session=session, prompt=prompt, model=model, mode=mode,
+                                      cwd=os.getcwd(), argv=sys.argv)), file=log)
+            (base / 'pasted').write_text(prompt)
+            if 'Delegated Git Worker:' in prompt:
+                assert mode == 'agent-full-access'
+                subprocess.run(['codex', prompt], check=True, stderr=sys.stderr, stdout=sys.stderr,
+                               env=dict(os.environ, CODEX_THREAD_ID=session, AUTO_REPORT='1'))
+            if prompt == 'permission':
+                request = dict(sessionId=session, toolCall=dict(title='Test operation'),
+                               options=[dict(optionId='reject', name='Deny', kind='reject_once')])
+                print(json.dumps(dict(jsonrpc='2.0', id=72, method='session/request_permission',
+                                      params=request)), flush=True)
+                response = json.loads(sys.stdin.readline())
+                assert response['id'] == 72 and response['result']['outcome']['optionId'] == 'reject'
+            if prompt == 'hold':
+                update = dict(sessionUpdate='tool_call', title='working', toolCallId='1')
+                print(json.dumps(dict(jsonrpc='2.0', method='session/update',
+                                      params=dict(sessionId=session, update=update))), flush=True)
+                while not (base / 'release').exists() and base.exists():
+                    time.sleep(.05)
+            update = dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='reply ' + prompt[:40]))
+            print(json.dumps(dict(jsonrpc='2.0', method='session/update',
+                                  params=dict(sessionId=session, update=update))), flush=True)
+            result = dict(stopReason='end_turn')
+        else:
+            raise AssertionError(method)
+    print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], result=result)), flush=True)

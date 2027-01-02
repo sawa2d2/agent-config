@@ -406,6 +406,12 @@ def optional_recovery(operation, *args):
 def working_evidence(worker):
     """A running report alone (or a surviving pane alone) cannot prove liveness."""
     from delegate_startup import tmux, agent_process
+    if worker.get('acp'):
+        import branch_worker
+        try:
+            return branch_worker.contact(worker['acp'])['busy']
+        except (OSError, ValueError):
+            return False
     if not all(worker.get(k) for k in ('pane', 'tmux_server', 'pane_pid')):
         return False
     try:
@@ -474,12 +480,12 @@ def read_plan(api, path, owner, assigned=False):
 
 
 def superseded_launch(api, worker, repo, origin, selected):
-    # launch() persists the pane before submitting any worker command. Missing
+    # Launch persists the ACP route (formerly the pane) before submission. Missing
     # historical fields cannot establish that the launcher never reached submit.
     if (worker.get('launch') != 'failed' or not worker.get('launch_error')
             or 'pane' not in worker or worker['pane'] is not None
             or 'report' not in worker or worker['report'] is not None
-            or any(worker.get(k) for k in ('pane_pid', 'window', 'notifications', 'codex_session',
+            or any(worker.get(k) for k in ('acp', 'pane_pid', 'window', 'notifications', 'codex_session',
                                            'execution_ack', 'execution', 'coordinator_progress'))
             or (worker.get('role_sessions') or {}).get('worker')):
         return None
@@ -567,7 +573,11 @@ def planner_worker(layout, worker):
     title = worker.get('task_description') or worker.get('user_request') or worker.get('branch')
     if title and (not layout.get('title') or not worker.get('finalized')):
         layout['title'] = ' '.join(title.split())[:120]
-    if worker.get('finalized') or not worker.get('pane'):
+    if worker.get('finalized'):
+        return
+    if worker.get('acp') and (worker.get('report') or {}).get('state') == 'running' and working_evidence(worker):
+        layout['running'] = True
+    if not worker.get('pane'):
         return
     try:
         fields = tmux('display-message', '-p', '-t', worker['pane'],
@@ -578,7 +588,7 @@ def planner_worker(layout, worker):
                                          str(worker.get('pane_pid')), worker['id']]:
         return
     layout['windows'].append(fields[4])
-    if (worker.get('report') or {}).get('state') == 'running' and working_evidence(worker):
+    if not worker.get('acp') and (worker.get('report') or {}).get('state') == 'running' and working_evidence(worker):
         layout['running'] = True
 
 

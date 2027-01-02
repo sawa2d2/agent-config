@@ -85,11 +85,16 @@ def pane_options(split, session, name):
     return ["new-window", "-d", "-t", session, "-n", name]
 
 
+def attach_pane(options, directory, identity):
+    executable = Path(__file__).resolve().parents[1] / 'bin/agent-attach'
+    return tmux(*options, "-c", directory, "-P", "-F", "#{pane_id}",
+                str(executable), "--socket", identity["socket"], identity["branch"])
+
+
 @contextmanager
-def launch_pane(options, directory, arguments, register=None):
+def launch_pane(options, directory, arguments):
     # tmux commands have a smaller size limit than exec argv. Keep the payload
-    # private and off the terminal. A branch worker can start only after the
-    # parent has recorded the pane identity and task marker.
+    # private and off the terminal.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as payload:
         fcntl.flock(payload, fcntl.LOCK_EX)
         # tmux sets SHELL to the pane's default-shell. Pass paths as argv to
@@ -97,8 +102,6 @@ def launch_pane(options, directory, arguments, register=None):
         command = '''exec "$SHELL" -ilc 'python3 "$1" --exec-file "$2"; exec "$SHELL" -l' delegate "$@"'''
         pane = tmux(*options, "-c", directory, "-P", "-F", "#{pane_id}",
                     "/bin/sh", "-c", command, "delegate", str(Path(__file__).resolve()), payload.name)
-        if register:
-            register(pane)
         json.dump(arguments, payload)
         payload.flush()
         fcntl.flock(payload, fcntl.LOCK_UN)
@@ -275,6 +278,15 @@ def main():
             return 1
         return 0
     try:
+        if not args.directory:
+            import branch_worker
+            identity = branch_worker.start(args.cwd, args.name, args.agent, args.prompt, args.model)
+            if os.environ.get('TMUX'):
+                options = pane_options(args.split, args.session, args.name)
+                attach_pane(options, args.cwd, identity)
+            register_seen_branch(primary_worktree(args.cwd), args.name)
+            print(f"{label}: ACP prompt submitted; agent-attach {args.name}")
+            return 0
         options = pane_options(args.split, args.session, args.name)
         with launch_pane(options, args.cwd, command) as pane:
             print(f"{label}: target {args.name} (pane {pane}) at {args.cwd}; verifying startup", flush=True)
@@ -287,12 +299,6 @@ def main():
         print(f"{label}: startup unconfirmed: {error}; inspect the target pane and working directory. "
               "No automatic retry; inspect the pane before retrying to avoid duplicate agents.", file=sys.stderr)
         return 1
-    if not args.directory:
-        try:
-            register_seen_branch(primary_worktree(args.cwd), args.name)
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"{label}: worker started but branch registration failed: {error}", file=sys.stderr)
-            return 1
     return 0
 
 

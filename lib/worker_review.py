@@ -19,7 +19,7 @@ def git(worker, *args):
 def revision(worker):
     delegate_registry.require_current(worker)
     route = worker['execution']['route']
-    if any(worker.get(key) != route.get(key) for key in worker_execution.ROUTE_FIELDS):
+    if any(worker.get(key) != route.get(key) for key in worker_execution.route_fields(worker)):
         raise ValueError('Review requires the unchanged explicit execution binding')
     if git(worker, 'symbolic-ref', '--short', 'HEAD') != worker['branch']:
         raise ValueError('Review branch changed')

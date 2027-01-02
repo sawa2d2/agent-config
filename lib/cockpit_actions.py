@@ -243,7 +243,11 @@ class RevisionBlocked(ValueError):
 
 def require_revision_idle(task, request):
     seen = 'seen_request' in request
-    if seen:
+    if task.get('acp'):
+        import branch_worker
+        if branch_worker.contact(task['acp'])['busy']:
+            raise RevisionBlocked('Worker busy')
+    elif seen:
         pane = task['pane']
         # The hook writes window options. Only the recorded pane can confirm a wait.
         status = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane,
@@ -271,7 +275,7 @@ def require_revision_idle(task, request):
         report = task.get('report') or {}
         if report.get('state') != 'completed' or not report.get('reported_at'):
             raise RevisionBlocked('Waiting for a completed Worker report and bound session')
-        if not transferred:
+        if not transferred and not task.get('acp'):
             import delegate_startup
             if not delegate_startup.agent_process(task['pane'], 'codex'):
                 raise RevisionBlocked('Waiting for the assigned Codex process')
@@ -304,13 +308,17 @@ def revision_target(request, pane):
     with locked(name) as folder:
         task = worker(name, request['worker'])
         registry.require_current(task)
-        if task.get('pane') != pane:
-            raise ValueError('Revision target is not the exact assigned Worker pane')
-        observed = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane,
-            '#{pid}\t#{@codex_delegate_task}\t#{pane_pid}\t#{pane_dead}'], text=True).strip()
-        if (not task.get('tmux_server') or not task.get('pane_pid') or observed.split('\t') !=
-                [str(task['tmux_server']), task['id'], str(task['pane_pid']), '0']):
-            raise ValueError('Revision Worker tmux ownership changed; no send permitted')
+        if task.get('acp'):
+            if pane is not None:
+                raise ValueError('Use the assigned ACP Worker')
+        else:
+            if task.get('pane') != pane:
+                raise ValueError('Revision target is not the exact assigned Worker pane')
+            observed = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane,
+                '#{pid}\t#{@codex_delegate_task}\t#{pane_pid}\t#{pane_dead}'], text=True).strip()
+            if (not task.get('tmux_server') or not task.get('pane_pid') or observed.split('\t') !=
+                    [str(task['tmux_server']), task['id'], str(task['pane_pid']), '0']):
+                raise ValueError('Revision Worker tmux ownership changed; no send permitted')
         require_revision_idle(task, request)
         path = folder / ('.revision-' + task['id'])
         previous = read(path) if path.exists() else None

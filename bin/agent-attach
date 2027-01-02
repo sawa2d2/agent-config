@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Follow a branch Worker's history and submit lines to its live ACP session."""
+import argparse
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import branch_worker
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('branch')
+    parser.add_argument('--socket', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    identity = branch_worker.lookup(args.branch)
+    if args.socket and args.socket != identity['socket']:
+        raise ValueError('Worker replaced')
+    branch_worker.contact(identity)
+    with Path(identity['socket']).with_name('history').open() as history:
+        pending = b''
+        while True:
+            print(history.read(), end='', flush=True)
+            if not Path(identity['socket']).exists():
+                raise ValueError('Worker disconnected')
+            if select.select([sys.stdin], [], [], .15)[0]:
+                chunk = os.read(0, 65536)
+                lines = (pending + chunk).split(b'\n')
+                pending = lines.pop() if chunk else b''
+                for line in lines:
+                    text = line.decode()
+                    if text.startswith('/permission '):
+                        branch_worker.contact(identity, permission=text[12:])
+                    elif text.strip():
+                        branch_worker.contact(identity, text)
+                if not chunk:
+                    return
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    pass
+except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+    sys.exit(f'agent-attach: {error}')
