@@ -276,6 +276,13 @@ them. Binding an item to a different repository/branch fails. This does not gran
 merge permission. The worker ledger retains `plan_task` as the first ID for
 compatibility and `plan_tasks` as the full explicit list.
 
+For a headless launch, inspect `codex-delegate --repo /target/repo --status BRANCH`.
+Only `failed_stage: before_prompt` proves the Worker failed before the initial
+prompt was released. Fix the cause and run
+`codex-delegate --repo /target/repo --retry BRANCH` outside tmux. Concurrent
+attempts cannot consume the same failure twice. See [Codex Remote](../README.md#codex-remote)
+for noninteractive progress, follow-up and permission commands.
+
 If tmux session or server lookup failed after binding and before pane creation,
 inspect the Worker with `codex-delegate --repo /target/repo --status BRANCH`.
 Retry from the original tmux server with

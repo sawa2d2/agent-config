@@ -75,6 +75,8 @@ def observe(data, root):
         try:
             status = branch_worker.contact(data['acp'])
             result['worker_observation'] = 'busy' if status['busy'] else 'idle'
+            if status.get('permission'):
+                result['permission'] = status['permission']
         except (OSError, ValueError) as error:
             result['worker_observation'] = f'unavailable: {error}'
     result["pane_observation"] = "unavailable"
@@ -442,8 +444,6 @@ def launch(args, context):
 
 def retry(context, branch):
     root, common, worktrees = context
-    if not os.environ.get('TMUX'):
-        raise ValueError('Retry requires tmux')
     with writing(*context) as state:
         data = registry.by_branch(root, branch)
         registry.require_current(data)
@@ -458,7 +458,13 @@ def retry(context, branch):
             raise ValueError('Worker may already have started; refusing retry')
         if 'permissions' in data and data['permissions'] != WORKER_PERMISSIONS:
             raise ValueError('Worker permissions changed')
-        if 'launch_options' not in data and 'failed_stage' not in data:
+        if data.get('failed_stage') == 'before_prompt':
+            options = data.get('launch_options')
+            if not options or options['socket'] or options['pane'] or options['session']:
+                raise ValueError('Expected a headless launch')
+        elif not os.environ.get('TMUX'):
+            raise ValueError('No proof of failure before headless prompt delivery')
+        elif 'launch_options' not in data and 'failed_stage' not in data:
             # Both lookups precede launch_pane. Never reuse a pane ID from a previous server.
             match = re.fullmatch(
                 r"Command '\('tmux', 'display-message', '-p', '-t', '(%[0-9]+)', '#\{session_id\}'\)' timed out after 5 seconds",
@@ -482,7 +488,7 @@ def retry(context, branch):
         elif data.get('failed_stage') != 'resolve_session' or not data.get('launch_options'):
             raise ValueError('No proof of failure before pane creation')
         options = data['launch_options']
-        if (options['socket'] != os.environ['TMUX'].split(',')[0]
+        if (options['socket'] != os.environ.get('TMUX', '').split(',')[0]
                 or (options['pane'] and options['source_pane'] != os.environ.get('TMUX_PANE'))):
             raise ValueError('Retry requires the original tmux target')
         directory = Path(data['worktree'])
@@ -511,7 +517,7 @@ def retry(context, branch):
                 raise ValueError('Worker spec path changed')
             read(Path(data['spec']))
         prompt = branch_prompt(data)
-        # Consume the proof under the registry lock before creating a pane.
+        # Consume the proof under the registry lock before starting a Worker.
         data.pop('launch_error', None)
         data.pop('failed_stage', None)
         data.update(launch='starting', updated_at=now())
@@ -589,8 +595,13 @@ def start_worker(context, data, prompt, selected=None, scope=None):
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             detail += ": " + error.stderr.strip()
-        update(context, task_id, launch="failed", launch_error=detail,
-               failed_stage='resolve_session' if resolving else None)
+        stage = 'resolve_session' if resolving else None
+        if isinstance(error, branch_worker.BeforePrompt) and not args.socket:
+            stage = 'before_prompt'
+        update(context, task_id, launch="failed", launch_error=detail, failed_stage=stage)
+        if stage == 'before_prompt':
+            raise ValueError(f"branch {args.branch}: {detail}; prompt not sent. "
+                             f"Inspect --status, fix the cause and use --retry {args.branch}") from error
         raise ValueError(f"branch {args.branch}: partial launch failed: {detail}; inspect --status; retained worktree/window/handoff are not removed. No automatic retry: inspect --status and the pane before retrying to avoid duplicate agents") from error
     try:
         register_seen_branch(root, args.branch)
@@ -646,7 +657,7 @@ def main():
     mode.add_argument("--list", action="store_true", help="list stored tasks as JSON, without tmux")
     mode.add_argument("--logs", metavar="ORIGIN", help="read human-only logs for an exact OCP origin")
     mode.add_argument("--log", metavar="BRANCH", help="read the explicitly bound worker rollout for human inspection as a JSON array of lines")
-    mode.add_argument("--retry", metavar="BRANCH", help="retry a failed pre-pane tmux lookup in the assigned worktree")
+    mode.add_argument("--retry", metavar="BRANCH", help="retry a proven pre-prompt headless failure or pre-pane tmux lookup")
     mode.add_argument("--status", metavar="BRANCH", help="inspect stored result, Git refs and on-demand pane identity")
     mode.add_argument("--report", metavar="BRANCH", help="worker report: BRANCH {running,needs-input,completed,failed} --summary TEXT [--checks TEXT] [--commit SHA ...]")
     parser.add_argument("--summary")

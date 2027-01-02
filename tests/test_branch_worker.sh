@@ -118,10 +118,11 @@ TMUX="$tmp/socket,0,0" TMUX_PANE="$source_pane" agent-delegate beta permission
 pane=$(tmux -S "$tmp/socket" display-message -p -t isolated:beta '#{pane_id}')
 for _ in {1..80}; do
   tmux -S "$tmp/socket" capture-pane -pt "$pane" > "$tmp/view"
-  if grep -q '/permission 72-0' "$tmp/view"; then break; fi
+  if grep -q '^/permission .* Deny' "$tmp/view"; then break; fi
   sleep .05
 done
-grep -q '/permission 72-0' "$tmp/view"
+grep -q '^/permission .* Deny' "$tmp/view"
+choice=$(awk '/^\/permission .* Deny/{print $2}' "$tmp/view")
 pick_worker beta
 [[ $active == "$pane" ]]
 tmux -S "$tmp/socket" kill-pane -t "$pane"
@@ -132,10 +133,10 @@ grep -Eq '^beta +claude +permission ' "$tmp/list"
 agent-send --branch beta waiting
 if printf '/permission 73-0\n' | agent-attach beta > /dev/null; then exit 1; fi
 [[ $(wc -l < "$tmp/turns") -eq 5 ]]
-printf '/permission 72-0\n' | agent-attach beta > "$tmp/reconnected"
+printf '/permission %s\n' "$choice" | agent-attach beta > "$tmp/reconnected"
 grep -q 'Permission requested' "$tmp/reconnected"
 wait_for_text 'waiting' "$tmp/turns"
-if printf '/permission 72-0\n' | agent-attach beta > /dev/null; then exit 1; fi
+if printf '/permission %s\n' "$choice" | agent-attach beta > /dev/null; then exit 1; fi
 jq -se 'map(.prompt)[4:]==["permission","waiting"] and (map(.session)|unique|length)==2' "$tmp/turns" >/dev/null
 mv "$tmp/alpha" "$tmp/moved"
 for _ in {1..30}; do

@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import secrets
 import select
 import socket
 import subprocess
@@ -51,6 +52,10 @@ def contact(identity, text=None, *, idle=False, permission=None):
     return result
 
 
+class BeforePrompt(ValueError):
+    """The child never received permission to submit the initial prompt."""
+
+
 def start(directory, branch, agent, prompt, model, register=None):
     env = os.environ.copy()
     for name in ('TMUX', 'TMUX_PANE', 'CODEX_THREAD_ID'):
@@ -74,7 +79,10 @@ def start(directory, branch, agent, prompt, model, register=None):
                     errors.seek(0)
                     raise ValueError('ACP startup failed: ' + errors.read().decode(errors='replace')[-1000:])
                 return json.loads(line)
-            identity = receive()
+            try:
+                identity = receive()
+            except (OSError, ValueError) as error:
+                raise BeforePrompt(str(error)) from error
             if register:
                 register(identity)
             child.stdin.write(b'go\n')
@@ -124,7 +132,7 @@ class Owner:
             busy = self.busy
             if request['idle'] and busy:
                 raise ValueError('Worker busy')
-            if request['permission']:
+            if request['permission'] is not None:
                 if not self.permission or request['permission'] not in self.permission[1]:
                     raise ValueError('Permission request has changed')
                 self.permission[0].set_result(self.permission[1][request['permission']])
@@ -136,6 +144,8 @@ class Owner:
                 self.busy = True
                 self.queue.put_nowait(request['text'])
             response = dict(identity=self.identity, busy=busy, waiting=bool(self.permission))
+            if self.permission:
+                response['permission'] = self.permission[2]
         except (KeyError, OSError, ValueError, subprocess.SubprocessError, asyncio.TimeoutError) as error:
             response = dict(identity=self.identity, error=str(error))
         try:
@@ -183,13 +193,16 @@ class Owner:
                 reply = dict(jsonrpc='2.0', id=message['id'])
                 if message['method'] == 'session/request_permission':
                     choices = {}
+                    request = dict(title=data['toolCall']['title'], options=[])
                     self.log('\nPermission requested: ' + data['toolCall']['title'] + '\n')
-                    for index, option in enumerate(data['options']):
-                        key = f"{message['id']}-{index}"
+                    # Providers may reuse RPC IDs across Workers and requests.
+                    for option in data['options']:
+                        key = secrets.token_hex(12)
+                        request['options'].append(dict(id=key, name=option['name'], kind=option['kind']))
                         choices[key] = option['optionId']
                         self.log('/permission ' + key + ' ' + option['name'] + '\n')
                     answer = asyncio.get_running_loop().create_future()
-                    self.permission = (answer, choices)
+                    self.permission = (answer, choices, request)
                     reply['result'] = dict(outcome=dict(outcome='selected', optionId=await answer))
                 else:
                     reply['error'] = dict(code=-32601, message='Unsupported client method')

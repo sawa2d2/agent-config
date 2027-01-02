@@ -361,6 +361,45 @@ with `codex`, `claude` or `bob` and a separate directory containing only that
 provider's login files. This uses a temporary repository, private tmux server and
 a copy of the isolated login. It submits two real turns and may incur charges.
 
+#### Codex Remote
+
+From ChatGPT on mobile, ask the local Codex thread on the connected host to
+run these commands in the target repository outside tmux. Review the branch
+and task before authorizing delegation. Each command can run separately.
+
+```bash
+codex-delegate feat/example 'Run the focused check and report the result'
+agent-list --plain
+codex-delegate --status feat/example
+agent-attach feat/example </dev/null | tail -40
+agent-send --branch feat/example -- 'Explain the first failure'
+```
+
+Use the host's normal Codex approval flow for host commands. If the Worker
+itself requests ACP permission, inspect the current `permission` in
+`--status`. Show the repository, branch, operation and choices to the user.
+Only after an explicit selection, substitute that option's current ID below.
+
+```bash
+printf '/permission %s\n' 'OPTION_ID' | agent-attach feat/example
+```
+
+An old choice or a choice from another Worker is rejected. Never infer a
+selection from history. Worker permission modes and separate human Git
+approval requirements still apply. Codex Workers run in `agent-full-access`
+and may never request an ACP choice.
+
+If status shows `failed_stage` of `before_prompt`, correct the startup
+failure and run `codex-delegate --retry feat/example` outside tmux. This
+reuses the assigned worktree. Inspect uncertain deliveries without resending.
+
+For a live host check, ask the connected thread to run
+`bash tests/real-branch-worker remote "$HOME"` from this checkout. It copies
+only the Codex login into a temporary home, simulates an initial ACP failure,
+then retries with real Codex. Expect a running report, two turns in one
+session and an `apricot` reply. This consumes real usage. Verify mobile
+approvals separately when prompted.
+
 All three launchers also support directory mode (no Git repository or `gwt-path`
 required):
 

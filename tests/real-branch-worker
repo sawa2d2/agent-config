@@ -2,20 +2,20 @@
 # Opt-in, billable. Supply a directory with only the provider's isolated login files.
 set -euo pipefail
 case ${1:-} in
-  codex) delegate=codex-delegate ;;
+  codex|remote) delegate=codex-delegate ;;
   claude) delegate=agent-delegate ;;
   bob) delegate=bob-delegate ;;
-  *) echo "Usage: $0 codex|claude|bob LOGIN_HOME" >&2; exit 2 ;;
+  *) echo "Usage: $0 codex|remote|claude|bob LOGIN_HOME" >&2; exit 2 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 login=$(cd "${2:?missing LOGIN_HOME}" && pwd -P)
 tmp=$(mktemp -d /tmp/worker.XXXXXXXX)
-trap 'tmux -S "$tmp/socket" kill-server 2>/dev/null || true; rm -rf "$tmp"' EXIT
+trap '[[ $1 == remote ]] || tmux -S "$tmp/socket" kill-server 2>/dev/null || true; rm -rf "$tmp"' EXIT
 unset TMUX TMUX_PANE CODEX_THREAD_ID AGENT_CONFIG_ACP_WORKER_MODEL AGENT_APPROVAL_DIR CLAUDE_CONFIG_DIR
 export HOME=$tmp CODEX_HOME=$tmp/.codex XDG_CONFIG_HOME=$tmp/config XDG_STATE_HOME=$tmp/state
 export XDG_CACHE_HOME=$tmp/cache XDG_RUNTIME_DIR=$tmp PATH="$tmp:$root/bin:$PATH"
 case $1 in
-  codex) mkdir "$CODEX_HOME"; cp "$login/.codex/auth.json" "$CODEX_HOME/" ;;
+  codex|remote) mkdir "$CODEX_HOME"; cp "$login/.codex/auth.json" "$CODEX_HOME/" ;;
   claude) mkdir "$tmp/.claude"; cp "$login/.claude/.credentials.json" "$tmp/.claude/" ;;
   bob) cp -R "$login/.bob" "$tmp/" ;;
 esac
@@ -27,33 +27,52 @@ chmod +x "$tmp/gwt-path"
 git init -qb main "$tmp/repo"
 cd "$tmp/repo"
 git -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m init
-tmux -S "$tmp/socket" -f /dev/null new-session -d -s isolated 'sleep 240'
-"$delegate" probe "Remember the word apricot. After any mandatory startup report, say STARTED then run sleep 8 and say FINISHED. No other work or edits." &
-launcher=$!
-for _ in {1..180}; do
-  if agent-attach probe </dev/null > "$tmp/log" 2>/dev/null; then break; fi
-  kill -0 "$launcher" 2>/dev/null || { wait "$launcher"; exit 1; }
-  sleep .2
-done
-pane=$(tmux -S "$tmp/socket" new-window -P -F '#{pane_id}' "$root/bin/agent-attach" probe)
-for _ in {1..100}; do
-  tmux -S "$tmp/socket" capture-pane -pt "$pane" > "$tmp/view"
-  if grep -q '^\[working\]' "$tmp/view"; then break; fi
-  sleep .05
-done
-grep -Fx '[working]' "$tmp/view"
+task="Remember the word apricot. After any mandatory startup report, say STARTED then run sleep 8 and say FINISHED. No other work or edits."
+if [[ $1 == remote ]]; then
+  # Fail before ACP initialization, then retry against the real provider.
+  printf '#!/bin/sh\nexit 1\n' > "$tmp/codex-acp"
+  chmod +x "$tmp/codex-acp"
+  if "$delegate" probe "$task"; then exit 1; fi
+  "$delegate" --status probe | jq -e '.failed_stage == "before_prompt"'
+  rm "$tmp/codex-acp"
+  "$delegate" --retry probe
+  "$delegate" --status probe | jq -e '.launch == "verified" and .pane == null and .report.state == "running"'
+  agent-list --plain
+  agent-attach probe </dev/null > "$tmp/log"
+else
+  tmux -S "$tmp/socket" -f /dev/null new-session -d -s isolated 'sleep 240'
+  "$delegate" probe "$task" &
+  launcher=$!
+  for _ in {1..180}; do
+    if agent-attach probe </dev/null > "$tmp/log" 2>/dev/null; then break; fi
+    kill -0 "$launcher" 2>/dev/null || { wait "$launcher"; exit 1; }
+    sleep .2
+  done
+  pane=$(tmux -S "$tmp/socket" new-window -P -F '#{pane_id}' "$root/bin/agent-attach" probe)
+  for _ in {1..100}; do
+    tmux -S "$tmp/socket" capture-pane -pt "$pane" > "$tmp/view"
+    if grep -q '^\[working\]' "$tmp/view"; then break; fi
+    sleep .05
+  done
+  grep -Fx '[working]' "$tmp/view"
+fi
 record=$(git rev-parse --git-common-dir)/agent-worker-$(printf "%s:probe" "$PWD" | shasum -a 256 | cut -d" " -f1)
 session=$(jq -r .session "$record")
-tmux -S "$tmp/socket" kill-pane -t "$pane"
-printf 'Which word did I ask you to remember? Reply with only the word.\n' | agent-attach probe > "$tmp/log"
-grep -Fx '[working]' "$tmp/log"
+question="Which word did I ask you to remember? Reply with only the word."
+if [[ $1 == remote ]]; then
+  agent-send --branch probe "$question"
+else
+  tmux -S "$tmp/socket" kill-pane -t "$pane"
+  printf '%s\n' "$question" | agent-attach probe > "$tmp/log"
+  grep -Fx '[working]' "$tmp/log"
+fi
 for _ in {1..120}; do
   agent-attach probe </dev/null > "$tmp/log"
   if grep -q '^\[failed\]' "$tmp/log"; then tail -6 "$tmp/log"; exit 1; fi
   if [[ $(grep -c '^\[end_turn\]' "$tmp/log" || true) -ge 2 ]]; then break; fi
   sleep 1
 done
-wait "$launcher"
+if [[ $1 != remote ]]; then wait "$launcher"; fi
 tail -20 "$tmp/log"
 [[ $(jq -r .session "$record") == "$session" ]]
 grep -q '^STARTED' "$tmp/log"

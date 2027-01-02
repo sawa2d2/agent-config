@@ -525,6 +525,55 @@ call('--cwd', str(plain), 'extra', 'arguments', ok=False)
 call('--cwd', str(plain / '.agent-handoff.md'), 'task', ok=False)
 outside = launch('feat/outside', 'headless', extra={'TMUX': ''})
 assert not outside.get('pane') and status(outside)['worker_observation'] in ('idle', 'busy')
+# Remote uses ordinary local commands with neither a tmux client nor a terminal.
+remote = dict(TMUX='', TMUX_PANE='')
+failed_remote = launch('feat/remote', 'remote initial', extra=remote | dict(FAIL_ACP='1'), ok=False)
+assert failed_remote['launch'] == 'failed' and not failed_remote.get('acp')
+with concurrent.futures.ThreadPoolExecutor(2) as pool:
+    attempts = [pool.submit(subprocess.run, [cli, '--retry', 'feat/remote'], cwd=primary,
+                            env=env | remote, capture_output=True) for _ in range(2)]
+    assert sum(f.result().returncode == 0 for f in attempts) == 1
+restored = status(failed_remote, extra=remote)
+assert restored['worktree'] == failed_remote['worktree'] and restored['launch'] == 'verified'
+assert not restored['pane'] and restored['report']['state'] == 'running'
+call('--retry', 'feat/remote', extra=remote, ok=False)
+assert sum(json.loads(line)['prompt'].startswith('remote initial') for line in (base/'turns').read_text().splitlines()) == 1
+
+uncertain = launch('feat/uncertain-remote', 'sent once', extra=remote | dict(FAIL_AFTER_PROMPT='1'), ok=False)
+assert uncertain.get('acp') and uncertain['launch'] == 'failed'
+call('--retry', uncertain['branch'], extra=remote, ok=False)
+assert sum(json.loads(line)['prompt'].startswith('sent once') for line in (base/'turns').read_text().splitlines()) == 1
+
+def ask_permission(task):
+    import time
+    run(root/'bin/agent-send', '--branch', task['branch'], 'approve', extra=remote)
+    for _ in range(30):
+        snapshot = status(task, extra=remote)
+        if snapshot.get('permission'):
+            assert snapshot['permission']['title'] == 'Test operation'
+            return next(o['id'] for o in snapshot['permission']['options'] if o['kind'] == 'allow_once')
+        time.sleep(.05)
+    raise AssertionError('no live permission')
+
+def answer(task, key, ok):
+    result = subprocess.run([root/'bin/agent-attach', task['branch']], cwd=primary, env=env | remote,
+                            text=True, input='/permission ' + key + '\n', capture_output=True)
+    assert (result.returncode == 0) == ok, result
+    assert 'Permission requested: Test operation' in result.stdout
+
+one = ask_permission(outside)
+two = ask_permission(restored)
+answer(restored, one, False)
+answer(restored, two, True)
+answer(outside, one, True)
+again = ask_permission(outside)
+answer(outside, one, False)
+answer(outside, again, True)
+for task in (outside, restored):
+    for _ in range(30):
+        if status(task, extra=remote)['worker_observation'] == 'idle':
+            break
+    assert 'reply approve' in run(root/'bin/agent-attach', task['branch'], extra=remote).stdout
 call('--pane', 'feat/pane', 'branch pane')
 assert any(t['branch'] == 'feat/pane' for t in listing())
 task = launch('feat/session', 'session task', '--session', '$42')
