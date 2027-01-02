@@ -367,6 +367,14 @@ From ChatGPT on mobile, ask the local Codex thread on the connected host to
 run these commands in the target repository outside tmux. Review the branch
 and task before authorizing delegation. Each command can run separately.
 
+On Linux, a network-restricted Codex sandbox can deny even local Unix
+socket bind and connect operations. Ask the **calling Codex thread** to
+request network access for the exact command through its built-in approval
+flow. Keep workspace write restrictions. Review the command and its child
+processes before approving once. A launched Worker can outlive that command.
+If only broader access is offered, stop and report the restriction. Do not
+change global settings, grant a permanent rule or disable sandboxing.
+
 ```bash
 codex-delegate feat/example 'Run the focused check and report the result'
 agent-list --plain
@@ -398,7 +406,18 @@ For a live host check, ask the connected thread to run
 only the Codex login into a temporary home, simulates an initial ACP failure,
 then retries with real Codex. Expect a running report, two turns in one
 session and an `apricot` reply. This consumes real usage. Verify mobile
-approvals separately when prompted.
+approvals separately when prompted. For a restricted host, use this request
+from the mobile app:
+
+> Request one-time network permission through Codex for
+> `bash tests/real-branch-worker remote "$HOME"` in this checkout. Keep
+> workspace write restrictions. The test needs local Unix sockets and
+> real Codex service access. Stop if that scope is unavailable. Report
+> progress and the session result.
+
+The test removes its temporary repository on exit. After a denied bind
+before prompt delivery, repeat the isolated test with approval. For a
+retained real assignment, inspect status and use the branch retry above.
 
 All three launchers also support directory mode (no Git repository or `gwt-path`
 required):

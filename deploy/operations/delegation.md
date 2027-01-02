@@ -2,6 +2,23 @@
 
 Read before launching, coordinating, or reporting delegated work.
 
+**Headless Workers from Codex Remote**
+
+Use the host's existing branch commands outside tmux. On Linux, network
+restrictions can deny the Worker's local Unix socket as well as provider
+access. Use Codex's built-in approval flow in the calling thread to request
+network permission for the exact command only. Explain the target branch,
+command and lifetime of any detached Worker. Preserve workspace restrictions
+and existing Worker permissions. Stop if the grant is unavailable or denied.
+Never request a persistent rule or change sandbox settings for this.
+
+Inspect `codex-delegate --status BRANCH` before recovery. Only retry an
+unsent headless launch marked `failed_stage: before_prompt` with
+`codex-delegate --retry BRANCH`. A denied socket connect prevents that
+client's input from being sent. A disconnection after sending is uncertain.
+Never replay it. Host command approval does not answer an ACP permission
+request or authorize Git integration.
+
 **Keep the original request separate from recovery work**
 
 Before delegating, compare the proposed repository, change and observable

@@ -38,10 +38,20 @@ def packet(data):
     return (json.dumps(data) + '\n').encode()
 
 
+def socket_denial(operation, error):
+    return (f'Worker Unix socket {operation} denied: {error}. '
+            'In a Codex sandbox, request one-time network approval for this command only. '
+            'Keep workspace restrictions and stop if denied.')
+
+
 def contact(identity, text=None, *, idle=False, permission=None):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(5)
-        sock.connect(identity['socket'])
+        try:
+            sock.connect(identity['socket'])
+        except PermissionError as error:
+            # Only a failed connect proves that no input reached the owner.
+            raise Rejected(socket_denial('connect', error)) from error
         sock.sendall(packet(dict(identity=identity, text=text, idle=idle, permission=permission)))
         with sock.makefile('rb') as stream:
             result = json.loads(stream.readline())
@@ -92,7 +102,7 @@ def start(directory, branch, agent, prompt, model, register=None):
 
 
 class Rejected(ValueError):
-    """The exact owner explicitly refused the input before queueing it."""
+    """The input was verifiably rejected before queueing."""
 
 
 class Owner:
@@ -217,7 +227,10 @@ class Owner:
             await self.rpc('session/set_mode', sessionId=session, modeId='agent-full-access')
         if model:
             await self.rpc('session/set_model', sessionId=session, modelId=model)
-        server = await asyncio.start_unix_server(self.client, self.identity['socket'], limit=1024*1024)
+        try:
+            server = await asyncio.start_unix_server(self.client, self.identity['socket'], limit=1024*1024)
+        except PermissionError as error:
+            raise PermissionError(socket_denial('bind', error)) from error
         async with server:
             registry.replace(path, self.identity)
             print(json.dumps(self.identity), flush=True)

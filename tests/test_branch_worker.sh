@@ -76,7 +76,28 @@ tmux -S "$tmp/socket" kill-pane -t "$pane"
 (cd "$tmp/alpha" && agent-list) > "$tmp/list"
 grep -Eq '^alpha +claude +busy +[0-9]{4}-' "$tmp/list"
 PYTHONPATH="$root/lib" python3 - <<'PYTEST'
+import asyncio
+from unittest.mock import AsyncMock, patch
 import branch_worker
+identity = branch_worker.lookup("alpha")
+with patch('socket.socket.connect', side_effect=PermissionError(1, 'Operation not permitted')):
+    try:
+        branch_worker.contact(identity, 'duplicate')
+    except branch_worker.Rejected as error:
+        assert 'Unix socket connect' in str(error) and 'approval' in str(error)
+    else:
+        raise AssertionError("denied connect accepted")
+
+owner = branch_worker.Owner(identity, AsyncMock(pid=1), None)
+owner.rpc = AsyncMock(return_value={'sessionId': 'test'})
+with patch('asyncio.start_unix_server', side_effect=PermissionError(1, 'Operation not permitted')):
+    try:
+        asyncio.run(owner.run(None, 'duplicate', None))
+    except PermissionError as error:
+        assert 'Unix socket bind' in str(error) and 'approval' in str(error)
+    else:
+        raise AssertionError("denied bind accepted")
+assert owner.queue.empty()
 try:
     branch_worker.contact(branch_worker.lookup("alpha"), 'duplicate', idle=True)
 except branch_worker.Rejected as error:
