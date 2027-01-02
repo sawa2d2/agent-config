@@ -46,6 +46,7 @@ for line in sys.stdin:
                 response = json.loads(sys.stdin.readline())
                 assert response['id'] == 72 and response['result']['outcome']['optionId'] == 'reject'
             if prompt == 'hold':
+                print(json.dumps(dict(jsonrpc='2.0', method='_auth/status_update', params={})), flush=True)
                 update = dict(sessionUpdate='tool_call', title='working', toolCallId='1')
                 print(json.dumps(dict(jsonrpc='2.0', method='session/update',
                                       params=dict(sessionId=session, update=update))), flush=True)

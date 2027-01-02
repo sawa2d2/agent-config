@@ -159,7 +159,8 @@ class Owner:
                     raise ValueError(message['error'])
                 return message['result']
             data = message.get('params', {})
-            if data.get('sessionId') != self.identity.get('session'):
+            if message['method'] in ('session/update', 'session/request_permission') and (
+                    data.get('sessionId') != self.identity.get('session')):
                 raise ValueError('Unexpected ACP conversation')
             if message['method'] == 'session/update':
                 update = data['update']
