@@ -14,6 +14,7 @@ chmod +x "$tmp/gwt-path"
 git init -q "$tmp/repo"
 cd "$tmp/repo"
 git -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m init
+[[ $(agent-list | wc -l) -eq 1 ]]
 agent-delegate alpha hold
 if agent-delegate alpha duplicate 2>/dev/null; then exit 1; fi
 wait_for_text() {
@@ -37,6 +38,8 @@ for _ in {1..80}; do
   sleep .05
 done
 tmux -S "$tmp/socket" kill-pane -t "$pane"
+(cd "$tmp/alpha" && agent-list) > "$tmp/list"
+grep -Eq '^alpha +claude +busy +[0-9]{4}-' "$tmp/list"
 PYTHONPATH="$root/lib" python3 - <<'PYTEST'
 import branch_worker
 try:
@@ -58,6 +61,7 @@ for _ in {1..50}; do
 done
 grep -q working "$tmp/history"
 grep -q 'reply third' "$tmp/history"
+agent-list | grep -Eq '^alpha +claude +idle '
 jq -se 'map(.prompt)==["hold","first","second","third"] and (map(.session)|unique|length)==1' "$tmp/turns" >/dev/null
 PYTHONPATH="$root/lib" python3 - <<'PYTEST'
 import branch_worker
@@ -84,6 +88,10 @@ for _ in {1..80}; do
 done
 grep -q '/permission 72-0' "$tmp/view"
 tmux -S "$tmp/socket" kill-pane -t "$pane"
+agent-list > "$tmp/list"
+[[ $(wc -l < "$tmp/list") -eq 3 ]]
+grep -Eq '^alpha +claude +unavailable ' "$tmp/list"
+grep -Eq '^beta +claude +permission ' "$tmp/list"
 agent-send --branch beta waiting
 if printf '/permission 73-0\n' | agent-attach beta > /dev/null; then exit 1; fi
 [[ $(wc -l < "$tmp/turns") -eq 5 ]]
@@ -92,3 +100,11 @@ grep -q 'Permission requested' "$tmp/reconnected"
 wait_for_text 'waiting' "$tmp/turns"
 if printf '/permission 72-0\n' | agent-attach beta > /dev/null; then exit 1; fi
 jq -se 'map(.prompt)[4:]==["permission","waiting"] and (map(.session)|unique|length)==2' "$tmp/turns" >/dev/null
+mv "$tmp/alpha" "$tmp/moved"
+for _ in {1..30}; do
+  agent-list > "$tmp/list"
+  if grep -Eq '^alpha +claude +offline +-$' "$tmp/list"; then break; fi
+  sleep .1
+done
+grep -Eq '^alpha +claude +offline +-$' "$tmp/list"
+grep -Eq '^beta +claude +idle ' "$tmp/list"

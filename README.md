@@ -108,6 +108,7 @@ Launchers (`bin/`):
   `bob --no-limit` keeps the usual auto-approved latest-session resume and disables only the turn limit via native `--max-turns 0`; cost limits remain unchanged. For explicit commands, place the wrapper flag immediately before or after `chat`/`run`, e.g. `bob chat --no-limit --auto-approve` or `bob --no-limit run 'task'`. Other arguments are forwarded unchanged. The Claude and Codex wrappers accept a leading `--no-limit` as a no-op.
 - `claudel`, `bobl`, `codexl`, `codexla`: session pickers (current directory; `codexla` for all directories).
 - `agent-delegate`, `bob-delegate`, `codex-delegate`: launch a detached branch Worker or an interactive directory session.
+- `agent-list`: list Codex, Claude and Bob branch Workers in the current repository.
 - `agent-attach BRANCH`: follow the live Worker from any terminal in the repository.
 - `agent-send`: send to a Worker with `--branch BRANCH` or use `--window` to paste a literal message and Enter into the lowest-index pane of a specified existing tmux window, regardless of AI type (see below).
 - `bobtask`: list, resume, delete, move, dump or hand off Bob tasks (`bobrm` = `bobtask rm -c`).
@@ -330,11 +331,19 @@ provider executable on PATH (`codex-acp`, `claude-agent-acp` or `bob`). Bob uses
 which still launches `bob chat --no-limit --auto-approve`.
 
 ```bash
+agent-list
 agent-attach feat/example
 agent-send --branch feat/example 'Run the focused check'
 ```
 
-Run these commands in any worktree of the same repository. Each attached
+Run these commands in any worktree of the same repository. `agent-list`
+shows each ACP branch Worker as `busy`, `idle` or waiting for `permission`.
+It keeps disconnected records visible as `offline` when the socket is gone or
+refuses connections, or `unavailable` when the Worker cannot be verified.
+Last activity is the latest history update in local time, or `-` when unknown.
+Listing never starts, stops or removes a Worker.
+
+Each attached
 terminal shows the live history, tool progress and replies. Enter sends one line.
 For a permission request, type the displayed `/permission ID` for your choice.
 Ctrl+C or closing the view leaves the Worker running. Input accepted during a

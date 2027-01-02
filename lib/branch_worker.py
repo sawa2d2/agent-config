@@ -17,13 +17,20 @@ def record(common, key):
     return common / ('agent-worker-' + key.split(':')[1])
 
 
-def lookup(branch, cwd=None):
-    root, common, _ = registry.repository(cwd)
+def read_identity(root, path, branch=None):
+    identity = registry.read(path)
+    if branch is None:
+        branch = identity['branch']
     key = registry.branch_key(root, branch)
-    identity = registry.read(record(common, key))
-    if (identity['id'], identity['repo'], identity['branch']) != (key, str(root), branch):
+    if ((identity['id'], identity['repo'], identity['branch']) != (key, str(root), branch)
+            or path != record(path.parent, key)):
         raise ValueError('Worker assignment changed')
     return identity
+
+
+def lookup(branch, cwd=None):
+    root, common, _ = registry.repository(cwd)
+    return read_identity(root, record(common, registry.branch_key(root, branch)), branch)
 
 
 def packet(data):

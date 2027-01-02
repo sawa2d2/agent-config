@@ -77,6 +77,7 @@ task_id=$("$root/bin/agent-backlog" add "Shared fixture")
 printf note | "$root/bin/agent-backlog" save "$task_id"
 note=$("$root/bin/agent-backlog" path)
 delegate feat/x > /dev/null
+"$root/bin/agent-list" | grep -Eq '^feat/x +bob +(idle|busy) ' || fail 'missing Bob Worker'
 [[ $(cat .seen-branches.txt) == feat/x ]] || fail 'verified branch missing from primary list'
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -Fq "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"

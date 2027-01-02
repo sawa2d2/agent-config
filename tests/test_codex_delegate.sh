@@ -208,6 +208,7 @@ first = listing()[0]
 assert turn()['mode'] == 'agent-full-access' and turn()['model'] is None
 assert turn()['prompt'].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
 worker = Path(first['worktree'])
+assert run(root / 'bin/agent-list', cwd=worker).stdout.splitlines()[1].split()[:2] == [first['branch'], 'codex']
 assert note.is_file()
 assert run(backlog, 'selected', cwd=worker).stdout.strip() == note_id
 assert first['launch'] == 'verified' and first['report']['state'] == 'running'

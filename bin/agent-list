@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""List branch ACP Workers in the current Git repository."""
+import argparse
+from datetime import datetime
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import branch_worker
+import delegate_registry as registry
+
+
+def observe(identity):
+    try:
+        result = branch_worker.contact(identity)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return 'offline', '-'
+    except (OSError, ValueError):
+        return 'unavailable', '-'
+    state = 'permission' if result['waiting'] else 'busy' if result['busy'] else 'idle'
+    try:
+        modified = Path(identity['socket']).with_name('history').stat().st_mtime
+    except FileNotFoundError:
+        return 'offline', '-'
+    return state, datetime.fromtimestamp(modified).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    root, common, _ = registry.repository()
+    rows = []
+    failed = False
+    for path in common.glob('agent-worker-*'):
+        if path.name.endswith('.lock'):
+            continue
+        try:
+            identity = branch_worker.read_identity(root, path)
+            rows.append((identity['branch'], identity['agent'], *observe(identity)))
+        except (KeyError, TypeError, OSError, ValueError) as error:
+            print(f'agent-list: {path.name}: {error}', file=sys.stderr)
+            failed = True
+    width = max([len('BRANCH')] + [len(row[0]) for row in rows])
+    for branch, provider, state, activity in [('BRANCH', 'PROVIDER', 'STATE', 'LAST ACTIVITY'), *sorted(rows)]:
+        print(f'{branch:<{width}}  {provider:<8}  {state:<11}  {activity}')
+    return int(failed)
+
+
+try:
+    sys.exit(main())
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    sys.exit(f'agent-list: {getattr(error, "stderr", None) or error}')
