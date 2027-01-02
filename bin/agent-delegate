@@ -38,7 +38,7 @@ fi
 [[ $worktree_subdir != /* && /$worktree_subdir/ != */../* ]] || { echo 'Invalid --worktree-subdir' >&2; exit 2; }
 [[ -z $directory || $worktree_subdir == . ]] || { echo '--worktree-subdir requires branch mode' >&2; exit 2; }
 
-[[ -n ${TMUX:-} ]] || { echo 'agent-delegate: run it inside tmux' >&2; exit 1; }
+[[ -n ${TMUX:-} || ( -z $directory && -z $session && -z $use_pane ) ]] || { echo 'agent-delegate: run it inside tmux' >&2; exit 1; }
 if [[ -n $session ]]; then
   [[ -z $use_pane && $session =~ ^\$[0-9]+$ ]] || { echo '--session requires a tmux session ID and cannot combine with --pane' >&2; exit 2; }
   resolved_session=$(tmux display-message -p -t "$session" '#{session_id}')

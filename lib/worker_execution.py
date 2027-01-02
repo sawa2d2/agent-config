@@ -10,6 +10,7 @@ import subprocess
 import time
 import uuid
 
+import branch_worker
 import delegate_registry
 import delegate_startup
 import worker_log
@@ -34,7 +35,9 @@ def resume_command(worker):
         ['codex', 'resume', session['id'], *permissions])
 
 
-ROUTE_FIELDS = ('branch', 'worktree', 'plan_tasks', 'codex_session', 'pane', 'pane_pid', 'tmux_server')
+def route_fields(worker):
+    transport = ('acp',) if worker.get('acp') else ('pane', 'pane_pid', 'tmux_server')
+    return ('branch', 'worktree', 'plan_tasks', 'codex_session', *transport)
 
 
 class LifecyclePending(ValueError):
@@ -51,7 +54,10 @@ def processes():
 
 
 def assigned_process(worker):
-    pid = delegate_startup.agent_process(worker['pane'], 'codex')
+    if worker.get('acp'):
+        pid = branch_worker.contact(worker['acp'])['identity']['pid']
+    else:
+        pid = delegate_startup.agent_process(worker['pane'], 'codex')
     current = processes()
     ancestor = os.getpid()
     while ancestor in current and ancestor != pid:
@@ -65,7 +71,9 @@ def acknowledgment(worker, repo, session):
     if not session or (worker.get('codex_session') and worker['codex_session'] != session):
         raise ValueError('Worker acknowledgment requires its exact immutable Codex thread')
     pid, current = assigned_process(worker)
-    route = {key: worker.get(key) for key in ROUTE_FIELDS}
+    route = {key: worker.get(key) for key in route_fields(worker)}
+    if worker.get('acp') and session['id'] != worker['acp']['session']:
+        raise ValueError('Worker ACP thread changed')
     route.update(repo=str(repo), codex_session=session,
                  process=dict(pid=pid, started=current[pid][1]))
     candidate = dict(worker, codex_session=session, execution=dict(owner='worker', route=route))
@@ -94,7 +102,7 @@ def evidence(worker):
     """Missing/disconnected/uncertain is an error, never an idle result."""
     delegate_registry.require_current(worker)
     route = worker['execution']['route']
-    if any(worker.get(key) != route.get(key) for key in ROUTE_FIELDS):
+    if any(worker.get(key) != route.get(key) for key in route_fields(worker)):
         raise ValueError('Worker execution identity changed; inspect the exact stored route')
     registry = Path(worker['ocp_origin'] + '.workers') / (worker['id'] + '.json')
     registered = json.loads(registry.read_text())
@@ -106,6 +114,14 @@ def evidence(worker):
             git(route['worktree'], 'rev-parse', '--path-format=absolute', '--git-common-dir')
             or git(route['worktree'], 'symbolic-ref', '--short', 'HEAD') != route['branch']):
         raise ValueError('Worker Git repository or branch binding changed; no send permitted')
+    if route.get('acp') or worker.get('acp'):
+        if worker.get('acp') != route.get('acp') or route['process']['pid'] != route['acp']['pid']:
+            raise ValueError('Worker ACP identity changed')
+        status = branch_worker.contact(route['acp'])
+        observed = lifecycle(route)
+        if status['busy']:
+            observed['state'] = 'busy'
+        return observed
     pane = route['pane']
     if not re.fullmatch(r'%[0-9]+', pane or ''):
         raise ValueError('Worker pane identity is unavailable')
@@ -239,7 +255,7 @@ def delivery_outcome(worker, observed, reservation):
 
 
 class NotSent(ValueError):
-    """Transport failed before tmux could paste any Worker input."""
+    """Transport failed before any Worker input was submitted."""
 
 
 def send(worker, text):
@@ -249,6 +265,10 @@ def send(worker, text):
         if observed['state'] != 'idle':
             raise ValueError('Exact worker is busy; input was not sent')
         route = worker['execution']['route']
+        if route.get('acp'):
+            attempted = True
+            branch_worker.contact(route['acp'], text, idle=True)
+            return observed
         buffer = 'worker-send-' + uuid.uuid4().hex
         delegate_startup.tmux('load-buffer', '-b', buffer, '-', input=text)
         try:
@@ -270,6 +290,6 @@ def send(worker, text):
             delegate_startup.tmux('delete-buffer', '-b', buffer)
         return observed
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
-        if attempted:
+        if attempted and not isinstance(error, branch_worker.Rejected):
             raise
         raise NotSent(str(error)) from error

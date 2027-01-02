@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paste a message and Enter into the first pane of an existing tmux window."""
+"""Send a message to a branch Worker or a tmux window."""
 import argparse
 import os
 from contextlib import nullcontext
@@ -12,7 +12,8 @@ import uuid
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--window', required=True, metavar='SESSION:INDEX|@ID',
+    parser.add_argument('--branch', help='exact live branch Worker')
+    parser.add_argument('--window', metavar='SESSION:INDEX|@ID',
                         help='exact session name and numeric window index, or window ID, on the current tmux server')
     parser.add_argument('--add-requirements', help='JSON file of accepted additions to the assigned spec')
     parser.add_argument('--origin', help='exact original OCP origin for an accepted scoped Worker correction')
@@ -29,7 +30,13 @@ def main():
         parser.error('--origin and --revise-worker must be supplied together')
     if args.revise_worker and not args.message.strip():
         parser.error('a scoped correction requires a nonempty message')
-    if re.fullmatch(r'@[0-9]+', args.window):
+    if args.branch and (args.window or args.revise_worker):
+        parser.error('--branch cannot combine with --window or --revise-worker')
+    if not args.window:
+        if not args.branch and not args.revise_worker:
+            parser.error('supply --branch, --window or --revise-worker')
+        target = None
+    elif re.fullmatch(r'@[0-9]+', args.window):
         target = args.window
     elif re.fullmatch(r'[^:]+:[0-9]+', args.window):
         target = '=' + args.window
@@ -40,9 +47,13 @@ def main():
         return subprocess.run(['tmux', *command], check=True, **kwargs)
 
     try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
+        import branch_worker
+        if args.branch:
+            branch_worker.contact(branch_worker.lookup(args.branch, args.repo), args.message)
+            return 0
         scope = nullcontext(None)
         if args.revise_worker:
-            sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
             import cockpit_actions
             import task_spec
             import delegate_registry
@@ -58,10 +69,17 @@ def main():
                 request['uncommitted'] = expected.get('uncommitted')
                 (args.seen_request / 'started').touch(exist_ok=False)
                 sending = args.seen_request / 'sending'
-        panes = tmux('list-panes', '-t', target, '-F', '#{pane_index} #{pane_id}',
-                     capture_output=True, text=True).stdout.splitlines()
-        pane = min((int(index), pane_id) for index, pane_id in
-                   (line.split() for line in panes))[1]
+        if args.revise_worker and task.get('acp'):
+            if target and args.window != task.get('window'):
+                raise ValueError('Worker window changed')
+            pane = None
+        elif not target:
+            raise ValueError('Legacy Worker requires --window')
+        else:
+            panes = tmux('list-panes', '-t', target, '-F', '#{pane_index} #{pane_id}',
+                         capture_output=True, text=True).stdout.splitlines()
+            pane = min((int(index), pane_id) for index, pane_id in
+                       (line.split() for line in panes))[1]
         if args.revise_worker:
             scope = cockpit_actions.revision_send(request, pane)
         with scope as worker, (task_spec.revision(worker, args.add_requirements) if worker else nullcontext('')) as suffix:
@@ -69,6 +87,23 @@ def main():
                 if (worker != expected['task'] or cockpit_actions.read(Path(args.origin)) != expected['identity']
                         or (worker.get('spec') and cockpit_actions.read(Path(worker['spec'])) != expected['spec'])):
                     raise ValueError('Seen Worker identity or scope changed during review')
+            if worker and worker.get('acp'):
+                if worker['acp'] != task['acp']:
+                    raise ValueError('Worker changed before delivery')
+                if args.seen_request:
+                    cockpit_actions.require_revision_idle(worker, request)
+                    if request['uncommitted']:
+                        cockpit_actions.seen_marker(worker, request['uncommitted']).touch(exist_ok=False)
+                    sending.touch(exist_ok=False)
+                try:
+                    branch_worker.contact(worker['acp'], args.message + suffix, idle=True)
+                except branch_worker.Rejected:
+                    if args.seen_request:
+                        sending.unlink()
+                        if request['uncommitted']:
+                            cockpit_actions.seen_marker(worker, request['uncommitted']).unlink()
+                    raise
+                return 0
             if args.message:
                 buffer = 'agent-send-' + uuid.uuid4().hex
                 tmux('load-buffer', '-b', buffer, '-', input=(args.message + suffix).encode())

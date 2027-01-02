@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""List branch ACP Workers in the current Git repository."""
+import argparse
+from datetime import datetime
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import branch_worker
+import delegate_registry as registry
+from delegate_startup import attach_pane, pane_options, tmux
+
+
+def observe(identity):
+    try:
+        result = branch_worker.contact(identity)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return 'offline', '-'
+    except (OSError, ValueError):
+        return 'unavailable', '-'
+    state = 'permission' if result['waiting'] else 'busy' if result['busy'] else 'idle'
+    try:
+        modified = Path(identity['socket']).with_name('history').stat().st_mtime
+    except FileNotFoundError:
+        return 'offline', '-'
+    return state, datetime.fromtimestamp(modified).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def focus_worker(identity):
+    # The session can change while fzf is open. Never attach to its replacement.
+    branch_worker.contact(identity)
+    panes = tmux('list-panes', '-s', '-F', '#{pane_id} #{pane_dead} #{@agent_attach_socket}')
+    for line in panes.splitlines():
+        pane, dead, address = line.split(' ', 2)
+        if dead == '0' and address == identity['socket']:
+            break
+    else:
+        options = pane_options(False, None, identity['branch'])
+        pane = attach_pane(options, identity['worktree'], identity)
+    tmux('select-window', '-t', pane, ';', 'select-pane', '-t', pane)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--plain', action='store_true', help='print the table without opening fzf in tmux')
+    args = parser.parse_args()
+    root, common, _ = registry.repository()
+    workers = []
+    failed = False
+    for path in common.glob('agent-worker-*'):
+        if path.name.endswith('.lock'):
+            continue
+        try:
+            identity = branch_worker.read_identity(root, path)
+            workers.append((identity, *observe(identity)))
+        except (KeyError, TypeError, OSError, ValueError) as error:
+            print(f'agent-list: {path.name}: {error}', file=sys.stderr)
+            failed = True
+    width = max([len('BRANCH')] + [len(identity['branch']) for identity, _, _ in workers])
+    header = f'{"BRANCH":<{width}}  {"PROVIDER":<8}  {"STATE":<11}  LAST ACTIVITY'
+    rows = {f'{identity["branch"]:<{width}}  {identity["agent"]:<8}  {state:<11}  {activity}': identity
+            for identity, state, activity in workers}
+    table = '\n'.join([header, *sorted(rows)])
+    if (workers and not args.plain and os.environ.get('TMUX') and sys.stdin.isatty()
+            and sys.stdout.isatty() and shutil.which('fzf')):
+        choice = subprocess.run(['fzf', '--sync', '--header-lines=1', '--no-multi', '--prompt=Worker> '],
+                                input=table, stdout=subprocess.PIPE, text=True)
+        if choice.returncode == 0:
+            identity = rows.get(choice.stdout.rstrip('\n'))
+            if not identity:
+                raise ValueError('Expected one Worker selection from fzf')
+            focus_worker(identity)
+        elif choice.returncode not in (1, 130):
+            return choice.returncode
+    else:
+        print(table)
+    return int(failed)
+
+
+try:
+    sys.exit(main())
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    sys.exit(f'agent-list: {getattr(error, "stderr", None) or error}')

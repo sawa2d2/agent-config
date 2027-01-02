@@ -9,6 +9,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # Fake gwt-path creates the worktree directory; fake tmux records its calls.
 mkdir -p "$tmp/fake"
+ln -s "$root/tests/fixture-worker-acp" "$tmp/fake/claude-agent-acp"
 cat > "$tmp/fake/gwt-path" <<'SH'
 #!/usr/bin/env bash
 [[ $1 == -b ]] || exit 2
@@ -36,8 +37,9 @@ case $1 in
       '#{pane_pid}') echo 100 ;;
     esac ;;
   new-window|split-window)
-    # Read the argv released by the parent as a real pane would.
-    python3 "$TEST_ROOT/read-launch.py" "${!#}" >> "$TEST_ROOT/tmux.log" 2>&1 &
+    if [[ $* != *"agent-attach --socket "* ]]; then
+      python3 "$TEST_ROOT/read-launch.py" "${!#}" >> "$TEST_ROOT/tmux.log" 2>&1 &
+    fi
     echo %9 ;;
   capture-pane) echo '❯' ;;
   load-buffer) cat > "$TEST_ROOT/pasted" ;;
@@ -72,7 +74,7 @@ delegate feat/x > /dev/null
 [[ $(cat .seen-branches.txt) == feat/x ]] || fail 'verified branch missing from primary list'
 [[ -f $note && $(cd "$tmp/worktrees/feat/x" && "$root/bin/agent-backlog" selected) == "$task_id" ]] || fail 'shared selection was not transferred'
 grep -Fq "new-window -d -t \$7 -n feat/x -c $tmp/worktrees/feat/x -P -F #{pane_id}" "$tmp/tmux.log" || fail "window: $(cat "$tmp/tmux.log")"
-grep -Fqx "[\"$root/bin/claude\", \"Use the takeover skill for task $task_id; verify Git state before continuing.\"]" "$tmp/tmux.log" || fail "keys: $(cat "$tmp/tmux.log")"
+[[ $(cat "$tmp/pasted") == "Use the takeover skill for task $task_id; verify Git state before continuing." ]] || fail "selection"
 ! grep -q '^send-keys' "$tmp/tmux.log" || fail 'launch used terminal input'
 # The new worktree is trusted; the rest of the config is kept.
 jq -e --arg dir "$tmp/worktrees/feat/x" \
@@ -82,13 +84,13 @@ jq -e --arg dir "$tmp/worktrees/feat/x" \
 # An explicit prompt works without a note.
 : > "$tmp/tmux.log"
 delegate feat/y "fix the build" > /dev/null
-grep -Fqx "[\"$root/bin/claude\", \"fix the build\"]" "$tmp/tmux.log" || fail "prompt: $(cat "$tmp/tmux.log")"
+[[ $(cat "$tmp/pasted") == "fix the build" ]] || fail prompt
 
 # A model is passed through to claude; a missing model value is rejected.
 export AGENT_CONFIG_ACP_WORKER_MODEL=claude:configured
 : > "$tmp/tmux.log"
 delegate --model sonnet feat/m "merge it" > /dev/null
-grep -Fqx "[\"$root/bin/claude\", \"--model\", \"sonnet\", \"merge it\"]" "$tmp/tmux.log" || fail "model: $(cat "$tmp/tmux.log")"
+tail -1 "$tmp/turns" | jq -e '.model=="sonnet" and .prompt=="merge it"' >/dev/null || fail model
 if delegate -m 2>/dev/null; then fail 'ran with -m and no model'; fi
 
 # A prompt beginning with '-' remains a positional helper argument.
@@ -101,8 +103,9 @@ if delegate --cwd "$tmp" "$big" 2> "$tmp/err"; then fail 'accepted an oversized 
 grep -q 'agent-delegate: prompt too long.*MAX_ARG_STRLEN' "$tmp/err" || fail "oversized error: $(cat "$tmp/err")"
 [[ ! -e $tmp/worktrees && ! -e $tmp/tmux.log ]] || fail 'created a worktree or window for an oversized prompt'
 
-# Outside tmux it refuses.
-if TMUX= delegate feat/z "x" 2>/dev/null; then fail 'ran outside tmux'; fi
+# Branch submission also works without a tmux view.
+TMUX= delegate feat/z "x" >/dev/null
+[[ $(cat "$tmp/pasted") == x ]] || fail "headless prompt"
 
 # Directory launch works without Git/worktree creation and keeps local settings.
 mkdir -p "$tmp/plain directory/.bob" "$tmp/repo/ignored task"

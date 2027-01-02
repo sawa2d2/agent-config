@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap '[[ $? == 0 ]] || tail -c 1200 "$tmp/fixture.log" >&2 || true; rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/home"
 unset CODEX_HOME
 mkdir -p "$HOME/.codex"
@@ -66,7 +66,7 @@ elif name == 'codex':
     if os.environ.get('AUTO_REPORT') and not os.environ.get('NO_REPORT') and 'Delegated Git Worker:' in a[-1]:
         task = json.loads(a[-1].split('Delegated Git Worker: ')[-1].splitlines()[0])['branch']
         (base / 'worker.pid').write_text(str(os.getpid()))
-        os.environ['CODEX_THREAD_ID'] = str(uuid.uuid4())
+        assert os.environ['CODEX_THREAD_ID']
         if os.environ.get('EXPECTED_PLAN_ID'):
             import hashlib
             common = Path(subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True).strip())
@@ -77,8 +77,7 @@ elif name == 'codex':
         if os.environ.get('OWNED'):
             import time
             (base / 'worker.pid').write_text(str(os.getpid()))
-            thread = str(uuid.uuid4())
-            os.environ['CODEX_THREAD_ID'] = thread
+            thread = os.environ['CODEX_THREAD_ID']
             folder = Path.home() / '.codex/sessions/2026/12/01'
             folder.mkdir(parents=True, exist_ok=True)
             (folder / ('rollout-test-' + thread + '.jsonl')).write_text(
@@ -88,8 +87,6 @@ elif name == 'codex':
         subprocess.run([os.environ['TEST_CLI'], '--report', task,
                         os.environ.get('WORKER_REPORT', 'running'), '--summary', 'Fixture worker acknowledged',
                         '--checks', 'fixture startup', *ack], check=True)
-        if ack:
-            time.sleep(4)
 else:
     with (base / 'tmux.log').open('a') as f: f.write(json.dumps(a) + '\\n')
     if os.environ.get('FAIL_TMUX') == a[0]:
@@ -126,14 +123,20 @@ else:
                    for line in (base / 'trust.log').read_text().splitlines())
         pane = '%' + str(uuid.uuid4().int)
         (base / ('dir-' + pane)).write_text(a[a.index('-c') + 1])
-        receiver = [sys.executable, a[-2], '--exec-file', a[-1]]
-        subprocess.Popen(receiver, cwd=directory, env=dict(os.environ, AUTO_REPORT='1'),
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if '--socket' in a:
+            assert Path(a[-4]).name == 'agent-attach'
+        else:
+            receiver = [sys.executable, a[-2], '--exec-file', a[-1]]
+            subprocess.Popen(receiver, cwd=directory, env=dict(os.environ, AUTO_REPORT='1'),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(pane)
     elif a[0] == 'set-option' and a[-2] == '@codex_delegate_task':
         (base / ('pane-' + a[a.index('-t') + 1])).write_text(a[-1])
 ''')
 stub.chmod(0o755)
+(fake / 'codex-acp').symlink_to(root / 'tests/fixture-worker-acp')
+def turn():
+    return json.loads((base / 'turns').read_text().splitlines()[-1])
 for name in ('gwt-path', 'tmux', 'codex', 'ps'):
     (fake / name).symlink_to(stub)
 env = dict(os.environ, AGENT_CONFIG_ACP_WORKER_MODEL='codex', PATH=str(fake) + ':' + os.environ['PATH'], TEST_ROOT=str(base), TEST_CLI=cli, TMUX='fake,123,0', TMUX_PANE='%1')
@@ -178,7 +181,7 @@ assert listing() == []
 assert not (primary / '.codex-tasks').exists()
 assert not (primary / '.git/codex-delegate.lock').exists()
 call('feat/no-prompt', ok=False)
-call('feat/outside', 'x', extra={'TMUX': ''}, ok=False)
+call('--pane', 'feat/outside', 'x', extra={'TMUX': ''}, ok=False)
 call('-m', ok=False)
 call('--report', '../../evil', 'running', '--summary', 'x', ok=False)
 call('--user-request', 'original', '--task-description', 'derived', 'feat/ambiguous', 'Task', ok=False)
@@ -202,11 +205,10 @@ report(current, 'running', '--summary', 'Direct lookup')
 unrelated.unlink()
 assert seen.read_bytes() == b'feat/handoff-longer\nfeat/handoff\n'
 first = listing()[0]
-first_argv = json.loads((base / 'codex.args').read_text())
-assert first_argv[3:7] == ['--sandbox', 'danger-full-access', '--ask-for-approval', 'never']
-assert '--model' not in first_argv[:-1]
-assert first_argv[-1].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
+assert turn()['mode'] == 'agent-full-access' and turn()['model'] is None
+assert turn()['prompt'].startswith(f'Use the takeover skill for task {note_id}; verify Git state before continuing.')
 worker = Path(first['worktree'])
+assert run(root / 'bin/agent-list', cwd=worker).stdout.splitlines()[1].split()[:2] == [first['branch'], 'codex']
 assert note.is_file()
 assert run(backlog, 'selected', cwd=worker).stdout.strip() == note_id
 assert first['launch'] == 'verified' and first['report']['state'] == 'running'
@@ -246,9 +248,8 @@ commands = [json.loads(line) for line in (base / 'tmux.log').read_text().splitli
 assert ['set-option', '-p', '-t', second['pane'], '@codex_delegate_planner_origin', str(ocp_origin)] in commands
 assert not any(a[:4] == ['set-option', '-p', '-t', first['pane']] and a[-2] == '@codex_delegate_planner_origin' for a in commands)
 permissions = ['--sandbox', 'danger-full-access', '--ask-for-approval', 'never']
-arguments = json.loads((base / 'codex.args').read_text())
-assert arguments[:-1] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', model]
-worker_text = arguments[-1]
+assert turn()['model'] == model and turn()['mode'] == 'agent-full-access'
+worker_text = turn()['prompt']
 assert worker_text.startswith(prompt)
 assert second['spec'] in worker_text
 assert json.loads(Path(second['spec']).read_text())['requirements'] == json.loads(spec.read_text())
@@ -267,13 +268,13 @@ third = launch('feat/model', '--status is a literal prompt', '--model', 'gpt-6-l
                '--task-description', '委譲記録の説明を保持する')
 assert third['task_description'] == '委譲記録の説明を保持する'
 assert third['user_request'] is None
-assert json.loads((base / 'codex.args').read_text())[:9] == ['-c', 'tui.animations=false', '--no-alt-screen', *permissions, '--model', 'gpt-6-luna']
+assert turn()['model'] == 'gpt-6-luna'
 
 # The intended wrapper refreshes only the isolated HOME; repeated launches
 # preserve the already installed configuration.
 config = (Path(env['HOME']) / '.codex/config.toml').read_bytes()
 launch('feat/no-settings')
-assert json.loads((base / 'codex.args').read_text())[7:9] == ['--model', 'worker-default']
+assert turn()['model'] == 'worker-default'
 assert (Path(env['HOME']) / '.codex/config.toml').read_bytes() == config
 
 summary = "Done; $(touch injected)\nDetails with 'quotes'"
@@ -477,9 +478,8 @@ for index, options in enumerate([
 ]):
     literal = '--repo /ignored --status --model literal prompt'
     call(*options, f'feat/selected-grammar-{index}', literal)
-    command = json.loads((base / 'codex.args').read_text())
-    assert command[3:-1] == [*permissions, '--model', model]
-    assert command[-1].startswith(literal)
+    assert turn()['model'] == model
+    assert turn()['prompt'].startswith(literal)
 
 # A selected linked checkout supplies its own HEAD and note, not the main root.
 git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'worker commit', '--allow-empty', cwd=selected_worker)
@@ -523,6 +523,8 @@ for options in [('--cwd', ''), ('--cwd', str(base / 'missing')),
 call('--cwd', str(plain), ok=False)
 call('--cwd', str(plain), 'extra', 'arguments', ok=False)
 call('--cwd', str(plain / '.agent-handoff.md'), 'task', ok=False)
+outside = launch('feat/outside', 'headless', extra={'TMUX': ''})
+assert not outside.get('pane') and status(outside)['worker_observation'] in ('idle', 'busy')
 call('--pane', 'feat/pane', 'branch pane')
 assert any(t['branch'] == 'feat/pane' for t in listing())
 task = launch('feat/session', 'session task', '--session', '$42')
@@ -657,12 +659,9 @@ for subdir in ('.', 'docs with spaces'):
     if legacy:
         assert windows[0][windows[0].index('-t') + 1] == '$1'
     assert Path(windows[0][windows[0].index('-c') + 1]) == Path(original['worktree']) / subdir
-    args = json.loads((base / 'codex.args').read_text())
-    assert original['spec'] in args[-1] and original['prompt'] in args[-1]
-    offset = args.index('--sandbox')
-    assert args[offset:offset + 4] == original['permissions']
-    assert 'changed' not in args
-    assert ('--model' not in args if legacy else args[args.index('--model') + 1] == 'original-model')
+    assert original['spec'] in turn()['prompt'] and original['prompt'] in turn()['prompt']
+    assert turn()['mode'] == 'agent-full-access' and original['permissions'] == permissions
+    assert turn()['model'] == (None if legacy else 'original-model')
     recovered = json.loads(verified)
     assert recovered['launch'] == 'verified' and recovered['execution']['owner'] == 'worker'
     for key in ('id', 'branch', 'worktree', 'ocp_origin', 'plan_tasks', 'spec', 'orchestration', 'prompt', 'permissions'):

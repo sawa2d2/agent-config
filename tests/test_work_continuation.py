@@ -807,6 +807,14 @@ class Continuation(unittest.TestCase):
 
     def test_reselected_bound_owner_protects_active_worker_and_inspects_stall(self):
         subprocess.run(['git', 'init', '-q', '-b', 'feat/task', str(self.root)], check=True)
+        # Production resolves active Workers by repository and branch.
+        key = plans.registry.branch_key(self.root, self.worker['branch'])
+        references = Path(str(self.origin) + '.workers')
+        (references / self.ledger.name).unlink()
+        self.ledger.unlink()
+        self.worker['id'] = key
+        self.ledger = self.ledger.with_name(key + '.json')
+        self.save(references / self.ledger.name, dict(repo=str(self.root), id=key))
         task = self.task(state='running', actor='worker')
         task['repo'] = str(self.root)
         # Owner routing validates the real branch ledger, not an arbitrary fixture path.
