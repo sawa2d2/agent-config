@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Follow a branch Worker's history and submit lines to its live ACP session."""
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import select
@@ -9,6 +10,20 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import branch_worker
+from delegate_startup import tmux
+
+
+@contextmanager
+def mark_view(identity):
+    pane = os.environ.get('TMUX_PANE')
+    if not (pane and os.environ.get('TMUX') and sys.stdin.isatty()):
+        yield
+        return
+    tmux('set-option', '-p', '-t', pane, '@agent_attach_socket', identity['socket'])
+    try:
+        yield
+    finally:
+        tmux('set-option', '-pu', '-t', pane, '@agent_attach_socket')
 
 
 def main():
@@ -20,7 +35,7 @@ def main():
     if args.socket and args.socket != identity['socket']:
         raise ValueError('Worker replaced')
     branch_worker.contact(identity)
-    with Path(identity['socket']).with_name('history').open() as history:
+    with mark_view(identity), Path(identity['socket']).with_name('history').open() as history:
         pending = b''
         while True:
             print(history.read(), end='', flush=True)

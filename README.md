@@ -343,8 +343,12 @@ refuses connections, or `unavailable` when the Worker cannot be verified.
 Last activity is the latest history update in local time, or `-` when unknown.
 Listing never starts, stops or removes a Worker.
 
-Each attached
-terminal shows the live history, tool progress and replies. Enter sends one line.
+In an interactive tmux pane with fzf installed, `agent-list` opens a picker.
+Enter focuses an existing attachment to that Worker in the current session
+or opens a new window running `agent-attach`. Esc cancels. Use `agent-list --plain`
+to print the table. Outside tmux, without fzf or when piped, the table is the default.
+
+Each attached terminal shows the live history, tool progress and replies. Enter sends one line.
 For a permission request, type the displayed `/permission ID` for your choice.
 Ctrl+C or closing the view leaves the Worker running. Input accepted during a
 turn waits in FIFO order, including while all terminals are detached. The owner
